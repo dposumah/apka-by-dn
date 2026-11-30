@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth-check";
 import { normalizeReceiptUrlList } from "@/lib/expense-receipts";
 import {
+  DocumentRegisterEntry,
   normalizeEntityCode,
   resolveEntityCodeFromOwner,
   resolveOwnerNameFromEntity,
@@ -25,6 +26,7 @@ import {
 
 function revalidateSntReportPaths() {
   revalidatePath("/laporan-paket");
+  revalidatePath("/buku-register");
   revalidatePath("/laporan-pengeluaran");
   revalidatePath("/pengeluaran");
   revalidatePath("/dashboard-rab");
@@ -1041,4 +1043,206 @@ Jangan pernah menyarankan pemalsuan, rekayasa, atau penyamaran kwitansi.`;
     console.error("Gemini efficiency recommendation fallback:", err);
     return { success: true, source: "rule-based" as const, markdown: fallbackText };
   }
+}
+
+/**
+ * Mengambil seluruh isi Buku Register Nomor Dokumen (Kwitansi, Invoice & Nota Vendor)
+ * secara menyeluruh dari PostgreSQL — mencakup dokumen yang terhubung ke transaksi
+ * pengeluaran (Real/Pelaporan), Rekap Honorarium, maupun alokasi nomor standalone (+ No. Resmi).
+ */
+export async function getDocumentRegisterData() {
+  const { error: authError, session } = await checkAuth(CASHFLOW_READ_ROLES);
+  if (authError) {
+    return { unauthorized: true as const, error: authError };
+  }
+
+  const userRole = String((session?.user as { role?: string } | undefined)?.role || "");
+  const canManage = SNT_MANAGE_ROLES.includes(userRole as (typeof SNT_MANAGE_ROLES)[number]);
+
+  const [kwitansiList, invoiceList, notaExpenses] = await Promise.all([
+    prisma.kwitansiRecord.findMany({
+      include: {
+        expense: {
+          select: {
+            id: true,
+            realizationType: true,
+            vendorReceiptNo: true,
+            description: true,
+            rabItem: { select: { code: true, name: true } },
+            fasilitator: { select: { namaLengkap: true } },
+          },
+        },
+        rekap: {
+          select: {
+            id: true,
+            bulan: true,
+            fasilitator: { select: { namaLengkap: true, lokasiSNT: true } },
+          },
+        },
+      },
+      orderBy: [{ tanggal: "desc" }, { noUrut: "desc" }],
+    }),
+    prisma.invoiceRecord.findMany({
+      include: {
+        expense: {
+          select: {
+            id: true,
+            realizationType: true,
+            vendorReceiptNo: true,
+            description: true,
+            rabItem: { select: { code: true, name: true } },
+            fasilitator: { select: { namaLengkap: true } },
+          },
+        },
+        rekap: {
+          select: {
+            id: true,
+            bulan: true,
+            fasilitator: { select: { namaLengkap: true, lokasiSNT: true } },
+          },
+        },
+      },
+      orderBy: [{ tanggal: "desc" }, { noUrut: "desc" }],
+    }),
+    prisma.expenseRequest.findMany({
+      where: {
+        status: "APPROVED",
+        vendorReceiptNo: { not: null },
+      },
+      select: {
+        id: true,
+        date: true,
+        amount: true,
+        description: true,
+        realizationType: true,
+        vendorReceiptNo: true,
+        rabItem: { select: { code: true, name: true } },
+        fasilitator: { select: { namaLengkap: true } },
+      },
+      orderBy: { date: "desc" },
+    }),
+  ]);
+
+  const entries: DocumentRegisterEntry[] = [];
+
+  for (const k of kwitansiList) {
+    if (!k.noKwitansi || k.noKwitansi.includes("TEMP")) continue;
+    const entity = k.entityCode
+      ? normalizeEntityCode(k.entityCode)
+      : resolveEntityCodeFromOwner(k.owner);
+    const exp = k.expense;
+    const rekap = k.rekap;
+    const source: DocumentRegisterEntry["source"] = exp
+      ? "TRANSAKSI"
+      : rekap
+        ? "REKAP"
+        : "STANDALONE";
+    const realizationType: "REAL" | "PELAPORAN" =
+      exp?.realizationType === "PELAPORAN" ? "PELAPORAN" : "REAL";
+    const rabCode = exp?.rabItem?.code || (rekap ? "4" : "-");
+    const rabName =
+      exp?.rabItem?.name ||
+      (rekap
+        ? `Honorarium Fasilitator (${rekap.fasilitator?.lokasiSNT || rekap.bulan})`
+        : "Register Mandiri (+ No. Resmi)");
+
+    entries.push({
+      id: `kw-${k.id}`,
+      kind: "KW",
+      docNumber: k.noKwitansi,
+      entityCode: entity,
+      tanggal: k.tanggal ? new Date(k.tanggal).toISOString().slice(0, 10) : "",
+      rabCode,
+      rabName,
+      realizationType,
+      perihal: k.perihal || exp?.description || "-",
+      penerimaOrOwner:
+        exp?.fasilitator?.namaLengkap ||
+        rekap?.fasilitator?.namaLengkap ||
+        k.owner ||
+        "-",
+      vendorReceiptNo: exp?.vendorReceiptNo || null,
+      nominal: Number(k.nominal) || 0,
+      expenseId: exp?.id || null,
+      recordId: k.id,
+      source,
+    });
+  }
+
+  for (const inv of invoiceList) {
+    if (!inv.noInvoice) continue;
+    const entity = inv.entityCode
+      ? normalizeEntityCode(inv.entityCode)
+      : resolveEntityCodeFromOwner(inv.owner);
+    const exp = inv.expense;
+    const rekap = inv.rekap;
+    const source: DocumentRegisterEntry["source"] = exp
+      ? "TRANSAKSI"
+      : rekap
+        ? "REKAP"
+        : "STANDALONE";
+    const realizationType: "REAL" | "PELAPORAN" =
+      exp?.realizationType === "PELAPORAN" ? "PELAPORAN" : "REAL";
+    const rabCode = exp?.rabItem?.code || (rekap ? "4" : "-");
+    const rabName =
+      exp?.rabItem?.name ||
+      (rekap
+        ? `Honorarium Fasilitator (${rekap.fasilitator?.lokasiSNT || rekap.bulan})`
+        : "Register Mandiri (+ No. Resmi)");
+
+    entries.push({
+      id: `inv-${inv.id}`,
+      kind: "INV",
+      docNumber: inv.noInvoice,
+      entityCode: entity,
+      tanggal: inv.tanggal ? new Date(inv.tanggal).toISOString().slice(0, 10) : "",
+      rabCode,
+      rabName,
+      realizationType,
+      perihal: inv.perihal || exp?.description || "-",
+      penerimaOrOwner:
+        exp?.fasilitator?.namaLengkap ||
+        rekap?.fasilitator?.namaLengkap ||
+        inv.owner ||
+        "-",
+      vendorReceiptNo: exp?.vendorReceiptNo || null,
+      nominal: Number(inv.nominal) || 0,
+      expenseId: exp?.id || null,
+      recordId: inv.id,
+      source,
+    });
+  }
+
+  for (const exp of notaExpenses) {
+    const nota = (exp.vendorReceiptNo || "").trim();
+    if (!nota) continue;
+    entries.push({
+      id: `nota-${exp.id}`,
+      kind: "NOTA",
+      docNumber: nota,
+      entityCode: "MTC",
+      tanggal: exp.date ? new Date(exp.date).toISOString().slice(0, 10) : "",
+      rabCode: exp.rabItem?.code || "-",
+      rabName: exp.rabItem?.name || "-",
+      realizationType: exp.realizationType === "PELAPORAN" ? "PELAPORAN" : "REAL",
+      perihal: exp.description || "-",
+      penerimaOrOwner: exp.fasilitator?.namaLengkap || "-",
+      vendorReceiptNo: nota,
+      nominal: Number(exp.amount) || 0,
+      expenseId: exp.id,
+      recordId: null,
+      source: "TRANSAKSI",
+    });
+  }
+
+  // Urutkan terbaru ke terlama berdasarkan tanggal, lalu nomor dokumen
+  entries.sort((a, b) => (b.tanggal || "").localeCompare(a.tanggal || "") || b.docNumber.localeCompare(a.docNumber));
+
+  return JSON.parse(
+    JSON.stringify({
+      unauthorized: false as const,
+      canManage,
+      entries,
+    })
+  );
 }

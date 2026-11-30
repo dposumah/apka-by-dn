@@ -609,10 +609,13 @@ function buildGenericEvidencePages(
     draft.slipDisiapkanOleh?.trim() ||
     DEFAULT_ROBOTIC_PREPARER_LABEL;
   if (includeDaftar && activeKop === "maleo" && !includePph) {
-    const firstRecipient = resolveRecipientDisplay(
-      draft.recipientMode,
-      draft.items[0]?.penerima || draft.slipNamaPenerima || draft.ditagihkanKepada || ""
-    );
+    const firstRecipient =
+      draft.tandaTerimaPenerima !== undefined
+        ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+        : resolveRecipientDisplay(
+            draft.recipientMode,
+            draft.items[0]?.penerima || draft.slipNamaPenerima || draft.ditagihkanKepada || ""
+          );
     pages.push(
       renderMaleoTandaTerimaHtml({
         kopSurat: activeKop,
@@ -632,7 +635,10 @@ function buildGenericEvidencePages(
     const headBg = `background:${theme.primaryColor}; color:#fff;`;
     const rowsHtml = draft.items
       .map((it, idx) => {
-        const recDisplay = resolveRecipientDisplay(draft.recipientMode, it.penerima);
+        const recDisplay = resolveRecipientDisplay(
+          draft.recipientMode,
+          it.penerima || draft.tandaTerimaPenerima
+        );
         const bruto = Number(it.nominal) || 0;
         const pphRow = includePph ? Math.round((bruto * pphPct) / 100) : 0;
         const netoRow = bruto - pphRow;

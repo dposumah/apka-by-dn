@@ -591,6 +591,7 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
         bankAccount: "7040827000",
         bankHolder: "PT Jully Tjindrawan Robotik",
         tandaTerimaDibayarkanOleh: "Yayasan Maleo Talenta Cendekia",
+        tandaTerimaPenerima: "Beranda Istirahat Greenville",
       },
       profile,
       includeKwitansiSlips: false,
@@ -598,6 +599,7 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(customTtInvHtml).toContain("PT Jully Tjindrawan Robotik");
     expect(customTtInvHtml).toContain("7040827000");
     expect(customTtInvHtml).toContain("Yayasan Maleo Talenta Cendekia");
+    expect(customTtInvHtml).toContain("Beranda Istirahat Greenville");
 
     // Pos B.3b Bantuan Sewa Rumah: 6 lokasi SNT × 4 bulan = 24 baris (Rp48.000.000)
     const b3b = buildDefaultRabPosDraft("3b", profile);

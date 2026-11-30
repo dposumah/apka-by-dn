@@ -274,6 +274,7 @@ export interface DocumentRegisterEntry {
   nominal: number;
   expenseId?: string | null;
   recordId?: string | null;
+  source?: "TRANSAKSI" | "REKAP" | "STANDALONE";
 }
 
 function csvCell(val: unknown): string {

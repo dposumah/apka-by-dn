@@ -25,6 +25,7 @@ import {
   Building2,
   FileSpreadsheet,
   Sparkles,
+  BookOpen,
   Cpu,
 } from "lucide-react"
 
@@ -42,6 +43,7 @@ const menuItems: MenuItem[] = [
   { title: "Pengeluaran Lapangan", href: "/pengeluaran", icon: Wallet, adminOnly: true },
   { title: "Laporan Pengeluaran", href: "/laporan-pengeluaran", icon: ClipboardList, adminOnly: true },
   { title: "Paket Laporan SNT", href: "/laporan-paket", icon: FileText, adminOnly: true },
+  { title: "Buku Register Nomor", href: "/buku-register", icon: BookOpen, adminOnly: true },
   { title: "Alat & Bahan IoT", href: "/alat-bahan-iot", icon: Cpu, adminOnly: true },
   {
     title: "Manajemen Fasilitator",
@@ -84,7 +86,7 @@ export function SntSidebar({ isCollapsed = false, onToggleCollapse }: { isCollap
   const { data: session } = useSession()
   const userRole = session?.user?.role
   const [isLoggingOut, setIsLoggingOut] = React.useState(false);
-  const handleLogout = async (e: any) => { e.preventDefault(); if (isLoggingOut) return; if (await confirm('Apakah Anda yakin ingin keluar dari akun?')) { setIsLoggingOut(true); signOut({ callbackUrl: '/login' }); } };
+  const handleLogout = async (e: React.SyntheticEvent) => { e.preventDefault(); if (isLoggingOut) return; if (await confirm('Apakah Anda yakin ingin keluar dari akun?')) { setIsLoggingOut(true); signOut({ callbackUrl: '/login' }); } };
   const [openMenus, setOpenMenus] = React.useState<Record<string, boolean>>({ "Manajemen Fasilitator": true, "Laporan Keuangan": true })
 
   const toggleMenu = (title: string) => {

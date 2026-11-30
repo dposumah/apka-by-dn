@@ -2383,16 +2383,84 @@ export function EvidenceDocsTab({
                             className="h-8 text-xs"
                           />
                         </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                            Catatan Tanda Terima / Invoice
-                          </label>
-                          <Input
-                            value={currentDraft.catatan || ""}
-                            onChange={(e) => updateCurrentDraft((p) => ({ ...p, catatan: e.target.value }))}
-                            placeholder="Catatan opsional..."
-                            className="h-8 text-xs"
-                          />
+                        <div className="space-y-2.5">
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                Penerima (Kepada Yth. &amp; Diterima Oleh)
+                              </label>
+                              <div className="flex flex-wrap gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateCurrentDraft((p) => ({
+                                      ...p,
+                                      tandaTerimaPenerima: DEFAULT_SNT_KORWIL_PROFILE.nama,
+                                      recipientMode: "MANUAL",
+                                    }))
+                                  }
+                                  className="px-1.5 py-0.5 rounded border border-cyan-200 bg-cyan-50 hover:bg-cyan-100 text-[10px] font-semibold text-cyan-900"
+                                >
+                                  Korwil
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateCurrentDraft((p) => ({
+                                      ...p,
+                                      tandaTerimaPenerima: DEFAULT_SNT_ADMIN_PROFILE.nama,
+                                      recipientMode: "MANUAL",
+                                    }))
+                                  }
+                                  className="px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[10px] font-semibold text-emerald-900"
+                                >
+                                  Admin
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateCurrentDraft((p) => ({
+                                      ...p,
+                                      tandaTerimaPenerima: "",
+                                      recipientMode: "BLANK",
+                                    }))
+                                  }
+                                  className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-semibold text-slate-700"
+                                >
+                                  Kosongkan
+                                </button>
+                              </div>
+                            </div>
+                            <Input
+                              value={
+                                currentDraft.tandaTerimaPenerima ??
+                                (currentDraft.recipientMode === "MANUAL"
+                                  ? currentDraft.items[0]?.penerima || currentDraft.slipNamaPenerima || ""
+                                  : "")
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                updateCurrentDraft((p) => ({
+                                  ...p,
+                                  tandaTerimaPenerima: val,
+                                  recipientMode: val.trim().length > 0 ? "MANUAL" : p.recipientMode,
+                                }));
+                              }}
+                              placeholder="Isi nama penerima (kosongkan untuk blanko titik-titik)..."
+                              className="h-8 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Catatan Tanda Terima / Invoice
+                            </label>
+                            <Input
+                              value={currentDraft.catatan || ""}
+                              onChange={(e) => updateCurrentDraft((p) => ({ ...p, catatan: e.target.value }))}
+                              placeholder="Catatan opsional..."
+                              className="h-8 text-xs"
+                            />
+                          </div>
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-4">

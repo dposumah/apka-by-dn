@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -928,6 +929,17 @@ export function KwitansiAuditTab({ categories, rabSummary, profile, realizationB
                   Urutan Nomor Resmi Berikutnya per Entitas (Atomic DB Counter):
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <Link href="/buku-register">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="bg-white border-emerald-300 text-emerald-900 hover:bg-emerald-50 text-xs h-8 gap-1.5"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      Buka Menu Buku Register Lengkap
+                    </Button>
+                  </Link>
                   <Button
                     type="button"
                     size="sm"
