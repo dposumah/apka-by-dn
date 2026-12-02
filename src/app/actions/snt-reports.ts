@@ -26,6 +26,7 @@ import {
 
 function revalidateSntReportPaths() {
   revalidatePath("/laporan-paket");
+  revalidatePath("/pelaporan-swakelola");
   revalidatePath("/buku-register");
   revalidatePath("/laporan-pengeluaran");
   revalidatePath("/pengeluaran");
@@ -1243,6 +1244,108 @@ export async function getDocumentRegisterData() {
       unauthorized: false as const,
       canManage,
       entries,
+    })
+  );
+}
+
+/**
+ * Mengambil seluruh data RAB, pengeluaran (Real & Pelaporan), profil laporan,
+ * serta konfigurasi tersimpan untuk halaman Pelaporan Swakelola Tipe III
+ * (Buku Kas Umum, Realisasi Anggaran, dan Rekap Pajak).
+ */
+export async function getSwakelolaWorkspaceData() {
+  const { error: authError, session } = await checkAuth(CASHFLOW_READ_ROLES);
+  if (authError) {
+    return { unauthorized: true as const, error: authError };
+  }
+
+  const userRole = String((session?.user as { role?: string } | undefined)?.role || "");
+  const canManage = SNT_MANAGE_ROLES.includes(userRole as (typeof SNT_MANAGE_ROLES)[number]);
+
+  const [rabProject, profileDraft, swakelolaDraft] = await Promise.all([
+    prisma.rabProject.findFirst({
+      include: {
+        categories: {
+          include: {
+            items: {
+              include: {
+                expenses: {
+                  where: { status: "APPROVED" },
+                  include: {
+                    fasilitator: {
+                      select: {
+                        id: true,
+                        namaLengkap: true,
+                        lokasiSNT: true,
+                        jabatan: true,
+                        npwpNik: true,
+                        bankName: true,
+                        bankAccount: true,
+                      },
+                    },
+                    createdBy: { select: { name: true } },
+                    rabItem: {
+                      select: {
+                        id: true,
+                        code: true,
+                        name: true,
+                        category: { select: { name: true } },
+                      },
+                    },
+                    kwitansiRecord: {
+                      select: {
+                        id: true,
+                        noKwitansi: true,
+                        entityCode: true,
+                        tanggal: true,
+                        perihal: true,
+                        nominal: true,
+                        owner: true,
+                      },
+                    },
+                    invoiceRecord: {
+                      select: {
+                        id: true,
+                        noInvoice: true,
+                        entityCode: true,
+                        tanggal: true,
+                        perihal: true,
+                        nominal: true,
+                        owner: true,
+                      },
+                    },
+                  },
+                  orderBy: { date: "asc" },
+                },
+              },
+              orderBy: { code: "asc" },
+            },
+          },
+          orderBy: { name: "asc" },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.sntReportDraft.findFirst({
+      where: { templateCode: "PROFILE", periodKey: "GLOBAL" },
+    }),
+    prisma.sntReportDraft.findFirst({
+      where: { templateCode: "SWAKELOLA_PELAPORAN_CONFIG", periodKey: "DEFAULT" },
+    }),
+  ]);
+
+  const profile =
+    profileDraft && typeof profileDraft.content === "object" && profileDraft.content !== null
+      ? { ...getDefaultSntReportProfile(), ...(profileDraft.content as Partial<SntReportProfile>) }
+      : getDefaultSntReportProfile();
+
+  return JSON.parse(
+    JSON.stringify({
+      unauthorized: false as const,
+      canManage,
+      categories: rabProject?.categories || [],
+      profile,
+      savedConfig: swakelolaDraft?.content || null,
     })
   );
 }

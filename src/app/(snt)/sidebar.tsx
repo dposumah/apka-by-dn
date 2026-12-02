@@ -43,6 +43,7 @@ const menuItems: MenuItem[] = [
   { title: "Pengeluaran Lapangan", href: "/pengeluaran", icon: Wallet, adminOnly: true },
   { title: "Laporan Pengeluaran", href: "/laporan-pengeluaran", icon: ClipboardList, adminOnly: true },
   { title: "Paket Laporan SNT", href: "/laporan-paket", icon: FileText, adminOnly: true },
+  { title: "Pelaporan Swakelola", href: "/pelaporan-swakelola", icon: FileSpreadsheet, adminOnly: true },
   { title: "Buku Register Nomor", href: "/buku-register", icon: BookOpen, adminOnly: true },
   { title: "Alat & Bahan IoT", href: "/alat-bahan-iot", icon: Cpu, adminOnly: true },
   {
