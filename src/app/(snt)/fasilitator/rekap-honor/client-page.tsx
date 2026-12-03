@@ -25,7 +25,8 @@ import {
   FileDown,
   Save,
   MessageSquare,
-  Phone
+  Phone,
+  Upload
 } from 'lucide-react'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -55,6 +56,10 @@ import {
   launchWhatsAppDesktop,
   normalizeWhatsAppNumber,
 } from '@/lib/rekap-whatsapp'
+import {
+  formatAttendanceLinesPlain,
+  resolveRekapAttendanceDays,
+} from '@/lib/rekap-kehadiran'
 
 export function RekapHonorClient({ 
   initialData, 
@@ -1042,6 +1047,68 @@ const [loadingId, setLoadingId] = useState<string | null>(null)
 
     const [showTextModal, setShowTextModal] = useState(false)
     const [textToCopy, setTextToCopy] = useState("")
+    const [textModalRekap, setTextModalRekap] = useState<any | null>(null)
+
+    // State Modal Upload PDF Kehadiran (1 file / bulk multiple PDF per bulan)
+    const [showUploadKehadiranModal, setShowUploadKehadiranModal] = useState(false)
+    const [uploadKehadiranTargetRekap, setUploadKehadiranTargetRekap] = useState<any | null>(null)
+    const [uploadKehadiranBulan, setUploadKehadiranBulan] = useState<string>("")
+    const [uploadKehadiranFiles, setUploadKehadiranFiles] = useState<File[]>([])
+    const [isUploadingKehadiran, setIsUploadingKehadiran] = useState(false)
+    const [uploadKehadiranResult, setUploadKehadiranResult] = useState<{
+      updatedCount: number;
+      updated: Array<{ fasilitator: string; bulan: string; hariHadir: number; totalSesi: number }>;
+      warnings: string[];
+    } | null>(null)
+
+    const openUploadKehadiranModal = (targetRekap: any | null = null) => {
+      setUploadKehadiranTargetRekap(targetRekap)
+      setUploadKehadiranBulan(targetRekap?.bulan || "")
+      setUploadKehadiranFiles([])
+      setUploadKehadiranResult(null)
+      setShowUploadKehadiranModal(true)
+    }
+
+    const handleUploadKehadiranSubmit = async () => {
+      if (uploadKehadiranFiles.length === 0) {
+        await alert("Pilih minimal 1 file PDF Rekap Kehadiran terlebih dahulu.")
+        return
+      }
+      setIsUploadingKehadiran(true)
+      setUploadKehadiranResult(null)
+      try {
+        const fd = new FormData()
+        if (uploadKehadiranTargetRekap?.id) {
+          fd.append("rekapId", uploadKehadiranTargetRekap.id)
+        }
+        if (uploadKehadiranBulan.trim()) {
+          fd.append("bulan", uploadKehadiranBulan.trim())
+        }
+        for (const f of uploadKehadiranFiles) {
+          fd.append("files", f)
+        }
+        const res = await fetch("/api/rekap/upload-kehadiran", {
+          method: "POST",
+          body: fd,
+        })
+        const json = await res.json()
+        if (!res.ok) {
+          await alert(json?.error || "Gagal memproses PDF kehadiran.")
+          return
+        }
+        setUploadKehadiranResult({
+          updatedCount: json.updatedCount || 0,
+          updated: json.updated || [],
+          warnings: json.warnings || [],
+        })
+        router.refresh()
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : "Terjadi kesalahan saat upload PDF kehadiran."
+        await alert(msg)
+      } finally {
+        setIsUploadingKehadiran(false)
+      }
+    }
   
     const handleCopyText = (rekap: any) => {
       const bankName = rekap.fasilitator?.bankName || '-';
@@ -1055,12 +1122,16 @@ const [loadingId, setLoadingId] = useState<string | null>(null)
 
       const totalHonor = rekap.totalHonor || 0;
       const totalTransfer = totalHonor + totalTransport;
+
+      const attendanceDays = resolveRekapAttendanceDays(rekap);
+      const attendanceLines = formatAttendanceLinesPlain(attendanceDays);
+      const attendanceSection = attendanceLines.length > 0 ? `\n\n${attendanceLines.join('\n')}` : '';
       
       const text = `Data Pembayaran Fasilitator:
 Nama Fasilitator: ${namaLengkap}
 Lokasi (SNT): ${lokasi}
 Bulan Laporan: ${rekap.bulan}
-Jumlah JP: ${jumlahJP} JP
+Jumlah JP: ${jumlahJP} JP${attendanceSection}
 
 Rincian Pembayaran:
 - Subtotal Honor: Rp ${Math.round(totalHonor).toLocaleString('id-ID')} (${jumlahJP} JP)
@@ -1072,6 +1143,7 @@ Bank: ${bankName}
 No. Rekening: ${bankAccount}
 Atas Nama: ${namaLengkap}`;
       
+      setTextModalRekap(rekap);
       setTextToCopy(text);
       setShowTextModal(true);
     }
@@ -1498,13 +1570,17 @@ Atas Nama: ${namaLengkap}`;
                         type="button"
                         onClick={() => setPreviewModal({
                           isOpen: true,
-                          title: `Dokumen PDF TTD - ${rekap.fasilitator?.namaLengkap || 'Fasilitator'} (${rekap.bulan})`,
+                          title: `PDF Kehadiran - ${rekap.fasilitator?.namaLengkap || 'Fasilitator'} (${rekap.bulan})`,
                           url: rekap.filePdf
                         })}
                         className="text-xs text-blue-700 hover:text-blue-900 font-medium hover:underline inline-flex items-center gap-1 cursor-pointer bg-blue-50 px-2 py-0.5 rounded border border-blue-200 w-full justify-center transition-colors"
                       >
-                        <FileText className="w-3 h-3 text-blue-600" />
-                        <span>PDF TTD</span>
+                        <FileText className="w-3 h-3 text-blue-600 shrink-0" />
+                        <span>
+                          {resolveRekapAttendanceDays(rekap).length > 0
+                            ? `PDF (${resolveRekapAttendanceDays(rekap).length} hari)`
+                            : 'PDF TTD'}
+                        </span>
                       </button>
                     ) : null}
                     {(rekap.status === 'SUBMITTED' || rekap.status === 'APPROVED') && (
@@ -1638,6 +1714,16 @@ Atas Nama: ${namaLengkap}`;
           <p className="text-slate-500 mt-1">Daftar rekapitulasi honorarium yang diajukan oleh Fasilitator.</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <button 
+            type="button"
+            onClick={() => openUploadKehadiranModal(null)}
+            className="bg-sky-700 hover:bg-sky-800 text-white px-3.5 py-2 rounded-md text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+            title="Upload 1 atau banyak PDF Rekap Kehadiran untuk membaca otomatis tanggal kehadiran fasilitator"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Upload PDF Kehadiran</span>
+          </button>
+
           <button 
             type="button"
             onClick={() => handleOpenExportModal()}
@@ -3009,19 +3095,37 @@ Atas Nama: ${namaLengkap}`;
       })()}
 
       {showTextModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-            <div className="bg-white p-6 rounded-lg shadow-xl w-[450px]">
-              <h3 className="text-lg font-bold mb-4">Detail Data Pembayaran</h3>
-              <p className="text-sm text-slate-500 mb-2">Teks berikut siap disalin atau dibagikan:</p>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="bg-white p-6 rounded-xl shadow-xl w-full max-w-[560px]">
+              <div className="flex items-start justify-between gap-2 mb-3">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900">Detail Data Pembayaran</h3>
+                  <p className="text-sm text-slate-500 mt-0.5">Teks berikut siap disalin atau dibagikan:</p>
+                </div>
+                {textModalRekap && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTextModal(false);
+                      openUploadKehadiranModal(textModalRekap);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md cursor-pointer shrink-0"
+                    title="Upload atau perbarui PDF Kehadiran untuk rekap ini"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{textModalRekap.filePdf ? 'Ganti PDF Kehadiran' : 'Upload PDF Kehadiran'}</span>
+                  </button>
+                )}
+              </div>
               <textarea 
                 readOnly 
-                className="w-full h-48 p-3 text-sm font-mono border rounded-md bg-slate-50 mb-4 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full h-72 p-3 text-sm font-mono border rounded-md bg-slate-50 mb-4 focus:outline-none focus:ring-1 focus:ring-blue-500"
                 value={textToCopy}
               />
               <div className="flex justify-end space-x-3">
                 <button 
                   onClick={() => setShowTextModal(false)} 
-                  className="px-4 py-2 text-sm text-slate-600 border border-slate-200 rounded-md hover:bg-slate-50"
+                  className="px-4 py-2 text-sm text-slate-600 border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
                 >
                   Tutup
                 </button>
@@ -3030,7 +3134,7 @@ Atas Nama: ${namaLengkap}`;
                     navigator.clipboard.writeText(textToCopy);
                     alert("Teks berhasil disalin ke clipboard!");
                   }} 
-                  className="px-4 py-2 text-sm bg-emerald-600 text-white rounded-md hover:bg-emerald-700"
+                  className="px-4 py-2 text-sm bg-emerald-600 text-white rounded-md hover:bg-emerald-700 cursor-pointer"
                 >
                   Salin Teks
                 </button>
@@ -3038,6 +3142,128 @@ Atas Nama: ${namaLengkap}`;
             </div>
           </div>
         )}
+
+      {showUploadKehadiranModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-200 my-auto">
+            <div className="px-5 py-3.5 border-b bg-sky-50/80 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-sky-700 text-white rounded-lg">
+                  <Upload className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Upload PDF Kehadiran Fasilitator
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    {uploadKehadiranTargetRekap
+                      ? `${uploadKehadiranTargetRekap.fasilitator?.namaLengkap} • Bulan ${uploadKehadiranTargetRekap.bulan}`
+                      : "Bisa pilih 1 atau banyak file PDF (otomatis cocokkan fasilitator & tanggal kehadiran)"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUploadKehadiranModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {!uploadKehadiranTargetRekap && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Bulan Target (Opsional — otomatis terbaca dari PDF jika dikosongkan)
+                  </label>
+                  <input
+                    type="month"
+                    value={uploadKehadiranBulan}
+                    onChange={(e) => setUploadKehadiranBulan(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Pilih File PDF Rekap Kehadiran
+                </label>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  multiple={!uploadKehadiranTargetRekap}
+                  onChange={(e) => {
+                    const list = Array.from(e.target.files || []);
+                    setUploadKehadiranFiles(list);
+                    setUploadKehadiranResult(null);
+                  }}
+                  className="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-sky-50 file:text-sky-700 hover:file:bg-sky-100 border border-dashed border-slate-300 rounded-lg p-2.5 cursor-pointer"
+                />
+                {uploadKehadiranFiles.length > 0 && (
+                  <p className="text-[11px] text-slate-600 mt-1.5">
+                    {uploadKehadiranFiles.length} file dipilih: {uploadKehadiranFiles.map((f) => f.name).join(", ")}
+                  </p>
+                )}
+              </div>
+
+              {uploadKehadiranResult && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs space-y-1.5">
+                  <div className="font-bold text-emerald-900">
+                    ✓ Berhasil memperbarui {uploadKehadiranResult.updatedCount} data rekap honorarium:
+                  </div>
+                  {uploadKehadiranResult.updated.length > 0 && (
+                    <ul className="list-disc pl-4 space-y-0.5 text-emerald-800 max-h-36 overflow-y-auto">
+                      {uploadKehadiranResult.updated.map((u, idx) => (
+                        <li key={idx}>
+                          <strong>{u.fasilitator}</strong> ({u.bulan}): {u.hariHadir} hari hadir, {u.totalSesi} sesi
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {uploadKehadiranResult.warnings.length > 0 && (
+                    <div className="pt-1.5 border-t border-emerald-200 text-amber-800 space-y-0.5">
+                      <div className="font-semibold">Catatan:</div>
+                      {uploadKehadiranResult.warnings.map((w, idx) => (
+                        <div key={idx}>• {w}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button
+                  type="button"
+                  onClick={() => setShowUploadKehadiranModal(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={handleUploadKehadiranSubmit}
+                  disabled={isUploadingKehadiran || uploadKehadiranFiles.length === 0}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  {isUploadingKehadiran ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Memproses PDF...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload &amp; Ekstrak Tanggal</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       
       {/* Modal Edit Honor Manual Khusus */}
       {showEditHonorModal && editingHonorRekap && (

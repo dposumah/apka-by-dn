@@ -700,6 +700,7 @@ model RekapHonorarium {
   totalHonor    Float       @default(0)
   totalTransport Float?
   filePdf       String?
+  detailKehadiran Json?
   status        String      @default("DRAFT")
     buktiPembayaranHonor      String?
     buktiPembayaranTransport  String?

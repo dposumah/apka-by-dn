@@ -1,4 +1,8 @@
 import { hitungDetailTransportRekap } from "@/lib/transport";
+import {
+  formatAttendanceLinesWhatsApp,
+  resolveRekapAttendanceDays,
+} from "@/lib/rekap-kehadiran";
 
 /**
  * Menormalkan nomor telepon Indonesia ke format internasional WhatsApp (`628...`).
@@ -76,6 +80,9 @@ export function buildRekapWhatsAppMessage(
   const urlHonor = overrides?.urlHonor ?? rekap?.shortUrlHonor ?? rekap?.buktiPembayaranHonor;
   const urlTransport = overrides?.urlTransport ?? rekap?.shortUrlTransport ?? rekap?.buktiPembayaranTransport;
 
+  const attendanceDays = resolveRekapAttendanceDays(rekap);
+  const attendanceWaLines = formatAttendanceLinesWhatsApp(attendanceDays);
+
   const lines: string[] = [
     `Yth. Bapak/Ibu *${namaLengkap}*,`,
     "",
@@ -83,10 +90,18 @@ export function buildRekapWhatsAppMessage(
     "",
     `📅 *Periode:* ${formatBulanRekap(rekap?.bulan)} (${rekap?.bulan || "-"})`,
     `📍 *Lokasi SNT:* ${lokasi}`,
+  ];
+
+  if (attendanceWaLines.length > 0) {
+    lines.push("");
+    lines.push(...attendanceWaLines);
+  }
+
+  lines.push(
     "",
     `💰 *Rincian Pembayaran:*`,
-    `• Honorarium: *Rp ${totalHonor.toLocaleString("id-ID")}* (${jpDetail})`,
-  ];
+    `• Honorarium: *Rp ${totalHonor.toLocaleString("id-ID")}* (${jpDetail})`
+  );
 
   if (totalTransport > 0) {
     lines.push(
