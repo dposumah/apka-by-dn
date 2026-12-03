@@ -2,6 +2,7 @@ import { formatCurrency, terbilangRupiah } from "./format";
 import type { KopSuratOption, SntReportProfile } from "./snt-report-templates";
 
 export const DEFAULT_ROBOTIC_PREPARER_LABEL = "PT Jully Tjindrawan Robotik (Robotic Explorer)";
+export const DEFAULT_SLIP_ADMIN_NAME = "Galvin Amaris Limbrawan";
 export const DEFAULT_SLIP_KEGIATAN_LABEL = "KKA Sekolah Nasional Terintegrasi Tahun 2026";
 
 /**
@@ -120,23 +121,24 @@ export function resolveBrandKopTheme(
   if (kop === "robotic") {
     const telp = profile?.reTelp?.trim() || "0822-9898-4848";
     const web = profile?.reWebsite?.trim() || "www.worldroboticexplorer.com";
-    const contactParts = [telp ? `WhatsApp ${telp}` : "", web].filter(Boolean);
+    const contactParts = [web, telp ? `WA ${telp}` : ""].filter(Boolean);
     return {
       id: "robotic",
       label: "Robotic Explorer (PT Jully Tjindrawan Robotik)",
       entityName: "PT Jully Tjindrawan Robotik",
       headerTitle: "ROBOTIC EXPLORER",
       logoPath: "/logo-robotic-explorer.png",
-      primaryColor: "#0070C0",
-      accentColor: "#E1251B",
-      softTintColor: "#EDF5FC",
-      address: "Greenville Blok AL no 1A-B, RT.5/RW.14, Duri Kepa, Kec. Kebon Jeruk, Jakarta Barat 11510",
-      contactLine: contactParts.join(" | "),
+      primaryColor: "#25407B",
+      accentColor: "#C8322E",
+      softTintColor: "#EEF3FA",
+      address:
+        "Greenville Blok AL No. 1A-B, RT.5/RW.14, Duri Kepa, Kec. Kebon Jeruk, Jakarta Barat, DKI Jakarta 11510",
+      contactLine: contactParts.join(" · "),
       defaultBankName: profile?.reBankName?.trim() || "BCA",
-      defaultBankAccount: profile?.reBankAccount?.trim() || "7040827000",
+      defaultBankAccount: profile?.reBankAccount?.trim() || "704 082 7000",
       defaultBankHolder: profile?.reBankHolder?.trim() || "PT Jully Tjindrawan Robotik",
       defaultSignerName: profile?.ketuaTimPelaksana?.trim() || "Jully Tjindrawan, MBA",
-      defaultSignerTitle: "Direktur, PT Jully Tjindrawan Robotik",
+      defaultSignerTitle: "CEO, PT Jully Tjindrawan Robotik",
     };
   }
 
@@ -186,6 +188,28 @@ function esc(val: unknown): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function formatDateNumericId(dateInput?: string | Date | null): string {
+  if (!dateInput) return "............................ 2026";
+  if (typeof dateInput === "string") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateInput.trim());
+    if (m) {
+      const localDate = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      return localDate.toLocaleDateString("id-ID", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      });
+    }
+  }
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return String(dateInput);
+  return d.toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
 }
 
 function formatDateSlashOrId(dateInput?: string | Date | null, style: "long" | "slash" = "long"): string {
@@ -249,6 +273,108 @@ export function renderBrandKopHtml(
   `;
 }
 
+export type KwitansiTaxMode = "NON_TAX" | "WITH_TAX";
+export type KwitansiPpnBasis = "EXCLUSIVE" | "INCLUSIVE";
+export type KwitansiPphType = "NONE" | "PPH21" | "PPH22" | "PPH23" | "PPH4_2";
+
+export interface KwitansiTaxConfig {
+  taxMode?: KwitansiTaxMode;
+  ppnPct?: number;
+  ppnBasis?: KwitansiPpnBasis;
+  pphType?: KwitansiPphType;
+  pphPct?: number;
+}
+
+export const KWITANSI_PPH_TYPE_LABELS: Record<KwitansiPphType, string> = {
+  NONE: "Tanpa PPh",
+  PPH21: "PPh 21",
+  PPH22: "PPh 22",
+  PPH23: "PPh 23",
+  PPH4_2: "PPh 4(2)",
+};
+
+export interface KwitansiTaxBreakdown {
+  taxMode: KwitansiTaxMode;
+  showTaxBreakdown: boolean;
+  dpp: number;
+  ppnPct: number;
+  ppnBasis: KwitansiPpnBasis;
+  ppnAmount: number;
+  pphType: KwitansiPphType;
+  pphLabel: string;
+  pphPct: number;
+  pphAmount: number;
+  grandTotal: number;
+}
+
+export function computeKwitansiTaxBreakdown(
+  rawAmount: number,
+  config?: KwitansiTaxConfig
+): KwitansiTaxBreakdown {
+  const amount = Math.max(0, Number(rawAmount) || 0);
+  const ppnPct = Math.max(0, Number(config?.ppnPct) || 0);
+  const ppnBasis: KwitansiPpnBasis = config?.ppnBasis === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE";
+  const pphType: KwitansiPphType =
+    config?.pphType && config.pphType in KWITANSI_PPH_TYPE_LABELS ? config.pphType : "NONE";
+  const pphPct = pphType !== "NONE" ? Math.max(0, Number(config?.pphPct) || 0) : 0;
+
+  const resolvedMode: KwitansiTaxMode =
+    config?.taxMode === "WITH_TAX" || config?.taxMode === "NON_TAX"
+      ? config.taxMode
+      : ppnPct > 0 || pphPct > 0
+        ? "WITH_TAX"
+        : "NON_TAX";
+
+  if (resolvedMode === "NON_TAX") {
+    return {
+      taxMode: "NON_TAX",
+      showTaxBreakdown: false,
+      dpp: amount,
+      ppnPct: 0,
+      ppnBasis,
+      ppnAmount: 0,
+      pphType: "NONE",
+      pphLabel: KWITANSI_PPH_TYPE_LABELS.NONE,
+      pphPct: 0,
+      pphAmount: 0,
+      grandTotal: amount,
+    };
+  }
+
+  let dpp = amount;
+  let ppnAmount = 0;
+  let grossAfterPpn = amount;
+
+  if (ppnPct > 0) {
+    if (ppnBasis === "INCLUSIVE") {
+      dpp = Math.round(amount / (1 + ppnPct / 100));
+      ppnAmount = amount - dpp;
+      grossAfterPpn = amount;
+    } else {
+      dpp = amount;
+      ppnAmount = Math.round((amount * ppnPct) / 100);
+      grossAfterPpn = amount + ppnAmount;
+    }
+  }
+
+  const pphAmount = pphType !== "NONE" && pphPct > 0 ? Math.round((dpp * pphPct) / 100) : 0;
+  const grandTotal = Math.max(0, grossAfterPpn - pphAmount);
+
+  return {
+    taxMode: "WITH_TAX",
+    showTaxBreakdown: true,
+    dpp,
+    ppnPct,
+    ppnBasis,
+    ppnAmount,
+    pphType,
+    pphLabel: KWITANSI_PPH_TYPE_LABELS[pphType],
+    pphPct,
+    pphAmount,
+    grandTotal,
+  };
+}
+
 export interface ModernKuitansiInput {
   kopSurat: KopSuratOption;
   profile?: Partial<SntReportProfile>;
@@ -256,7 +382,11 @@ export interface ModernKuitansiInput {
   noKwitansi: string;
   sudahTerimaDari: string;
   amount: number;
+  taxMode?: KwitansiTaxMode;
   ppnPct?: number;
+  ppnBasis?: KwitansiPpnBasis;
+  pphType?: KwitansiPphType;
+  pphPct?: number;
   untukPembayaran: string;
   rabCode?: string;
   showRabCode?: boolean;
@@ -272,15 +402,19 @@ export interface ModernKuitansiInput {
 
 /**
  * Layout Kuitansi:
- * - Kop `maleo`: Format Kwitansi Resmi Yayasan Maleo Talenta Cendekia (#009999, Subtotal/PPN/Total, Ketua Yayasan)
+ * - Kop `maleo`: Format Kwitansi Resmi Yayasan Maleo Talenta Cendekia (#529495/#009999, 2 mode Tanpa Pajak / Dengan Pajak)
  * - Kop `lpd` / `robotic` / `none`: Format Kuitansi Modern 2-warna LPD / Robotic Explorer
  */
 export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
   const theme = resolveBrandKopTheme(params.kopSurat, params.profile);
-  const amount = Number(params.amount) || 0;
-  const ppnPct = Number(params.ppnPct) || 0;
-  const ppnAmount = ppnPct > 0 ? Math.round((amount * ppnPct) / 100) : 0;
-  const grandTotal = amount + ppnAmount;
+  const tax = computeKwitansiTaxBreakdown(params.amount, {
+    taxMode: params.taxMode,
+    ppnPct: params.ppnPct,
+    ppnBasis: params.ppnBasis,
+    pphType: params.pphType,
+    pphPct: params.pphPct,
+  });
+  const grandTotal = tax.grandTotal;
   const formattedAmt = grandTotal > 0 ? grandTotal.toLocaleString("id-ID") : "........................";
   const terbilangText =
     grandTotal > 0 ? `# ${terbilangRupiah(grandTotal)} #` : "................................................................";
@@ -288,7 +422,62 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
   if (params.kopSurat === "maleo") {
     const ketuaYayasan =
       params.profile?.ketuaYayasanMaleo?.trim() || "Mutiara Hikma Mahendradatta, BBA., MBA.";
-    const dibuatOleh = params.dibuatOleh?.trim() || DEFAULT_ROBOTIC_PREPARER_LABEL;
+    const dibuatOleh =
+      params.dibuatOleh === undefined
+        ? DEFAULT_ROBOTIC_PREPARER_LABEL
+        : params.dibuatOleh.trim() || "........................................";
+
+    const showPpnRow = tax.showTaxBreakdown && (tax.ppnPct > 0 || tax.pphAmount === 0);
+    const showPphRow = tax.showTaxBreakdown && tax.pphType !== "NONE" && tax.pphPct > 0;
+    const rightSummaryRowCount = tax.showTaxBreakdown
+      ? 1 + (showPpnRow ? 1 : 0) + (showPphRow ? 1 : 0) + 1
+      : 1;
+
+    const maleoSummaryRowsHtml = tax.showTaxBreakdown
+      ? `
+          <tr>
+            <td colspan="2" rowspan="${rightSummaryRowCount}" style="padding:10px; vertical-align:middle; background:#fff; border:none;">
+              <div style="display:inline-flex; align-items:stretch; border:2px solid #009999; min-width:220px;">
+                <div style="background:#009999; color:#fff; font-weight:800; font-size:13px; padding:7px 14px; display:flex; align-items:center;">Rp</div>
+                <div style="background:#fff; color:#0f172a; font-weight:800; font-size:15px; padding:7px 16px; display:flex; align-items:center; flex:1;">${esc(formattedAmt)}</div>
+              </div>
+            </td>
+            <td style="width:185px; padding:6px 10px; font-weight:600; text-align:right; background:#f8fafc; border-left:1px solid #cbd5e1; border-bottom:1px solid #e2e8f0;">${tax.ppnBasis === "INCLUSIVE" && tax.ppnPct > 0 ? "DPP (Sebelum PPN)" : "Subtotal"}</td>
+            <td style="width:155px; padding:6px 10px; text-align:right; font-weight:600; border-bottom:1px solid #e2e8f0; white-space:nowrap;">${esc(formatCurrency(tax.dpp))}</td>
+          </tr>
+          ${
+            showPpnRow
+              ? `<tr>
+                  <td style="padding:6px 10px; font-weight:600; text-align:right; background:#f8fafc; border-left:1px solid #cbd5e1; border-bottom:1px solid #e2e8f0;">PPN (${tax.ppnPct > 0 ? tax.ppnPct : 11}%)</td>
+                  <td style="padding:6px 10px; text-align:right; color:#475569; border-bottom:1px solid #e2e8f0; white-space:nowrap;">${tax.ppnAmount > 0 ? esc(formatCurrency(tax.ppnAmount)) : "Rp -"}</td>
+                </tr>`
+              : ""
+          }
+          ${
+            showPphRow
+              ? `<tr>
+                  <td style="padding:6px 10px; font-weight:600; text-align:right; background:#f8fafc; border-left:1px solid #cbd5e1; border-bottom:1px solid #e2e8f0;">Potongan ${esc(tax.pphLabel)} (${tax.pphPct}%)</td>
+                  <td style="padding:6px 10px; text-align:right; color:#b91c1c; font-weight:600; border-bottom:1px solid #e2e8f0; white-space:nowrap;">- ${esc(formatCurrency(tax.pphAmount))}</td>
+                </tr>`
+              : ""
+          }
+          <tr style="background:#009999; color:#fff;">
+            <td style="padding:7px 10px; font-weight:800; text-align:right; border-left:1px solid #009999;">Total Pembayaran</td>
+            <td style="padding:7px 10px; text-align:right; font-weight:800; white-space:nowrap;">${esc(formatCurrency(grandTotal))}</td>
+          </tr>
+        `
+      : `
+          <tr>
+            <td colspan="2" style="padding:10px; vertical-align:middle; background:#fff; border:none;">
+              <div style="display:inline-flex; align-items:stretch; border:2px solid #009999; min-width:220px;">
+                <div style="background:#009999; color:#fff; font-weight:800; font-size:13px; padding:7px 14px; display:flex; align-items:center;">Rp</div>
+                <div style="background:#fff; color:#0f172a; font-weight:800; font-size:15px; padding:7px 16px; display:flex; align-items:center; flex:1;">${esc(formattedAmt)}</div>
+              </div>
+            </td>
+            <td style="width:185px; padding:9px 10px; font-weight:800; text-align:right; background:#009999; color:#fff; border-left:1px solid #009999;">Total Pembayaran</td>
+            <td style="width:155px; padding:9px 10px; text-align:right; font-weight:800; background:#009999; color:#fff; white-space:nowrap;">${esc(formatCurrency(grandTotal))}</td>
+          </tr>
+        `;
 
     return `
       <div style="background:#fff; border:1px solid #cbd5e1; border-radius:4px; padding:22px 26px; max-width:860px; margin:0 auto; box-sizing:border-box; font-family:'Open Sans','Segoe UI',Arial,sans-serif; color:#0f172a; page-break-inside:avoid;">
@@ -333,24 +522,7 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
               ${params.showRabCode && params.rabCode ? `<div style="font-size:10.5px; color:#009999; font-weight:700; margin-top:2px;">Kode RAB: ${esc(params.rabCode)}</div>` : ""}
             </td>
           </tr>
-          <tr>
-            <td colspan="2" rowspan="3" style="padding:10px; vertical-align:middle; background:#fff; border:none;">
-              <div style="display:inline-flex; align-items:stretch; border:2px solid #009999; min-width:220px;">
-                <div style="background:#009999; color:#fff; font-weight:800; font-size:13px; padding:7px 14px; display:flex; align-items:center;">Rp</div>
-                <div style="background:#fff; color:#0f172a; font-weight:800; font-size:15px; padding:7px 16px; display:flex; align-items:center; flex:1;">${esc(formattedAmt)}</div>
-              </div>
-            </td>
-            <td style="width:165px; padding:6px 10px; font-weight:600; text-align:right; background:#f8fafc; border-left:1px solid #cbd5e1; border-bottom:1px solid #e2e8f0;">Subtotal</td>
-            <td style="width:155px; padding:6px 10px; text-align:right; font-weight:600; border-bottom:1px solid #e2e8f0; white-space:nowrap;">${esc(formatCurrency(amount))}</td>
-          </tr>
-          <tr>
-            <td style="padding:6px 10px; font-weight:600; text-align:right; background:#f8fafc; border-left:1px solid #cbd5e1; border-bottom:1px solid #e2e8f0;">PPN (${ppnPct > 0 ? ppnPct : 11}%)</td>
-            <td style="padding:6px 10px; text-align:right; color:#475569; border-bottom:1px solid #e2e8f0; white-space:nowrap;">${ppnAmount > 0 ? esc(formatCurrency(ppnAmount)) : "Rp -"}</td>
-          </tr>
-          <tr style="background:#009999; color:#fff;">
-            <td style="padding:7px 10px; font-weight:800; text-align:right; border-left:1px solid #009999;">Total Pembayaran</td>
-            <td style="padding:7px 10px; text-align:right; font-weight:800; white-space:nowrap;">${esc(formatCurrency(grandTotal))}</td>
-          </tr>
+          ${maleoSummaryRowsHtml}
         </table>
 
         <table style="width:100%; border-collapse:collapse; margin-top:20px; font-size:11.5px;">
@@ -438,6 +610,15 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
                 ${esc(formattedAmt)}
               </div>
             </div>
+            ${
+              tax.showTaxBreakdown
+                ? `<div style="margin-top:8px; font-size:10.5px; color:#334155; line-height:1.5; border-left:3px solid ${theme.primaryColor}; padding-left:8px;">
+                    <div><strong>${tax.ppnBasis === "INCLUSIVE" && tax.ppnPct > 0 ? "DPP" : "Subtotal"}:</strong> ${esc(formatCurrency(tax.dpp))}</div>
+                    ${tax.ppnPct > 0 || tax.pphAmount === 0 ? `<div><strong>PPN (${tax.ppnPct > 0 ? tax.ppnPct : 11}%):</strong> ${tax.ppnAmount > 0 ? esc(formatCurrency(tax.ppnAmount)) : "Rp -"}</div>` : ""}
+                    ${tax.pphType !== "NONE" && tax.pphPct > 0 ? `<div style="color:#b91c1c;"><strong>Potongan ${esc(tax.pphLabel)} (${tax.pphPct}%):</strong> - ${esc(formatCurrency(tax.pphAmount))}</div>` : ""}
+                  </div>`
+                : ""
+            }
           </td>
           <td style="width:52%; text-align:center; vertical-align:top; border:none; font-size:11.5px;">
             <div>${esc(params.kota || "Jakarta")}, ${esc(formatDateSlashOrId(params.tanggal, "long"))}</div>
@@ -686,7 +867,11 @@ export function renderSlipHonorariumHtml(params: SlipHonorariumInput): string {
           <td style="width:55%; border:none; vertical-align:top;">
             <div>Disiapkan oleh,</div>
             <div style="height:52px;"></div>
-            <div style="font-weight:700; text-decoration:underline;">${esc(params.disiapkanOleh || DEFAULT_ROBOTIC_PREPARER_LABEL)}</div>
+            <div style="font-weight:700; text-decoration:underline;">${esc(
+              params.disiapkanOleh === undefined
+                ? DEFAULT_SLIP_ADMIN_NAME
+                : params.disiapkanOleh.trim() || "........................................"
+            )}</div>
             <div style="font-size:10.5px; color:#475569; margin-top:2px;">Bagian Administrasi</div>
           </td>
           <td style="width:45%; border:none;"></td>
@@ -737,7 +922,7 @@ export function buildTandaTerimaInputFromSlip(slip: SlipHonorariumInput): MaleoT
     tanggal: slip.tanggalBayar,
     kepadaYth: slip.namaPenerima,
     items,
-    dibayarkanOleh: slip.disiapkanOleh || DEFAULT_ROBOTIC_PREPARER_LABEL,
+    dibayarkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
     diterimaOleh: slip.namaPenerima,
     catatan: catatanParts.join(" | "),
   };
@@ -842,6 +1027,22 @@ export interface ModernInvoiceLine {
   satuan: string;
   hargaSatuan: number;
   jumlah: number;
+  rowKind?: "item" | "group" | "subheader";
+  noLabel?: string;
+  subtitle?: string;
+  volumeLabel?: string;
+}
+
+export interface ModernInvoiceCompetitionRow {
+  no: number;
+  kompetisi: string;
+  sntPeserta: string;
+  hasil: string;
+}
+
+export interface ModernInvoiceCompetitionTable {
+  title: string;
+  rows: ModernInvoiceCompetitionRow[];
 }
 
 export interface ModernInvoiceInput {
@@ -858,6 +1059,7 @@ export interface ModernInvoiceInput {
   rabCode?: string;
   showRabCode?: boolean;
   items: ModernInvoiceLine[];
+  competitionTable?: ModernInvoiceCompetitionTable;
   ppnPct?: number;
   additionalFee?: number;
   bankName?: string;
@@ -873,11 +1075,16 @@ export interface ModernInvoiceInput {
 /**
  * Layout Invoice Resmi A4 Portrait:
  * - Kop `maleo`: Format Invoice Resmi Yayasan Maleo Talenta Cendekia (#00ADB5, Bank Mandiri, Ketua Yayasan)
- * - Kop `lpd` / `robotic` / `none`: Format Invoice Resmi LPD & Robotic Explorer
+ * - Kop `robotic`: Format Invoice Resmi Robotic Explorer / PT Jully Tjindrawan Robotik (#25407B + #C8322E)
+ * - Kop `lpd` / `none`: Format Invoice Resmi LPD
  */
 export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
   const theme = resolveBrandKopTheme(params.kopSurat, params.profile);
-  const subtotal = params.items.reduce((s, it) => s + (Number(it.jumlah) || 0), 0);
+  const subtotal = params.items.reduce(
+    (s, it) =>
+      it.rowKind === "group" || it.rowKind === "subheader" ? s : s + (Number(it.jumlah) || 0),
+    0
+  );
   const ppnPct = Number(params.ppnPct) || 0;
   const ppnAmount = Math.round((subtotal * ppnPct) / 100);
   const additionalFee = Number(params.additionalFee) || 0;
@@ -888,6 +1095,321 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
   const bankHolder = params.bankHolder ?? theme.defaultBankHolder;
   const signerName = params.signerName || theme.defaultSignerName;
   const signerTitle = params.signerTitle || theme.defaultSignerTitle || "Direktur";
+
+  if (params.kopSurat === "robotic") {
+    const navy = "#25407B";
+    const red = "#C8322E";
+    const compHeaderBlue = "#3B77B5";
+    const defaultMaleoAddress =
+      "Intermark Indonesia, Ruko Alfresco Dining No.8, Jalan Lingkar Timur, BSD City, Rawa Mekarjaya, Kec. Serpong, Kota Tangerang Selatan, Banten 15310";
+    const alamatBillTo =
+      params.alamatTagihan?.trim() ||
+      params.profile?.alamatYayasanMaleo?.trim() ||
+      defaultMaleoAddress;
+    const tanggalLabel = formatDateNumericId(params.tanggal);
+    const programLabel = params.program?.trim() || "SNT Wilayah 2 (KKA & Robotika)";
+    const reBankName = bankName || "BCA";
+    const reBankAccount = (bankAccount || "704 082 7000").replace(
+      /^7040827000$/,
+      "704 082 7000"
+    );
+    const reBankHolder = bankHolder || "PT Jully Tjindrawan Robotik";
+    const reSignerTitle =
+      params.signerTitle?.trim() || "CEO, PT Jully Tjindrawan Robotik";
+    const reCatatan =
+      params.catatan?.trim() || "Mohon cantumkan nomor invoice pada keterangan transfer.";
+
+    const hasStructuredRows = params.items.some(
+      (it) => it.rowKind === "group" || it.rowKind === "subheader"
+    );
+    let autoItemNo = 0;
+
+    const renderMultiline = (text: string) =>
+      text
+        .split("\n")
+        .map((line) => esc(line))
+        .join("<br/>");
+
+    const reRows = params.items
+      .map((it) => {
+        if (it.rowKind === "group") {
+          return `
+            <tr style="background:#f1f5f9;">
+              <td style="border-bottom:1px solid #e2e8f0; padding:9px 6px; text-align:center; vertical-align:middle; color:#0f172a; font-weight:500;">
+                ${esc(it.noLabel ?? "")}
+              </td>
+              <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; vertical-align:middle;">
+                <div style="font-weight:700; color:#0f172a; line-height:1.35;">${esc(it.uraian)}</div>
+                ${
+                  it.subtitle
+                    ? `<div style="font-size:9.8px; color:#64748b; margin-top:2px; line-height:1.35;">${renderMultiline(it.subtitle)}</div>`
+                    : ""
+                }
+              </td>
+              <td style="border-bottom:1px solid #e2e8f0; padding:9px 6px; text-align:center; vertical-align:middle; color:#0f172a;">
+                ${esc(it.volumeLabel || (it.qty ? `${it.qty}${it.satuan ? ` ${it.satuan}` : ""}` : ""))}
+              </td>
+              <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; text-align:right; vertical-align:middle;"></td>
+              <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; text-align:right; vertical-align:middle;"></td>
+            </tr>
+          `;
+        }
+
+        if (it.rowKind === "subheader") {
+          return `
+            <tr style="background:#ffffff;">
+              <td style="border-bottom:1px solid #e2e8f0; padding:8px 6px;"></td>
+              <td colspan="4" style="border-bottom:1px solid #e2e8f0; padding:8px 8px; font-weight:700; color:#0f172a;">
+                ${esc(it.uraian)}
+              </td>
+            </tr>
+          `;
+        }
+
+        autoItemNo += 1;
+        const noText =
+          it.noLabel !== undefined
+            ? it.noLabel
+            : hasStructuredRows
+              ? ""
+              : String(autoItemNo);
+        const volumeText =
+          it.volumeLabel?.trim() ||
+          `${it.qty}${it.satuan ? ` ${it.satuan}` : ""}`;
+
+        return `
+          <tr style="background:#ffffff;">
+            <td style="border-bottom:1px solid #e2e8f0; padding:9px 6px; text-align:center; vertical-align:middle; color:#0f172a;">
+              ${esc(noText)}
+            </td>
+            <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; vertical-align:middle;">
+              <div style="color:#0f172a; line-height:1.35;">${esc(it.uraian)}</div>
+              ${
+                it.subtitle
+                  ? `<div style="font-style:italic; font-size:9.6px; color:#64748b; margin-top:2px; line-height:1.35;">${renderMultiline(it.subtitle)}</div>`
+                  : ""
+              }
+            </td>
+            <td style="border-bottom:1px solid #e2e8f0; padding:9px 6px; text-align:center; vertical-align:middle; color:#0f172a; line-height:1.35;">
+              ${esc(volumeText)}
+            </td>
+            <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; text-align:right; vertical-align:middle; white-space:nowrap; color:#0f172a;">
+              ${esc(formatCurrency(it.hargaSatuan))}
+            </td>
+            <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; text-align:right; vertical-align:middle; white-space:nowrap; color:#0f172a;">
+              ${esc(formatCurrency(it.jumlah))}
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    const competitionHtml =
+      params.competitionTable && params.competitionTable.rows.length > 0
+        ? `
+          <div style="margin-top:22px; page-break-inside:avoid;">
+            <div style="font-size:10px; font-weight:800; color:${navy}; letter-spacing:0.3px; text-transform:uppercase; margin-bottom:6px;">
+              ${esc(params.competitionTable.title)}
+            </div>
+            <table style="width:100%; border-collapse:collapse; font-size:9.8px;">
+              <thead>
+                <tr style="background:${compHeaderBlue}; color:#ffffff;">
+                  <th style="padding:6px 6px; text-align:center; width:30px; font-weight:700; text-transform:uppercase;">NO</th>
+                  <th style="padding:6px 8px; text-align:left; width:24%; font-weight:700; text-transform:uppercase;">KOMPETISI</th>
+                  <th style="padding:6px 8px; text-align:left; width:46%; font-weight:700; text-transform:uppercase;">SNT PESERTA</th>
+                  <th style="padding:6px 8px; text-align:left; width:25%; font-weight:700; text-transform:uppercase;">HASIL</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${params.competitionTable.rows
+                  .map(
+                    (row) => `
+                      <tr>
+                        <td style="border-bottom:1px solid #e2e8f0; padding:6px 6px; text-align:center; vertical-align:middle; color:#0f172a;">
+                          ${row.no}
+                        </td>
+                        <td style="border-bottom:1px solid #e2e8f0; padding:6px 8px; vertical-align:middle; font-weight:700; color:#0f172a; line-height:1.35;">
+                          ${esc(row.kompetisi)}
+                        </td>
+                        <td style="border-bottom:1px solid #e2e8f0; padding:6px 8px; vertical-align:middle; color:#1e293b; line-height:1.35;">
+                          ${esc(row.sntPeserta)}
+                        </td>
+                        <td style="border-bottom:1px solid #e2e8f0; padding:6px 8px; vertical-align:middle; color:#1e293b; line-height:1.35;">
+                          ${esc(row.hasil)}
+                        </td>
+                      </tr>
+                    `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `
+        : "";
+
+    return `
+      <div style="background:#ffffff; padding:22px 26px; max-width:820px; margin:0 auto; box-sizing:border-box; font-family:'Segoe UI',Arial,sans-serif; color:#0f172a;">
+        <table style="width:100%; border-collapse:collapse; border-bottom:2.5px solid ${navy}; margin-bottom:16px;">
+          <tr>
+            <td style="border:none; padding:0 16px 12px 0; vertical-align:top; width:68%;">
+              <div style="font-size:21px; font-weight:800; color:${navy}; letter-spacing:0.4px; line-height:1.1;">
+                ROBOTIC EXPLORER
+              </div>
+              <div style="font-size:12.5px; font-weight:700; color:${navy}; margin-top:2px;">
+                PT Jully Tjindrawan Robotik
+              </div>
+              <div style="font-size:10px; color:#64748b; margin-top:4px; line-height:1.4; max-width:390px;">
+                ${esc(theme.address)}
+              </div>
+              ${
+                theme.contactLine
+                  ? `<div style="font-size:10px; color:#64748b; margin-top:3px;">${esc(theme.contactLine)}</div>`
+                  : ""
+              }
+            </td>
+            <td style="border:none; padding:0 0 12px 0; vertical-align:top; text-align:right; width:32%;">
+              <div style="font-size:27px; font-weight:800; color:${red}; letter-spacing:0.8px; line-height:1;">
+                INVOICE
+              </div>
+            </td>
+          </tr>
+        </table>
+
+        <table style="width:100%; border-collapse:collapse; margin-bottom:18px;">
+          <tr>
+            <td style="border:none; padding:0 18px 0 0; vertical-align:top; width:54%;">
+              <div style="font-size:10px; font-weight:800; color:${navy}; letter-spacing:0.4px; text-transform:uppercase;">
+                DITAGIHKAN KEPADA
+              </div>
+              <div style="font-size:12px; font-weight:700; color:#0f172a; margin-top:4px;">
+                ${esc(params.ditagihkanKepada || "Yayasan Maleo Talenta Cendekia")}
+              </div>
+              <div style="font-size:10px; color:#64748b; margin-top:3px; line-height:1.4;">
+                ${esc(alamatBillTo)}
+              </div>
+              ${
+                params.upTagihan
+                  ? `<div style="font-size:10px; color:#475569; margin-top:3px;">u.p. ${esc(params.upTagihan)}</div>`
+                  : ""
+              }
+            </td>
+            <td style="border:none; padding:0; vertical-align:top; width:46%;">
+              <table style="width:100%; border-collapse:collapse; font-size:10.8px; line-height:1.45;">
+                <tr>
+                  <td style="border:none; padding:2px 6px 2px 0; font-weight:700; color:${navy}; width:88px; vertical-align:top;">
+                    No. Invoice
+                  </td>
+                  <td style="border:none; padding:2px 0; color:#0f172a; vertical-align:top;">
+                    : ${esc(params.noInvoice || "-")}
+                  </td>
+                </tr>
+                <tr>
+                  <td style="border:none; padding:2px 6px 2px 0; font-weight:700; color:${navy}; vertical-align:top;">
+                    Tanggal
+                  </td>
+                  <td style="border:none; padding:2px 0; color:#0f172a; vertical-align:top;">
+                    : ${esc(tanggalLabel)}
+                  </td>
+                </tr>
+                <tr>
+                  <td style="border:none; padding:2px 6px 2px 0; font-weight:700; color:${navy}; vertical-align:top;">
+                    Program
+                  </td>
+                  <td style="border:none; padding:2px 0; color:#0f172a; vertical-align:top;">
+                    : ${esc(programLabel)}
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+
+        <table style="width:100%; border-collapse:collapse; font-size:10.8px; margin-bottom:0;">
+          <thead>
+            <tr style="background:${navy}; color:#ffffff;">
+              <th style="padding:8px 6px; text-align:center; width:36px; font-weight:700; font-size:10px; text-transform:uppercase;">
+                NO
+              </th>
+              <th style="padding:8px 8px; text-align:left; font-weight:700; font-size:10px; text-transform:uppercase;">
+                URAIAN
+              </th>
+              <th style="padding:8px 6px; text-align:center; width:124px; font-weight:700; font-size:10px; text-transform:uppercase;">
+                VOLUME
+              </th>
+              <th style="padding:8px 8px; text-align:right; width:112px; font-weight:700; font-size:10px; text-transform:uppercase;">
+                HARGA SATUAN
+              </th>
+              <th style="padding:8px 8px; text-align:right; width:122px; font-weight:700; font-size:10px; text-transform:uppercase;">
+                JUMLAH
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            ${reRows}
+          </tbody>
+        </table>
+
+        <table style="width:45%; margin-left:auto; margin-top:12px; border-collapse:collapse; font-size:11px;">
+          <tr>
+            <td style="border-bottom:1px solid #e2e8f0; padding:6px 10px; font-weight:700; color:#0f172a;">
+              Subtotal
+            </td>
+            <td style="border-bottom:1px solid #e2e8f0; padding:6px 10px; text-align:right; white-space:nowrap; color:#0f172a;">
+              ${esc(formatCurrency(subtotal))}
+            </td>
+          </tr>
+          <tr>
+            <td style="border-bottom:1px solid #e2e8f0; padding:6px 10px; font-weight:700; color:#0f172a;">
+              ${ppnPct > 0 ? `PPN (${ppnPct}%)` : "PPN"}
+            </td>
+            <td style="border-bottom:1px solid #e2e8f0; padding:6px 10px; text-align:right; white-space:nowrap; color:#0f172a;">
+              ${ppnAmount > 0 ? esc(formatCurrency(ppnAmount)) : "-"}
+            </td>
+          </tr>
+          <tr style="background:${red}; color:#ffffff;">
+            <td style="padding:8px 10px; font-weight:800; font-size:12px;">
+              TOTAL
+            </td>
+            <td style="padding:8px 10px; text-align:right; font-weight:800; font-size:12px; white-space:nowrap;">
+              ${esc(formatCurrency(grandTotal))}
+            </td>
+          </tr>
+        </table>
+
+        <div style="margin-top:12px; font-size:10.5px; line-height:1.45;">
+          <span style="font-weight:700; color:${navy};">Terbilang:</span>
+          <span style="font-style:italic; color:#0f172a; margin-left:4px;">
+            ${esc(grandTotal > 0 ? terbilangRupiah(grandTotal) : "-")}
+          </span>
+        </div>
+
+        <table style="width:100%; border-collapse:collapse; margin-top:22px; font-size:10.8px;">
+          <tr>
+            <td style="border:none; padding:0 16px 0 0; vertical-align:top; width:56%; line-height:1.5;">
+              <div style="font-size:10px; font-weight:800; color:${navy}; letter-spacing:0.4px; text-transform:uppercase; margin-bottom:4px;">
+                PEMBAYARAN
+              </div>
+              <div>Transfer ke rekening a.n. ${esc(reBankHolder)}</div>
+              <div>Bank: ${esc(reBankName)}</div>
+              <div>No. Rekening: ${esc(reBankAccount)}</div>
+              <div style="font-style:italic; font-size:9.8px; color:#64748b; margin-top:4px;">
+                ${esc(reCatatan)}
+              </div>
+            </td>
+            <td style="border:none; padding:0; vertical-align:top; text-align:center; width:44%;">
+              <div>${esc(params.kota || "Jakarta")}, ${esc(tanggalLabel)}</div>
+              <div style="margin-top:3px;">Hormat kami,</div>
+              <div style="height:54px;"></div>
+              <div style="font-weight:800; color:${navy}; font-size:11.5px;">${esc(signerName)}</div>
+              <div style="font-size:10px; color:#64748b; margin-top:2px;">${esc(reSignerTitle)}</div>
+            </td>
+          </tr>
+        </table>
+
+        ${competitionHtml}
+      </div>
+    `;
+  }
 
   if (params.kopSurat === "maleo") {
     const ketuaYayasan =

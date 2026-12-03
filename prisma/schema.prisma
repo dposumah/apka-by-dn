@@ -575,6 +575,7 @@ model ExpenseRequest {
   receiptUrls       String[]               @default([])
   paymentReceiptUrl String?
   vendorReceiptNo   String?                // No. Nota / Faktur / Tiket / Bill Vendor Asli
+  lokasiSnt         String?                // Lokasi SNT terkait (mis. Kab. Buton Tengah, Kab. Kupang, dll.)
   date              DateTime               @default(now())
   status            ExpenseStatus          @default(PENDING)
   realizationType   ExpenseRealizationType @default(REAL)
@@ -595,6 +596,7 @@ model ExpenseRequest {
   @@index([rabItemId, status])
   @@index([realizationType])
   @@index([fasilitatorId])
+  @@index([lokasiSnt])
   @@index([date])
   @@map("expense_requests")
 }

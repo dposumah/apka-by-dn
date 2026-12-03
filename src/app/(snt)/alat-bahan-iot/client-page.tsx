@@ -48,21 +48,34 @@ import {
   Wallet,
   BookOpen,
   Receipt,
-  FileCheck
+  FileCheck,
+  Cpu
 } from 'lucide-react'
+import { IotRabTab, type IotRabCategory, type IotRabSummary } from './IotRabTab'
 
 export function AlatBahanIotClient({ 
   initialPaketList = [], 
   fasilitators = [],
-  initialCashflowData
+  initialCashflowData,
+  iotRabCategories = [],
+  iotRabSummary = null,
+  initialTab
 }: { 
   initialPaketList: any[], 
   fasilitators: any[],
-  initialCashflowData?: any
+  initialCashflowData?: any,
+  iotRabCategories?: IotRabCategory[],
+  iotRabSummary?: IotRabSummary | null,
+  initialTab?: string
 }) {
   const router = useRouter()
   const [paketList, setPaketList] = useState<any[]>(initialPaketList)
-  const [activeProgramTab, setActiveProgramTab] = useState<'SNT' | 'STARTER_KIT_100' | 'BUKU_KAS_100'>('SNT')
+  const [activeProgramTab, setActiveProgramTab] = useState<'SNT' | 'STARTER_KIT_100' | 'BUKU_KAS_100' | 'RAB_IOT'>(() => {
+    if (initialTab === 'rab-iot') return 'RAB_IOT'
+    if (initialTab === 'starter-kit') return 'STARTER_KIT_100'
+    if (initialTab === 'buku-kas') return 'BUKU_KAS_100'
+    return 'SNT'
+  })
   const [searchQuery, setSearchQuery] = useState('')
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -500,7 +513,7 @@ export function AlatBahanIotClient({
       </div>
 
       {/* PROGRAM LEVEL TABS */}
-      <div className="flex border-b border-slate-200 gap-2">
+      <div className="flex flex-wrap border-b border-slate-200 gap-2">
         <button
           type="button"
           onClick={() => setActiveProgramTab('SNT')}
@@ -546,6 +559,22 @@ export function AlatBahanIotClient({
           <span>Buku Kas &amp; Keluar-Masuk (100 Kits)</span>
           <Badge variant="secondary" className="bg-indigo-100 text-indigo-800 text-[10px] font-bold font-mono">
             Saldo: {formatCurrency(cashflow?.sisaSaldo || 0)}
+          </Badge>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveProgramTab('RAB_IOT')}
+          className={`px-5 py-3 text-sm font-bold border-b-2 flex items-center gap-2.5 transition-colors cursor-pointer ${
+            activeProgramTab === 'RAB_IOT'
+              ? 'border-purple-600 text-purple-700 bg-purple-50/50'
+              : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+          }`}
+        >
+          <Cpu className="w-4 h-4 text-purple-600" />
+          <span>RAB &amp; Pengeluaran IoT</span>
+          <Badge variant="secondary" className="bg-purple-100 text-purple-800 text-[10px] font-bold">
+            {iotRabCategories.length} Kategori
           </Badge>
         </button>
       </div>
@@ -1504,6 +1533,15 @@ export function AlatBahanIotClient({
             </CardContent>
           </Card>
         </div>
+      )}
+
+      {/* VIEW FOR TAB 4: RAB & PENGELUARAN IoT (D, E, F) */}
+      {activeProgramTab === 'RAB_IOT' && (
+        <IotRabTab
+          iotCategories={iotRabCategories}
+          iotSummary={iotRabSummary}
+          fasilitators={fasilitators}
+        />
       )}
 
       {/* MODAL CATAT KAS KELUAR MASUK */}

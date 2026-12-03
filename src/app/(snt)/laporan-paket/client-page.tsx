@@ -39,6 +39,7 @@ import { TemplateEditorTab } from "./TemplateEditorTab";
 import { EvidenceDocsTab } from "./EvidenceDocsTab";
 import { TargetStrategyTab } from "./TargetStrategyTab";
 import { normalizeRabPosCode, RabPosCode } from "@/lib/snt-rab-pos-catalog";
+import type { KwitansiBookingRange, KwitansiRangeUsage } from "@/lib/snt-doc-numbering";
 
 interface DraftRecordItem {
   id: string;
@@ -61,6 +62,8 @@ interface WorkspaceInitialData {
   rekaps: SntRekapRecord[];
   profile: SntReportProfile;
   drafts: DraftRecordItem[];
+  kwitansiBookingRange?: KwitansiBookingRange;
+  kwitansiRangeUsage?: KwitansiRangeUsage;
 }
 
 export function PaketLaporanClientPage({ initialData }: { initialData: WorkspaceInitialData }) {
@@ -961,6 +964,8 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
           rabSummary={rabSummary}
           profile={profile}
           realizationBasis={realizationBasis}
+          initialKwitansiRange={initialData.kwitansiBookingRange}
+          initialKwitansiUsage={initialData.kwitansiRangeUsage}
         />
       )}
 
@@ -974,6 +979,7 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
           rekaps={initialData.rekaps || []}
           fasilitators={initialData.fasilitators || []}
           evidenceDrafts={evidenceDraftsMap}
+          kwitansiRangeUsage={initialData.kwitansiRangeUsage}
           onDraftSaved={handleEvidenceDraftSaved}
         />
       )}

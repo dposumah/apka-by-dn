@@ -1,9 +1,11 @@
 import {
-  DEFAULT_ROBOTIC_PREPARER_LABEL,
   DEFAULT_SLIP_KEGIATAN_LABEL,
+  KwitansiPphType,
+  KwitansiPpnBasis,
+  KwitansiTaxMode,
   SlipHonorariumInput,
 } from "./snt-brand-kop";
-import { formatKwitansiNumber } from "./snt-doc-numbering";
+import { DEFAULT_KWITANSI_BOOKING_RANGE, formatKwitansiNumber } from "./snt-doc-numbering";
 import {
   KopSuratOption,
   RabRealizationSummary,
@@ -13,8 +15,19 @@ import {
   SntReportProfile,
 } from "./snt-report-templates";
 
-/** Harga satuan resmi RAB Wilayah 2 Pos A.4 (6 lokasi × 4 bln = Rp137.517.024) */
+/** Harga satuan resmi RAB Wilayah 2 Pos A.4 (6 lokasi × 3,5 bln = Rp120.327.396; pagu 4 bln = Rp137.517.024) */
 export const SNT_RAB_HONOR_FASIL_UNIT_PRICE = 5729876;
+
+export function getDefaultA4MonthFraction(monthKey: string): number {
+  return monthKey === "2026-12" ? 0.5 : 1;
+}
+
+export function formatBulanFractionLabel(fraction?: number): string {
+  const val = typeof fraction === "number" && Number.isFinite(fraction) && fraction > 0 ? fraction : 1;
+  if (val === 1) return "1 Bulan";
+  if (val === 0.5) return "0,5 Bulan";
+  return `${String(val).replace(".", ",")} Bulan`;
+}
 
 /** Harga satuan resmi RAB Wilayah 2 Pos A.5 Tenaga Administrasi (1 org × 3,5 bln = Rp20.054.566) */
 export const SNT_RAB_TENAGA_ADMIN_UNIT_PRICE = 5729876;
@@ -184,6 +197,7 @@ export interface MonthlyHonorReceiptRow {
   lokasi: string;
   locationId?: string;
   isMultiFacilitatorLocation?: boolean;
+  bulanFraction?: number;
   jpIntra: number;
   jpEkstra: number;
   totalJP: number;
@@ -244,6 +258,8 @@ export function buildMonthlyRabUnitHonorReceipt(
   fasilitators: SntFasilitatorRecord[]
 ): MonthlyHonorReceiptSheet {
   const monthRekaps = (rekaps || []).filter((r) => r.bulan === monthKey);
+  const bulanFraction = getDefaultA4MonthFraction(monthKey);
+  const rowTotalHonor = Math.round(SNT_RAB_HONOR_FASIL_UNIT_PRICE * bulanFraction);
 
   const rows: MonthlyHonorReceiptRow[] = SNT_WILAYAH_2_LOCATIONS.map((loc) => {
     const locRekaps = monthRekaps.filter(
@@ -282,11 +298,12 @@ export function buildMonthlyRabUnitHonorReceipt(
       lokasi: loc.label,
       locationId: loc.id,
       isMultiFacilitatorLocation,
+      bulanFraction,
       jpIntra,
       jpEkstra,
       totalJP,
       hargaSatuanReal: SNT_RAB_HONOR_FASIL_UNIT_PRICE,
-      totalHonor: SNT_RAB_HONOR_FASIL_UNIT_PRICE,
+      totalHonor: rowTotalHonor,
       totalTransport,
       status: "RAB_SATUAN",
     };
@@ -392,10 +409,10 @@ export type MonthlyPrintFilter =
   | "SPLIT_EACH_MONTH";
 
 export const SNT_HONOR_MONTH_OPTIONS = [
-  { key: "2026-09", label: "September 2026", short: "Sep 2026", roman: "IX", defaultDate: "2026-09-30", defaultDue: "2026-10-14", seq: "001" },
-  { key: "2026-10", label: "Oktober 2026", short: "Okt 2026", roman: "X", defaultDate: "2026-10-31", defaultDue: "2026-11-14", seq: "002" },
-  { key: "2026-11", label: "November 2026", short: "Nov 2026", roman: "XI", defaultDate: "2026-11-30", defaultDue: "2026-12-14", seq: "003" },
-  { key: "2026-12", label: "Desember 2026", short: "Des 2026", roman: "XII", defaultDate: "2026-12-20", defaultDue: "2026-12-30", seq: "004" },
+  { key: "2026-09", label: "September 2026", short: "Sep 2026", roman: "IX", defaultDate: "2026-09-30", defaultDue: "2026-10-14", seq: "001", defaultBulanFraction: 1 },
+  { key: "2026-10", label: "Oktober 2026", short: "Okt 2026", roman: "X", defaultDate: "2026-10-31", defaultDue: "2026-11-14", seq: "002", defaultBulanFraction: 1 },
+  { key: "2026-11", label: "November 2026", short: "Nov 2026", roman: "XI", defaultDate: "2026-11-30", defaultDue: "2026-12-14", seq: "003", defaultBulanFraction: 1 },
+  { key: "2026-12", label: "Desember 2026", short: "Des 2026", roman: "XII", defaultDate: "2026-12-20", defaultDue: "2026-12-30", seq: "004", defaultBulanFraction: 0.5 },
 ] as const;
 
 export interface GenericEvidenceDraft {
@@ -405,6 +422,7 @@ export interface GenericEvidenceDraft {
   monthlyPrintFilter?: MonthlyPrintFilter;
   showRabCode?: boolean;
   includeInvoice?: boolean;
+  useRoboticPackageInvoice?: boolean;
   includeDaftarTandaTerima?: boolean;
   includeSlipGaji?: boolean;
   includeKwitansi?: boolean;
@@ -427,6 +445,12 @@ export interface GenericEvidenceDraft {
   ppnPct?: number;
   includePphColumn?: boolean;
   pphPct?: number;
+  kwitansiTaxMode?: KwitansiTaxMode;
+  kwitansiPpnPct?: number;
+  kwitansiPpnBasis?: KwitansiPpnBasis;
+  kwitansiPphType?: KwitansiPphType;
+  kwitansiPphPct?: number;
+  kwitansiDibuatOleh?: string;
   bankName?: string;
   bankAccount?: string;
   bankHolder?: string;
@@ -598,7 +622,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: false,
       invoiceNo: "INV/LPD/SNT-W2/001/XI/2026",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 1),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -627,7 +651,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "paket",
           hargaSatuan: 32018823,
           nominal: 32018823,
-          noDokumen: formatKwitansiNumber(tgl, 1),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
         },
       ],
     };
@@ -642,7 +666,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: false,
       invoiceNo: "INV/LPD/SNT-W2/002/XI/2026",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 2),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start + 1),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -671,7 +695,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "paket",
           hargaSatuan: 9987397,
           nominal: 9987397,
-          noDokumen: formatKwitansiNumber(tgl, 2),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start + 1),
         },
       ],
     };
@@ -686,7 +710,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: false,
       invoiceNo: "INV/LPD/SNT-W2/003/XI/2026",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 3),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start + 2),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -715,7 +739,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "salinan",
           hargaSatuan: 200000,
           nominal: 200000,
-          noDokumen: formatKwitansiNumber(tgl, 3),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start + 2),
         },
         {
           id: "lpd-b1b",
@@ -727,7 +751,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "laporan",
           hargaSatuan: 160000,
           nominal: 2880000,
-          noDokumen: formatKwitansiNumber(tgl, 4),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start + 3),
         },
       ],
     };
@@ -742,7 +766,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: false,
       invoiceNo: "INV/RE/SNT-W2/001/XI/2026",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 1),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -771,7 +795,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "jam",
           hargaSatuan: 200000,
           nominal: 17600000,
-          noDokumen: formatKwitansiNumber(tgl, 1),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
         },
       ],
     };
@@ -786,7 +810,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: true,
       invoiceNo: "INV/RE/SNT-W2-A2/001/XI/2026",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 1),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -815,7 +839,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "paket",
           hargaSatuan: 112941177,
           nominal: 112941177,
-          noDokumen: formatKwitansiNumber(tgl, 1),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
         },
       ],
     };
@@ -830,7 +854,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: false,
       invoiceNo: "INV.2026.11.26.001",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 1),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -861,7 +885,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "paket",
           hargaSatuan: 84480000,
           nominal: 84480000,
-          noDokumen: formatKwitansiNumber(tgl, 1),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
         },
       ],
     };
@@ -876,7 +900,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: false,
       invoiceNo: "INV/LPD/SNT-W2-B7A/001/XI/2026",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 1),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -905,7 +929,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "paket",
           hargaSatuan: 4044720,
           nominal: 24268320,
-          noDokumen: formatKwitansiNumber(tgl, 1),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
         },
       ],
     };
@@ -920,7 +944,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: true,
       invoiceNo: "INV/LPD/SNT-W2-B7C/001/XI/2026",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 1),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -949,7 +973,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "unit",
           hargaSatuan: 3000000,
           nominal: 18000000,
-          noDokumen: formatKwitansiNumber(tgl, 1),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
         },
       ],
     };
@@ -964,7 +988,7 @@ export function buildDraftFromDriveMockupPreset(
       includeInvoice: true,
       includeDaftarTandaTerima: false,
       invoiceNo: "INV/RE/SNT-W2/002/XI/2026",
-      kuitansiNoPrefix: formatKwitansiNumber(tgl, 2),
+      kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start + 1),
       jatuhTempo,
       ditagihkanKepada: maleoName,
       alamatTagihan: maleoAddr,
@@ -993,7 +1017,7 @@ export function buildDraftFromDriveMockupPreset(
           satuan: "paket",
           hargaSatuan: 2000000,
           nominal: 2000000,
-          noDokumen: formatKwitansiNumber(tgl, 2),
+          noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start + 1),
         },
       ],
     };
@@ -1017,7 +1041,7 @@ export function buildDraftFromDriveMockupPreset(
     includeInvoice: false,
     includeDaftarTandaTerima: true,
     invoiceNo: "",
-    kuitansiNoPrefix: formatKwitansiNumber(tgl, 1),
+    kuitansiNoPrefix: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start),
     jatuhTempo,
     ditagihkanKepada: maleoName,
     alamatTagihan: maleoAddr,
@@ -1045,7 +1069,7 @@ export function buildDraftFromDriveMockupPreset(
       satuan: "pertemuan",
       hargaSatuan: 700000,
       nominal: 16800000,
-      noDokumen: formatKwitansiNumber(tgl, idx + 1),
+      noDokumen: formatKwitansiNumber(tgl, DEFAULT_KWITANSI_BOOKING_RANGE.start + idx),
       catatan: `Fasilitator, ${r.snt}`,
     })),
   };
@@ -1161,7 +1185,7 @@ export function buildMonthlyKorwilSlipHonorariumInputs(
         },
       ],
       catatan: overrides?.catatan?.trim() || "Pagu RAB A.3: 1 Orang × 12 jam × 3,5 bulan × Rp900.000 = Rp37.800.000",
-      disiapkanOleh: overrides?.disiapkanOleh?.trim() || DEFAULT_ROBOTIC_PREPARER_LABEL,
+      disiapkanOleh: overrides?.disiapkanOleh?.trim() || DEFAULT_SNT_ADMIN_PROFILE.nama,
     };
   });
 }
@@ -1240,7 +1264,7 @@ export function buildMonthlyTenagaAdminSlipHonorariumInputs(
         },
       ],
       catatan: overrides?.catatan?.trim() || "Pagu RAB A.5: 1 Orang × 3,5 bulan × Rp5.729.876 = Rp20.054.566",
-      disiapkanOleh: overrides?.disiapkanOleh?.trim() || DEFAULT_ROBOTIC_PREPARER_LABEL,
+      disiapkanOleh: overrides?.disiapkanOleh?.trim() || DEFAULT_SNT_ADMIN_PROFILE.nama,
     };
   });
 }
@@ -1309,7 +1333,10 @@ export function buildMonthlyPersonnelDraft(
         satuan: isLpdSim ? "bulan" : "jam",
         hargaSatuan: isLpdSim ? 10672941 : SNT_KORWIL_HOURLY_RATE,
         nominal: isLpdSim ? 10672941 : m.nominal,
-        noDokumen: formatKwitansiNumber(m.defaultDate, Number(m.seq) || 1),
+        noDokumen: formatKwitansiNumber(
+          m.defaultDate,
+          DEFAULT_KWITANSI_BOOKING_RANGE.start + Math.max(0, (Number(m.seq) || 1) - 1)
+        ),
       })),
     };
   }
@@ -1362,7 +1389,10 @@ export function buildMonthlyPersonnelDraft(
         satuan: "bulan",
         hargaSatuan: isLpdSim ? amt : SNT_RAB_TENAGA_ADMIN_UNIT_PRICE,
         nominal: amt,
-        noDokumen: formatKwitansiNumber(m.defaultDate, Number(m.seq) || 1),
+        noDokumen: formatKwitansiNumber(
+          m.defaultDate,
+          DEFAULT_KWITANSI_BOOKING_RANGE.start + Math.max(0, (Number(m.seq) || 1) - 1)
+        ),
       };
     }),
   };
@@ -1396,7 +1426,10 @@ export function expandDraftIntoMonthlySlices(
       brandCode === "MTC"
         ? `INV.${invDateDot}.${m.seq}`
         : `INV/${brandCode}/SNT-W2-${rabTag}/${m.seq}/${m.roman}/2026`;
-    const kwtNo = formatKwitansiNumber(tglDok, Number(m.seq) || 1);
+    const kwtNo = formatKwitansiNumber(
+      tglDok,
+      DEFAULT_KWITANSI_BOOKING_RANGE.start + Math.max(0, (Number(m.seq) || 1) - 1)
+    );
 
     return {
       ...draft,
@@ -1415,7 +1448,7 @@ export function expandDraftIntoMonthlySlices(
             ? existingDoc
             : matchedItems.length === 1
               ? kwtNo
-              : formatKwitansiNumber(it.tanggal || tglDok, idx + 1),
+              : formatKwitansiNumber(it.tanggal || tglDok, DEFAULT_KWITANSI_BOOKING_RANGE.start + idx),
         };
       }),
     };
@@ -1861,4 +1894,84 @@ export function computeTarget80Strategy(rabSummary: RabRealizationSummary): Targ
     internalDeliverablePotential,
     rows,
   };
+}
+
+/**
+ * Mencocokkan baris editor Dokumen Bukti dengan daftar transaksi PELAPORAN (SPJ) di DB
+ * untuk Pos RAB yang sama, sehingga baris yang sudah tercatat SPJ (meski uraiannya punya
+ * suffix tambahan seperti "(1 salinan · LPD)" atau posnya sudah mencapai SPJ 100%)
+ * tidak menampilkan tombol "+ SPJ" ganda.
+ */
+export function matchGenericSpjRecordedExpenses<
+  T extends { id: string; description?: string | null; amount?: number | null }
+>(
+  pelaporanList: T[],
+  options: {
+    description: string;
+    amount: number;
+    lokasi?: string;
+    totalDraftRows: number;
+    rabBudget?: number;
+  }
+): { matches: T[]; coveredByFullPosSpj: boolean } {
+  if (!pelaporanList || pelaporanList.length === 0) {
+    return { matches: [], coveredByFullPosSpj: false };
+  }
+
+  const descNorm = (options.description || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const amount = Number(options.amount) || 0;
+
+  if (descNorm.length > 0) {
+    // 1. Cocok persis uraian + nominal
+    const exact = pelaporanList.filter((e) => {
+      const expDesc = (e.description || "").trim().toLowerCase().replace(/\s+/g, " ");
+      return expDesc === descNorm && Math.abs((Number(e.amount) || 0) - amount) < 1;
+    });
+    if (exact.length > 0) return { matches: exact, coveredByFullPosSpj: false };
+
+    // 2. Cocok prefix/substring uraian + nominal sama (mis. B.1a dengan suffix "(1 salinan · LPD)")
+    const sub = pelaporanList.filter((e) => {
+      const expDesc = (e.description || "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (Math.min(expDesc.length, descNorm.length) < 12) return false;
+      const textMatch = expDesc.includes(descNorm) || descNorm.includes(expDesc);
+      return textMatch && Math.abs((Number(e.amount) || 0) - amount) < 1;
+    });
+    if (sub.length > 0) return { matches: sub, coveredByFullPosSpj: false };
+
+    // 3. Cocok bulan periode (+ lokasi SNT jika ada) untuk pos bulanan (A.3, A.5, B.1b, B.3b, B.5a)
+    const monthRegex = /(agustus|september|oktober|november|desember)\s+20\d{2}/i;
+    const rowMonth = monthRegex.exec(descNorm)?.[0]?.toLowerCase();
+    if (rowMonth) {
+      const rowLocId =
+        matchWilayah2LocationId(options.lokasi) || matchWilayah2LocationId(descNorm);
+      const monthMatches = pelaporanList.filter((e) => {
+        const expDesc = (e.description || "").trim().toLowerCase().replace(/\s+/g, " ");
+        if (!expDesc.includes(rowMonth)) return false;
+        if (rowLocId) {
+          return matchWilayah2LocationId(expDesc) === rowLocId;
+        }
+        return true;
+      });
+      if (monthMatches.length > 0) return { matches: monthMatches, coveredByFullPosSpj: false };
+    }
+  }
+
+  const totalPelaporanPos = pelaporanList.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  // 4. Pos RAB 1 baris di editor dan total PELAPORAN di DB sama dengan nominal baris
+  if (
+    options.totalDraftRows === 1 &&
+    amount > 0 &&
+    Math.abs(totalPelaporanPos - amount) < 1
+  ) {
+    return { matches: pelaporanList, coveredByFullPosSpj: false };
+  }
+
+  // 5. Pos RAB sudah tercatat SPJ 100% (mis. dicatat 1 baris gabungan pada B.6b sedangkan editor 6 baris)
+  const budget = Number(options.rabBudget) || 0;
+  if (amount > 0 && budget > 0 && totalPelaporanPos >= budget - 1) {
+    return { matches: pelaporanList, coveredByFullPosSpj: true };
+  }
+
+  return { matches: [], coveredByFullPosSpj: false };
 }

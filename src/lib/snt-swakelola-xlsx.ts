@@ -195,7 +195,9 @@ export function buildBkuWorkbook(
     setCell(ws, saldoHead0, 0, "Saldo Buku Kas Umum");
     const closingItems: Array<[string, number]> = [
       ["Saldo Kas Tunai", sheetData.closing.kasTunai],
-      ["Pajak yang belum disetor", sheetData.closing.pajakBelumDisetor],
+      ...(sheetData.bkuTaxMode === "NON_TAX"
+        ? []
+        : ([["Pajak yang belum disetor", sheetData.closing.pajakBelumDisetor]] as Array<[string, number]>)),
       ["Saldo Kas Bank", sheetData.closing.kasBank],
       ["Bunga Bank", sheetData.closing.bungaBank],
       ["Uang Pembukaan Rekening", sheetData.closing.uangPembukaanRekening],
@@ -223,7 +225,7 @@ export function buildBkuWorkbook(
     setCell(ws, sigStart0, 4, `${meta.kotaPengesahan}, ${sheetData.month.fullLabel}`);
     merges.push({ s: { r: sigStart0, c: 4 }, e: { r: sigStart0, c: 6 } });
 
-    setCell(ws, sigStart0 + 1, 0, "Ketua Tim Pelaksana");
+    setCell(ws, sigStart0 + 1, 0, meta.jabatanMengetahui?.trim() || "Koordinator Wilayah 2");
     setCell(ws, sigStart0 + 1, 4, "Tenaga Administrasi");
     setCell(ws, sigStart0 + 2, 0, meta.namaLembaga);
     setCell(ws, sigStart0 + 2, 4, meta.namaLembaga);
@@ -233,8 +235,12 @@ export function buildBkuWorkbook(
     setCell(ws, sigStart0 + 6, 4, meta.tenagaAdministrasi);
     merges.push({ s: { r: sigStart0 + 6, c: 4 }, e: { r: sigStart0 + 6, c: 6 } });
 
-    setCell(ws, sigStart0 + 7, 0, `NIP/NIK. ${meta.nipKetua || "-"}`);
-    setCell(ws, sigStart0 + 7, 4, `NIP/NIK. ${meta.nipAdmin || "-"}`);
+    if (meta.nipKetua && meta.nipKetua.trim() !== "-") {
+      setCell(ws, sigStart0 + 7, 0, `NIK. ${meta.nipKetua}`);
+    }
+    if (meta.nipAdmin && meta.nipAdmin.trim() !== "-") {
+      setCell(ws, sigStart0 + 7, 4, `NIK. ${meta.nipAdmin}`);
+    }
 
     ws["!merges"] = merges;
     ws["!cols"] = [
@@ -260,15 +266,18 @@ function buildSingleRealisasiSheet(
   const ws: XLSX.WorkSheet = {};
   const merges: XLSX.Range[] = [];
   const meta = config.metadata;
+  const includeTax =
+    (sheet.realisasiTaxMode || config.realisasiTaxMode || "WITH_TAX") === "WITH_TAX";
+  const colsPerMonth = includeTax ? 2 : 1;
 
-  // Layout kolom dinamis mengikuti jumlah bulan:
+  // Layout kolom dinamis mengikuti jumlah bulan & mode pajak:
   // Col 0 (A): spacer
   // Col 1 (B): No
   // Col 2-3 (C-D): Nama Kegiatan (merged)
-  // Col 4 .. 4 + months.length*2 - 1: pasangan [Bulan] & [PPh 21 Bulan]
+  // Col 4 .. 4 + months.length*colsPerMonth - 1: [Bulan] (dan [PPh 21 Bulan] bila includeTax)
   // Next 4 cols: Jumlah Realisasi, Pagu, Saldo Dana Yang Ditransfer, Sisa Pagu
   const monthStartCol = 4;
-  const realisasiCol = monthStartCol + sheet.months.length * 2;
+  const realisasiCol = monthStartCol + sheet.months.length * colsPerMonth;
   const paguCol = realisasiCol + 1;
   const saldoCol = realisasiCol + 2;
   const sisaCol = realisasiCol + 3;
@@ -276,7 +285,7 @@ function buildSingleRealisasiSheet(
   const colLetter = (c0: number) => XLSX.utils.encode_col(c0);
 
   // Title (Rows 2-4 -> 0-indexed 1-3)
-  setCell(ws, 1, 1, sheet.titleLine1);
+  setCell(ws, 1, 1, `${sheet.titleLine1}${includeTax ? "" : " (TANPA PAJAK)"}`);
   merges.push({ s: { r: 1, c: 1 }, e: { r: 1, c: sisaCol } });
   setCell(ws, 2, 1, sheet.titleLine2);
   merges.push({ s: { r: 2, c: 1 }, e: { r: 2, c: sisaCol } });
@@ -290,15 +299,24 @@ function buildSingleRealisasiSheet(
   merges.push({ s: { r: 5, c: 2 }, e: { r: 6, c: 3 } });
 
   if (sheet.months.length > 0) {
-    setCell(ws, 5, monthStartCol, "Realisasi & Potongan PPh 21 Per Bulan");
-    merges.push({
-      s: { r: 5, c: monthStartCol },
-      e: { r: 5, c: realisasiCol - 1 },
-    });
+    setCell(
+      ws,
+      5,
+      monthStartCol,
+      includeTax ? "Realisasi & Potongan PPh 21 Per Bulan" : "Realisasi Per Bulan"
+    );
+    if (realisasiCol - 1 > monthStartCol) {
+      merges.push({
+        s: { r: 5, c: monthStartCol },
+        e: { r: 5, c: realisasiCol - 1 },
+      });
+    }
     sheet.months.forEach((m, idx) => {
-      const cAmt = monthStartCol + idx * 2;
+      const cAmt = monthStartCol + idx * colsPerMonth;
       setCell(ws, 6, cAmt, m.label);
-      setCell(ws, 6, cAmt + 1, `PPh 21 ${m.label}`);
+      if (includeTax) {
+        setCell(ws, 6, cAmt + 1, `PPh 21 ${m.label}`);
+      }
     });
   }
 
@@ -339,11 +357,13 @@ function buildSingleRealisasiSheet(
 
     const amountCellRefs: string[] = [];
     sheet.months.forEach((m, mIdx) => {
-      const cAmt = monthStartCol + mIdx * 2;
+      const cAmt = monthStartCol + mIdx * colsPerMonth;
       const amt = row.byMonthAmount[m.key] || 0;
-      const pph = row.byMonthPph21[m.key] || 0;
       setCell(ws, r0, cAmt, amt);
-      setCell(ws, r0, cAmt + 1, pph);
+      if (includeTax) {
+        const pph = row.byMonthPph21[m.key] || 0;
+        setCell(ws, r0, cAmt + 1, pph);
+      }
       amountCellRefs.push(`${colLetter(cAmt)}${r1}`);
     });
 
@@ -371,14 +391,16 @@ function buildSingleRealisasiSheet(
   merges.push({ s: { r: totalRow0, c: 2 }, e: { r: totalRow0, c: 3 } });
 
   sheet.months.forEach((m, mIdx) => {
-    const cAmt = monthStartCol + mIdx * 2;
-    const cPph = cAmt + 1;
+    const cAmt = monthStartCol + mIdx * colsPerMonth;
     setCell(ws, totalRow0, cAmt, sheet.totalByMonthAmount[m.key] || 0, {
       formula: `SUM(${colLetter(cAmt)}${firstItemRow0 + 1}:${colLetter(cAmt)}${lastItemRow0 + 1})`,
     });
-    setCell(ws, totalRow0, cPph, sheet.totalByMonthPph21[m.key] || 0, {
-      formula: `SUM(${colLetter(cPph)}${firstItemRow0 + 1}:${colLetter(cPph)}${lastItemRow0 + 1})`,
-    });
+    if (includeTax) {
+      const cPph = cAmt + 1;
+      setCell(ws, totalRow0, cPph, sheet.totalByMonthPph21[m.key] || 0, {
+        formula: `SUM(${colLetter(cPph)}${firstItemRow0 + 1}:${colLetter(cPph)}${lastItemRow0 + 1})`,
+      });
+    }
   });
 
   setCell(ws, totalRow0, realisasiCol, sheet.totalRealisasi, {
@@ -428,7 +450,11 @@ function buildSingleRealisasiSheet(
     { wch: 24 },
   ];
   sheet.months.forEach(() => {
-    cols.push({ wch: 16 }, { wch: 14 });
+    if (includeTax) {
+      cols.push({ wch: 16 }, { wch: 14 });
+    } else {
+      cols.push({ wch: 16 });
+    }
   });
   cols.push({ wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 });
 
@@ -572,14 +598,18 @@ export function buildRekapPajakWorkbook(
   const sigStart0 = totalRow0 + 3;
   setCell(ws, sigStart0, 2, "Mengetahui :");
   setCell(ws, sigStart0, 7, `${meta.kotaPengesahan}, ........................ ${meta.tahunAnggaran}`);
-  setCell(ws, sigStart0 + 2, 2, "Ketua Tim Pelaksana");
-  setCell(ws, sigStart0 + 2, 7, "Petugas Administrasi");
+  setCell(ws, sigStart0 + 2, 2, meta.jabatanMengetahui?.trim() || "Koordinator Wilayah 2");
+  setCell(ws, sigStart0 + 2, 7, "Tenaga Administrasi");
   setCell(ws, sigStart0 + 3, 2, meta.namaLembaga);
   setCell(ws, sigStart0 + 3, 7, meta.namaLembaga);
   setCell(ws, sigStart0 + 7, 2, meta.ketuaTimPelaksana);
   setCell(ws, sigStart0 + 7, 7, meta.tenagaAdministrasi);
-  setCell(ws, sigStart0 + 8, 2, `NIP/NIK. ${meta.nipKetua || "-"}`);
-  setCell(ws, sigStart0 + 8, 7, `NIP/NIK. ${meta.nipAdmin || "-"}`);
+  if (meta.nipKetua && meta.nipKetua.trim() !== "-") {
+    setCell(ws, sigStart0 + 8, 2, `NIK. ${meta.nipKetua}`);
+  }
+  if (meta.nipAdmin && meta.nipAdmin.trim() !== "-") {
+    setCell(ws, sigStart0 + 8, 7, `NIK. ${meta.nipAdmin}`);
+  }
 
   ws["!merges"] = merges;
   ws["!cols"] = [

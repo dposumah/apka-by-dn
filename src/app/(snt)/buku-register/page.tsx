@@ -19,6 +19,7 @@ export default async function BukuRegisterPage() {
     <BukuRegisterClientPage
       initialEntries={data.entries}
       canManage={Boolean(data.canManage)}
+      initialKwitansiRange={data.kwitansiBookingRange}
     />
   );
 }

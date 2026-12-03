@@ -453,6 +453,16 @@ export async function deleteRekap(id: string) {
     const rekap = await tx.rekapHonorarium.findUnique({ where: { id } });
     if (!rekap) throw new Error('Rekap tidak ditemukan');
 
+    if (
+      rekap.status === 'APPROVED' ||
+      Boolean(rekap.buktiPembayaranHonor) ||
+      Boolean(rekap.buktiPembayaranTransport)
+    ) {
+      throw new Error(
+        'Rekap yang sudah berstatus APPROVED atau sudah memiliki bukti transfer tidak dapat dihapus agar histori pembayaran dan tautan bukti tidak hilang.'
+      );
+    }
+
     // Unlink LaporanKegiatan if any
     await tx.laporanKegiatan.updateMany({
       where: { rekapHonorariumId: id },
@@ -514,6 +524,7 @@ export async function generateKwitansiHonor(
         entityCode: normalizeEntityCode(entityCode),
         date: safeDate,
         preferredSeq: Number.isFinite(preferredSeq) ? preferredSeq : undefined,
+        excludeRecordId: existing?.id,
       });
 
       if (existing) {
@@ -589,6 +600,7 @@ export async function generateKwitansiExpense(
         entityCode: resolvedEntity,
         date: safeDate,
         preferredSeq: Number.isFinite(preferredSeq) ? preferredSeq : undefined,
+        excludeRecordId: existing?.id,
       });
 
       if (existing) {
@@ -666,6 +678,7 @@ export async function generateKwitansiTransportBulanan(
         entityCode: normalizeEntityCode(entityCode),
         date: safeDate,
         preferredSeq: Number.isFinite(preferredSeq) ? preferredSeq : undefined,
+        excludeRecordId: existing?.id,
       });
 
       if (existing) {

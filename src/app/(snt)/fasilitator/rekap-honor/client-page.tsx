@@ -37,7 +37,7 @@ import { createRekapManual, deleteRekap, generateKwitansiHonor, generateKwitansi
 import { adminGenerateInvoiceHonor, uploadBuktiRekap, generateInvoiceHonorRecord } from '@/app/actions/rekap'
 import { getInvoiceHtml, getKwitansiHtml, getMonthlyRekapReportHtml } from './pdf-generator'
 import {
-  DEFAULT_ROBOTIC_PREPARER_LABEL,
+  DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
   renderSlipHonorariumHtml,
   resolvePersonnelRoleFromRab,
@@ -1177,7 +1177,7 @@ Atas Nama: ${namaLengkap}`;
             },
           ],
           catatan: `Lokasi SNT: ${fasil.lokasiSNT || 'Wilayah 2'}`,
-          disiapkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+          disiapkanOleh: DEFAULT_SLIP_ADMIN_NAME,
         });
         htmlString += (htmlString ? '<div style="page-break-before: always;"></div>' : '') + honorSlipHtml;
       }
@@ -1241,7 +1241,7 @@ Atas Nama: ${namaLengkap}`;
             },
           ],
           catatan: `Lokasi SNT: ${fasil.lokasiSNT || 'Wilayah 2'}`,
-          disiapkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+          disiapkanOleh: DEFAULT_SLIP_ADMIN_NAME,
         });
         htmlString += (htmlString ? '<div style="page-break-before: always;"></div>' : '') + slipHtml;
       }

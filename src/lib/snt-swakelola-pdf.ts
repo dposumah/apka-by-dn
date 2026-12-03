@@ -118,7 +118,7 @@ export function renderSwakelolaBkuPdfHtml(
       <div class="${idx > 0 ? "page-break" : ""}">
         <div class="doc-title">
           <h1>BUKU KAS UMUM ${esc(meta.namaLembaga)}</h1>
-          <h2>Periode : BULAN ${esc(m.month.fullLabel.toUpperCase())}</h2>
+          <h2>Periode : BULAN ${esc(m.month.fullLabel.toUpperCase())}${m.bkuTaxMode === "NON_TAX" ? " (TANPA PAJAK)" : ""}</h2>
         </div>
         <table class="meta-tbl">
           <tr><td class="k">Kementerian/Lembaga</td><td>: ${esc(meta.kementerian)}</td></tr>
@@ -159,7 +159,7 @@ export function renderSwakelolaBkuPdfHtml(
           <div><strong>Saldo Buku Kas Umum</strong></div>
           <table class="closing-tbl">
             <tr><td>Saldo Kas Tunai</td><td>:</td><td class="num">${esc(formatCurrency(m.closing.kasTunai))}</td></tr>
-            <tr><td>Pajak yang belum disetor</td><td>:</td><td class="num">${esc(formatCurrency(m.closing.pajakBelumDisetor))}</td></tr>
+            ${m.bkuTaxMode !== "NON_TAX" ? `<tr><td>Pajak yang belum disetor</td><td>:</td><td class="num">${esc(formatCurrency(m.closing.pajakBelumDisetor))}</td></tr>` : ""}
             <tr><td>Saldo Kas Bank</td><td>:</td><td class="num">${esc(formatCurrency(m.closing.kasBank))}</td></tr>
             <tr><td>Bunga Bank</td><td>:</td><td class="num">${esc(formatCurrency(m.closing.bungaBank))}</td></tr>
             <tr><td>Uang Pembukaan Rekening</td><td>:</td><td class="num">${esc(formatCurrency(m.closing.uangPembukaanRekening))}</td></tr>
@@ -171,11 +171,11 @@ export function renderSwakelolaBkuPdfHtml(
           <tr>
             <td>
               <div>Mengetahui,</div>
-              <div>Ketua Tim Pelaksana</div>
+              <div>${esc(meta.jabatanMengetahui?.trim() || "Koordinator Wilayah 2")}</div>
               <div>${esc(meta.namaLembaga)}</div>
               <div class="sign-space"></div>
               <div class="sign-name">${esc(meta.ketuaTimPelaksana)}</div>
-              <div>NIP/NIK. ${esc(meta.nipKetua || "-")}</div>
+              ${meta.nipKetua && meta.nipKetua.trim() !== "-" ? `<div>NIK. ${esc(meta.nipKetua)}</div>` : ""}
             </td>
             <td>
               <div>${esc(meta.kotaPengesahan)}, ${esc(m.month.fullLabel)}</div>
@@ -183,7 +183,7 @@ export function renderSwakelolaBkuPdfHtml(
               <div>${esc(meta.namaLembaga)}</div>
               <div class="sign-space"></div>
               <div class="sign-name">${esc(meta.tenagaAdministrasi)}</div>
-              <div>NIP/NIK. ${esc(meta.nipAdmin || "-")}</div>
+              ${meta.nipAdmin && meta.nipAdmin.trim() !== "-" ? `<div>NIK. ${esc(meta.nipAdmin)}</div>` : ""}
             </td>
           </tr>
         </table>
@@ -205,16 +205,24 @@ export function renderSwakelolaRealisasiPdfHtml(
   const meta = config.metadata;
   const pages = sheets
     .map((sheet, idx) => {
+      const includeTax =
+        (sheet.realisasiTaxMode || config.realisasiTaxMode || "WITH_TAX") === "WITH_TAX";
+      const colsPerMonth = includeTax ? 2 : 1;
       const monthHeaders = sheet.months
-        .map((m) => `<th>${esc(m.label)}</th><th>PPh 21 ${esc(m.label)}</th>`)
+        .map((m) =>
+          includeTax
+            ? `<th>${esc(m.label)}</th><th>PPh 21 ${esc(m.label)}</th>`
+            : `<th>${esc(m.label)}</th>`
+        )
         .join("");
 
       const bodyRows = sheet.rows
         .map((r) => {
           const monthCells = sheet.months
-            .map(
-              (m) =>
-                `<td class="num">${fmtNum(r.byMonthAmount[m.key] || 0)}</td><td class="num">${fmtNum(r.byMonthPph21[m.key] || 0)}</td>`
+            .map((m) =>
+              includeTax
+                ? `<td class="num">${fmtNum(r.byMonthAmount[m.key] || 0)}</td><td class="num">${fmtNum(r.byMonthPph21[m.key] || 0)}</td>`
+                : `<td class="num">${fmtNum(r.byMonthAmount[m.key] || 0)}</td>`
             )
             .join("");
           return `
@@ -231,18 +239,21 @@ export function renderSwakelolaRealisasiPdfHtml(
         .join("");
 
       const totalMonthCells = sheet.months
-        .map(
-          (m) =>
-            `<td class="num">${esc(formatCurrency(sheet.totalByMonthAmount[m.key] || 0))}</td><td class="num">${esc(formatCurrency(sheet.totalByMonthPph21[m.key] || 0))}</td>`
+        .map((m) =>
+          includeTax
+            ? `<td class="num">${esc(formatCurrency(sheet.totalByMonthAmount[m.key] || 0))}</td><td class="num">${esc(formatCurrency(sheet.totalByMonthPph21[m.key] || 0))}</td>`
+            : `<td class="num">${esc(formatCurrency(sheet.totalByMonthAmount[m.key] || 0))}</td>`
         )
         .join("");
 
-      const emptyMonthCells = sheet.months.map(() => "<td></td><td></td>").join("");
+      const emptyMonthCells = sheet.months
+        .map(() => (includeTax ? "<td></td><td></td>" : "<td></td>"))
+        .join("");
 
       return `
       <div class="${idx > 0 ? "page-break" : ""}">
         <div class="doc-title">
-          <h1>${esc(sheet.titleLine1)}</h1>
+          <h1>${esc(sheet.titleLine1)}${includeTax ? "" : " (TANPA PAJAK)"}</h1>
           <h2>${esc(sheet.titleLine2)} — ${esc(meta.namaLembaga.toUpperCase())} TAHUN ${esc(meta.tahunAnggaran)}</h2>
         </div>
 
@@ -251,7 +262,7 @@ export function renderSwakelolaRealisasiPdfHtml(
             <tr>
               <th rowspan="2" style="width:28px;">No</th>
               <th rowspan="2">Nama Kegiatan (Sesuai RAB)</th>
-              <th colspan="${sheet.months.length * 2}">Realisasi &amp; PPh 21 Per Bulan</th>
+              <th colspan="${sheet.months.length * colsPerMonth}">${includeTax ? "Realisasi &amp; PPh 21 Per Bulan" : "Realisasi Per Bulan"}</th>
               <th rowspan="2">Jumlah Realisasi</th>
               <th rowspan="2">Pagu</th>
               <th rowspan="2">Saldo Dana Yang Ditransfer</th>
@@ -280,7 +291,7 @@ export function renderSwakelolaRealisasiPdfHtml(
             </tr>
             <tr class="sec-row">
               <td class="ctr">C</td>
-              <td colspan="${sheet.months.length * 2 + 5}">Kegiatan (Sesuai RAB)</td>
+              <td colspan="${sheet.months.length * colsPerMonth + 5}">Kegiatan (Sesuai RAB)</td>
             </tr>
             ${bodyRows}
             <tr class="total-row">
@@ -305,11 +316,11 @@ export function renderSwakelolaRealisasiPdfHtml(
           <tr>
             <td>
               <div>Mengetahui,</div>
-              <div>Ketua Tim Pelaksana</div>
+              <div>${esc(meta.jabatanMengetahui?.trim() || "Koordinator Wilayah 2")}</div>
               <div>${esc(meta.namaLembaga)}</div>
               <div class="sign-space"></div>
               <div class="sign-name">${esc(meta.ketuaTimPelaksana)}</div>
-              <div>NIP/NIK. ${esc(meta.nipKetua || "-")}</div>
+              ${meta.nipKetua && meta.nipKetua.trim() !== "-" ? `<div>NIK. ${esc(meta.nipKetua)}</div>` : ""}
             </td>
             <td>
               <div>${esc(meta.kotaPengesahan)}, ........................ ${esc(meta.tahunAnggaran)}</div>
@@ -317,7 +328,7 @@ export function renderSwakelolaRealisasiPdfHtml(
               <div>${esc(meta.namaLembaga)}</div>
               <div class="sign-space"></div>
               <div class="sign-name">${esc(meta.tenagaAdministrasi)}</div>
-              <div>NIP/NIK. ${esc(meta.nipAdmin || "-")}</div>
+              ${meta.nipAdmin && meta.nipAdmin.trim() !== "-" ? `<div>NIK. ${esc(meta.nipAdmin)}</div>` : ""}
             </td>
           </tr>
         </table>
@@ -414,19 +425,19 @@ export function renderSwakelolaRekapPajakPdfHtml(
       <tr>
         <td>
           <div>Mengetahui :</div>
-          <div>Ketua Tim Pelaksana</div>
+          <div>${esc(meta.jabatanMengetahui?.trim() || "Koordinator Wilayah 2")}</div>
           <div>${esc(meta.namaLembaga)}</div>
           <div class="sign-space"></div>
           <div class="sign-name">${esc(meta.ketuaTimPelaksana)}</div>
-          <div>NIP/NIK. ${esc(meta.nipKetua || "-")}</div>
+          ${meta.nipKetua && meta.nipKetua.trim() !== "-" ? `<div>NIK. ${esc(meta.nipKetua)}</div>` : ""}
         </td>
         <td>
           <div>${esc(meta.kotaPengesahan)}, ........................ ${esc(meta.tahunAnggaran)}</div>
-          <div>Petugas Administrasi</div>
+          <div>Tenaga Administrasi</div>
           <div>${esc(meta.namaLembaga)}</div>
           <div class="sign-space"></div>
           <div class="sign-name">${esc(meta.tenagaAdministrasi)}</div>
-          <div>NIP/NIK. ${esc(meta.nipAdmin || "-")}</div>
+          ${meta.nipAdmin && meta.nipAdmin.trim() !== "-" ? `<div>NIK. ${esc(meta.nipAdmin)}</div>` : ""}
         </td>
       </tr>
     </table>

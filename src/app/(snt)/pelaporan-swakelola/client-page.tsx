@@ -17,6 +17,11 @@ import {
   CheckCircle2,
   RotateCcw,
   FileText,
+  Paperclip,
+  Eye,
+  X,
+  ExternalLink,
+  Download,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -83,6 +88,11 @@ export function PelaporanSwakelolaClientPage({
   const [showMetaPanel, setShowMetaPanel] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [receiptPreview, setReceiptPreview] = useState<{
+    title: string;
+    urls: string[];
+    index: number;
+  } | null>(null);
 
   // Tab 1 (BKU) states
   const activeMonths = useMemo(
@@ -124,6 +134,20 @@ export function PelaporanSwakelolaClientPage({
     () => extractSwakelolaExpenses(categories, basis),
     [categories, basis]
   );
+
+  const extractedSummary = useMemo(() => {
+    let spjCount = 0;
+    let realCount = 0;
+    let withReceiptCount = 0;
+    let totalAmount = 0;
+    for (const e of extracted.expenses) {
+      totalAmount += e.amount;
+      if (e.realizationType === "PELAPORAN") spjCount += 1;
+      else realCount += 1;
+      if (e.receiptUrls.length > 0) withReceiptCount += 1;
+    }
+    return { spjCount, realCount, withReceiptCount, totalAmount };
+  }, [extracted.expenses]);
 
   const bkuMonths = useMemo(
     () => buildSwakelolaBkuMonths(extracted.expenses, config),
@@ -311,12 +335,18 @@ export function PelaporanSwakelolaClientPage({
 
   const handleExportBkuXlsx = () => {
     const wb = buildBkuWorkbook(bkuMonths, config);
-    XLSX.writeFile(wb, `Buku_Kas_Umum_SNT_W2_${config.metadata.tahunAnggaran}.xlsx`);
+    const suffix = (config.bkuTaxMode || "WITH_TAX") === "NON_TAX" ? "Tanpa_Pajak" : "Dengan_Pajak";
+    XLSX.writeFile(wb, `Buku_Kas_Umum_${suffix}_SNT_W2_${config.metadata.tahunAnggaran}.xlsx`);
   };
 
   const handleExportRealisasiXlsx = () => {
     const wb = buildRealisasiWorkbook(realisasiBundle, config);
-    XLSX.writeFile(wb, `Realisasi_Anggaran_Swakelola_SNT_W2_${config.metadata.tahunAnggaran}.xlsx`);
+    const suffix =
+      (config.realisasiTaxMode || "WITH_TAX") === "NON_TAX" ? "Tanpa_Pajak" : "Dengan_Pajak";
+    XLSX.writeFile(
+      wb,
+      `Realisasi_Anggaran_Swakelola_${suffix}_SNT_W2_${config.metadata.tahunAnggaran}.xlsx`
+    );
   };
 
   const handleExportPajakXlsx = () => {
@@ -411,7 +441,12 @@ export function PelaporanSwakelolaClientPage({
             </button>
           ))}
           <Badge variant="outline" className="text-[11px] bg-teal-50 text-teal-900 border-teal-200">
-            {extracted.expenses.length} transaksi · {formatCurrency(extracted.expenses.reduce((s, e) => s + e.amount, 0))}
+            {extracted.expenses.length} transaksi
+            {basis === "PELAPORAN_SMART"
+              ? ` (${extractedSummary.spjCount} SPJ + ${extractedSummary.realCount} Real · B.3b khusus SPJ)`
+              : ""}
+            {" · "}
+            {extractedSummary.withReceiptCount} berbukti · {formatCurrency(extractedSummary.totalAmount)}
           </Badge>
         </div>
         <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
@@ -550,9 +585,22 @@ export function PelaporanSwakelolaClientPage({
                 className="h-8 text-xs bg-white"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Ketua Tim Pelaksana</label>
+                <label className="block font-semibold text-slate-700 mb-1">Jabatan Mengetahui</label>
+                <Input
+                  value={config.metadata.jabatanMengetahui || "Koordinator Wilayah 2"}
+                  onChange={(e) =>
+                    setConfig((p) => ({
+                      ...p,
+                      metadata: { ...p.metadata, jabatanMengetahui: e.target.value },
+                    }))
+                  }
+                  className="h-8 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nama Korwil (Mengetahui)</label>
                 <Input
                   value={config.metadata.ketuaTimPelaksana}
                   onChange={(e) =>
@@ -562,7 +610,7 @@ export function PelaporanSwakelolaClientPage({
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">NIP/NIK Ketua</label>
+                <label className="block font-semibold text-slate-700 mb-1">NIK Korwil</label>
                 <Input
                   value={config.metadata.nipKetua}
                   onChange={(e) =>
@@ -574,7 +622,7 @@ export function PelaporanSwakelolaClientPage({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Tenaga Administrasi</label>
+                <label className="block font-semibold text-slate-700 mb-1">Nama Tenaga Administrasi</label>
                 <Input
                   value={config.metadata.tenagaAdministrasi}
                   onChange={(e) =>
@@ -584,7 +632,7 @@ export function PelaporanSwakelolaClientPage({
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">NIP/NIK Admin</label>
+                <label className="block font-semibold text-slate-700 mb-1">NIK Tenaga Administrasi</label>
                 <Input
                   value={config.metadata.nipAdmin}
                   onChange={(e) =>
@@ -651,6 +699,41 @@ export function PelaporanSwakelolaClientPage({
       {/* ==================== TAB 1: BUKU KAS UMUM (BKU) ==================== */}
       {activeTab === "bku" && currentBkuSheet && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/50 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-teal-950">Format BKU:</span>
+              {(
+                [
+                  { key: "WITH_TAX" as const, label: "BKU Dengan Pajak" },
+                  { key: "NON_TAX" as const, label: "BKU Tanpa Pajak" },
+                ] as const
+              ).map((opt) => {
+                const active = (config.bkuTaxMode || "WITH_TAX") === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setConfig((prev) => ({ ...prev, bkuTaxMode: opt.key }))}
+                    className={`px-3 py-1 rounded-md border text-xs font-semibold transition-colors ${
+                      active
+                        ? opt.key === "WITH_TAX"
+                          ? "bg-teal-700 text-white border-teal-800 shadow-xs"
+                          : "bg-slate-800 text-white border-slate-900 shadow-xs"
+                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-teal-900">
+              {(config.bkuTaxMode || "WITH_TAX") === "NON_TAX"
+                ? "Baris PJK P, PJK S, dan Setor Pajak disembunyikan pada tabel, PDF, dan Excel (data pajak tetap tersimpan aman)."
+                : "Menampilkan baris potong pajak (PJK P), setor pajak (PJK S), dan pajak belum disetor."}
+            </span>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
               {bkuMonths.map((m) => (
@@ -701,13 +784,66 @@ export function PelaporanSwakelolaClientPage({
             </div>
           </div>
 
+          {/* Peringatan cepat bila mode BKU Dengan Pajak aktif tetapi belum ada pajak terisi */}
+          {(config.bkuTaxMode || "WITH_TAX") === "WITH_TAX" &&
+            Object.keys(config.taxByExpenseId || {}).length === 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-950">
+                <span>
+                  Belum ada nominal pajak yang tercatat pada transaksi BKU. Isi PPN/PPh pada <strong>Tab 3. Rekap Pajak</strong> atau klik <strong>Terapkan ke BKU</strong> pada Pengaturan Pajak Kwitansi di Dokumen Bukti Wajib, lalu klik <strong>Simpan Pengaturan</strong>.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setActiveTab("pajak")}
+                  className="h-7 text-[11px] bg-white border-amber-300 text-amber-900 hover:bg-amber-100"
+                >
+                  Isi Pajak di Tab 3 (Rekap Pajak)
+                </Button>
+              </div>
+            )}
+
           {/* Form Cepat Tambah Mutasi Non-RAB pada BKU */}
           {canManage && (
             <Card className="border-slate-200 bg-slate-50/70">
-              <CardHeader className="py-2.5 px-4 border-b">
+              <CardHeader className="py-2.5 px-4 border-b flex flex-wrap flex-row items-center justify-between gap-2 space-y-0">
                 <CardTitle className="text-xs font-bold text-slate-800">
                   + Tambah Mutasi Non-RAB pada {currentBkuSheet.month.sheetName} (Transfer Termin, Bunga Bank, Pajak Bunga, Tarik Tunai, Setor Pajak)
                 </CardTitle>
+                {!config.manualBkuEntries.some((e) => e.kind === "TRANSFER_PUSAT") && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const termin1Amt = realisasiBundle.tahap1.danaDitransfer;
+                      setConfig((prev) => ({
+                        ...prev,
+                        manualBkuEntries: [
+                          ...prev.manualBkuEntries,
+                          {
+                            id: `mbku-termin1-${Date.now()}`,
+                            monthKey: "2026-09",
+                            kind: "TRANSFER_PUSAT",
+                            tanggal: "2026-09-01",
+                            noBukti: "SP2D-T1",
+                            uraian: `Transfer Dana Swakelola Termin I (${config.termin1Percent || 70}%)`,
+                            debit: termin1Amt,
+                            kredit: 0,
+                          },
+                        ],
+                      }));
+                      setSelectedBkuMonth("2026-09");
+                      setBanner({
+                        type: "ok",
+                        text: `Transfer Termin I (${formatCurrency(termin1Amt)}) ditambahkan ke BKU Sept. Saldo Kas Bank kini otomatis terhitung. Klik Simpan Pengaturan untuk menyimpan permanen.`,
+                      });
+                    }}
+                    className="h-7 text-[11px] bg-emerald-50 border-emerald-300 text-emerald-900 hover:bg-emerald-100"
+                  >
+                    + Isi Otomatis Transfer Termin I ({formatCurrency(realisasiBundle.tahap1.danaDitransfer)})
+                  </Button>
+                )}
               </CardHeader>
               <CardContent className="p-3.5">
                 <form onSubmit={handleAddManualBku} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2 text-xs">
@@ -819,6 +955,7 @@ export function PelaporanSwakelolaClientPage({
                     <th className="py-2 px-3 whitespace-nowrap">Tanggal</th>
                     <th className="py-2 px-3 whitespace-nowrap">Nomor Bukti</th>
                     <th className="py-2 px-3">Nama Penerima dan Uraian</th>
+                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Bukti</th>
                     <th className="py-2 px-3 text-right whitespace-nowrap">Debit</th>
                     <th className="py-2 px-3 text-right whitespace-nowrap">Kredit</th>
                     <th className="py-2 px-3 text-right whitespace-nowrap">Saldo</th>
@@ -828,12 +965,14 @@ export function PelaporanSwakelolaClientPage({
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {currentBkuSheet.rows.length === 0 ? (
                     <tr>
-                      <td colSpan={canManage ? 7 : 6} className="py-10 text-center text-slate-500">
+                      <td colSpan={canManage ? 8 : 7} className="py-10 text-center text-slate-500">
                         Belum ada transaksi pada bulan {currentBkuSheet.month.fullLabel}.
                       </td>
                     </tr>
                   ) : (
-                    currentBkuSheet.rows.map((row) => (
+                    currentBkuSheet.rows.map((row) => {
+                      const urls = row.receiptUrls || [];
+                      return (
                       <tr
                         key={row.id}
                         className={
@@ -848,7 +987,43 @@ export function PelaporanSwakelolaClientPage({
                         <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
                           {row.noBukti || "-"}
                         </td>
-                        <td className="py-2 px-3">{row.uraian}</td>
+                        <td className="py-2 px-3">
+                          <div className="flex items-start gap-1.5 flex-wrap">
+                            {row.rowKind === "BELANJA" && row.realizationType && (
+                              <span
+                                className={`inline-block shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded border mt-0.5 ${
+                                  row.realizationType === "PELAPORAN"
+                                    ? "bg-blue-50 text-blue-700 border-blue-200"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                }`}
+                              >
+                                {row.realizationType === "PELAPORAN" ? "SPJ" : "REAL"}
+                              </span>
+                            )}
+                            <span>{row.uraian}</span>
+                          </div>
+                        </td>
+                        <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                          {urls.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReceiptPreview({
+                                  title: `${row.rabDisplayCode || "BKU"} — ${row.uraian}`,
+                                  urls,
+                                  index: 0,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 text-[10px] font-semibold transition-colors"
+                              title={`Lihat ${urls.length} file bukti terupload`}
+                            >
+                              <Eye className="w-3 h-3" />
+                              Lihat Bukti{urls.length > 1 ? ` (${urls.length})` : ""}
+                            </button>
+                          ) : (
+                            <span className="text-slate-300">-</span>
+                          )}
+                        </td>
                         <td className="py-2 px-3 text-right whitespace-nowrap text-emerald-700 font-medium">
                           {row.debit > 0 ? formatCurrency(row.debit) : "-"}
                         </td>
@@ -875,12 +1050,13 @@ export function PelaporanSwakelolaClientPage({
                           </td>
                         )}
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
                 <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-bold">
                   <tr>
-                    <td colSpan={3} className="py-2.5 px-3 text-right">
+                    <td colSpan={4} className="py-2.5 px-3 text-right">
                       JUMLAH ({currentBkuSheet.month.sheetName.toUpperCase()}):
                     </td>
                     <td className="py-2.5 px-3 text-right text-emerald-800 whitespace-nowrap">
@@ -946,7 +1122,9 @@ export function PelaporanSwakelolaClientPage({
                 {(
                   [
                     { k: "kasTunai" as const, label: "Saldo Kas Tunai" },
-                    { k: "pajakBelumDisetor" as const, label: "Pajak Belum Disetor" },
+                    ...((config.bkuTaxMode || "WITH_TAX") === "NON_TAX"
+                      ? []
+                      : [{ k: "pajakBelumDisetor" as const, label: "Pajak Belum Disetor" }]),
                     { k: "kasBank" as const, label: "Saldo Kas Bank" },
                     { k: "bungaBank" as const, label: "Bunga Bank" },
                     { k: "uangPembukaanRekening" as const, label: "Uang Pembukaan Rek." },
@@ -989,13 +1167,54 @@ export function PelaporanSwakelolaClientPage({
       )}
 
       {/* ==================== TAB 2: REALISASI ANGGARAN (TAHAP 1, TAHAP 2, TOTAL) ==================== */}
-      {activeTab === "realisasi" && (
+      {activeTab === "realisasi" && (() => {
+        const showRealisasiTax = (config.realisasiTaxMode || "WITH_TAX") === "WITH_TAX";
+        const colsPerMonth = showRealisasiTax ? 2 : 1;
+        return (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/50 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-teal-950">Format Realisasi:</span>
+              {(
+                [
+                  { key: "WITH_TAX" as const, label: "Dengan Pajak" },
+                  { key: "NON_TAX" as const, label: "Tanpa Pajak" },
+                ] as const
+              ).map((opt) => {
+                const active = (config.realisasiTaxMode || "WITH_TAX") === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setConfig((prev) => ({ ...prev, realisasiTaxMode: opt.key }))}
+                    className={`px-3 py-1 rounded-md border text-xs font-semibold transition-colors ${
+                      active
+                        ? opt.key === "WITH_TAX"
+                          ? "bg-teal-700 text-white border-teal-800 shadow-xs"
+                          : "bg-slate-800 text-white border-slate-900 shadow-xs"
+                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-teal-900">
+              {showRealisasiTax
+                ? "Menampilkan kolom Realisasi dan PPh 21 per bulan pada tabel, PDF, dan Excel."
+                : "Kolom PPh 21 per bulan disembunyikan pada tabel, PDF, dan Excel (data pajak tetap tersimpan aman)."}
+            </span>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
-                  { id: "tahap1" as const, label: `Tahap 1 (${config.termin1Percent || 70}% · Sep–Nov)` },
+                  {
+                    id: "tahap1" as const,
+                    label: `Tahap 1 (${config.termin1Percent || 70}% · ${config.includeAugust ? "Agt–Des" : "Sep–Des"})`,
+                  },
                   { id: "tahap2" as const, label: `Tahap 2 (${config.termin2Percent || 30}% · Des)` },
                   { id: "total" as const, label: "Total (Tahap 1 + Tahap 2)" },
                 ]
@@ -1153,10 +1372,10 @@ export function PelaporanSwakelolaClientPage({
                     <th rowSpan={2} className="py-2 px-2 text-center border-r border-slate-700 w-9">No</th>
                     <th rowSpan={2} className="py-2 px-2.5 border-r border-slate-700 min-w-[210px]">Nama Kegiatan (Sesuai RAB)</th>
                     <th
-                      colSpan={currentRealisasiSheet.months.length * 2}
+                      colSpan={currentRealisasiSheet.months.length * colsPerMonth}
                       className="py-1.5 px-2 text-center border-b border-r border-slate-700"
                     >
-                      Realisasi &amp; PPh 21 Per Bulan
+                      {showRealisasiTax ? "Realisasi & PPh 21 Per Bulan" : "Realisasi Per Bulan"}
                     </th>
                     <th rowSpan={2} className="py-2 px-2 text-right border-r border-slate-700 whitespace-nowrap">Jumlah Realisasi</th>
                     <th rowSpan={2} className="py-2 px-2 text-right border-r border-slate-700 whitespace-nowrap">Pagu</th>
@@ -1167,7 +1386,9 @@ export function PelaporanSwakelolaClientPage({
                     {currentRealisasiSheet.months.map((m) => (
                       <React.Fragment key={m.key}>
                         <th className="py-1.5 px-2 text-right whitespace-nowrap border-r border-slate-600">{m.label}</th>
-                        <th className="py-1.5 px-2 text-right whitespace-nowrap border-r border-slate-600">PPh 21 {m.label}</th>
+                        {showRealisasiTax && (
+                          <th className="py-1.5 px-2 text-right whitespace-nowrap border-r border-slate-600">PPh 21 {m.label}</th>
+                        )}
                       </React.Fragment>
                     ))}
                   </tr>
@@ -1179,7 +1400,7 @@ export function PelaporanSwakelolaClientPage({
                     {currentRealisasiSheet.months.map((m) => (
                       <React.Fragment key={m.key}>
                         <td></td>
-                        <td></td>
+                        {showRealisasiTax && <td></td>}
                       </React.Fragment>
                     ))}
                     <td></td>
@@ -1195,7 +1416,7 @@ export function PelaporanSwakelolaClientPage({
                     {currentRealisasiSheet.months.map((m) => (
                       <React.Fragment key={m.key}>
                         <td></td>
-                        <td></td>
+                        {showRealisasiTax && <td></td>}
                       </React.Fragment>
                     ))}
                     <td></td>
@@ -1208,15 +1429,37 @@ export function PelaporanSwakelolaClientPage({
                   {currentRealisasiSheet.rows.map((row) => (
                     <tr key={row.code} className="hover:bg-slate-50">
                       <td className="py-1.5 px-2 text-center text-slate-500">{row.no}</td>
-                      <td className="py-1.5 px-2.5 font-medium text-slate-800">{row.name}</td>
+                      <td className="py-1.5 px-2.5 font-medium text-slate-800">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>{row.name}</span>
+                          {row.receiptUrls.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReceiptPreview({
+                                  title: `Bukti ${row.name}`,
+                                  urls: row.receiptUrls,
+                                  index: 0,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 shrink-0 px-1.5 py-0.5 rounded border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 text-[9px] font-semibold"
+                            >
+                              <Paperclip className="w-2.5 h-2.5" />
+                              Bukti ({row.receiptUrls.length})
+                            </button>
+                          )}
+                        </div>
+                      </td>
                       {currentRealisasiSheet.months.map((m) => (
                         <React.Fragment key={m.key}>
                           <td className="py-1.5 px-2 text-right whitespace-nowrap">
                             {row.byMonthAmount[m.key] > 0 ? formatCurrency(row.byMonthAmount[m.key]) : "-"}
                           </td>
-                          <td className="py-1.5 px-2 text-right whitespace-nowrap text-amber-800">
-                            {row.byMonthPph21[m.key] > 0 ? formatCurrency(row.byMonthPph21[m.key]) : "-"}
-                          </td>
+                          {showRealisasiTax && (
+                            <td className="py-1.5 px-2 text-right whitespace-nowrap text-amber-800">
+                              {row.byMonthPph21[m.key] > 0 ? formatCurrency(row.byMonthPph21[m.key]) : "-"}
+                            </td>
+                          )}
                         </React.Fragment>
                       ))}
                       <td className="py-1.5 px-2 text-right font-bold whitespace-nowrap text-emerald-900">
@@ -1242,9 +1485,11 @@ export function PelaporanSwakelolaClientPage({
                         <td className="py-2 px-2 text-right whitespace-nowrap">
                           {formatCurrency(currentRealisasiSheet.totalByMonthAmount[m.key] || 0)}
                         </td>
-                        <td className="py-2 px-2 text-right whitespace-nowrap text-amber-900">
-                          {formatCurrency(currentRealisasiSheet.totalByMonthPph21[m.key] || 0)}
-                        </td>
+                        {showRealisasiTax && (
+                          <td className="py-2 px-2 text-right whitespace-nowrap text-amber-900">
+                            {formatCurrency(currentRealisasiSheet.totalByMonthPph21[m.key] || 0)}
+                          </td>
+                        )}
                       </React.Fragment>
                     ))}
                     <td className="py-2 px-2 text-right whitespace-nowrap text-emerald-900">
@@ -1265,7 +1510,8 @@ export function PelaporanSwakelolaClientPage({
             </CardContent>
           </Card>
         </div>
-      )}
+        );
+      })()}
 
       {/* ==================== TAB 3: REKAP PAJAK ==================== */}
       {activeTab === "pajak" && (
@@ -1422,37 +1668,66 @@ export function PelaporanSwakelolaClientPage({
                       return (
                         <tr key={exp.id} className={totalRowTax > 0 ? "bg-amber-50/35" : "hover:bg-slate-50"}>
                           <td className="py-1.5 px-2.5 whitespace-nowrap">
-                            <div className="font-semibold text-slate-800">{exp.rabDisplayCode}</div>
+                            <div className="flex items-center gap-1">
+                              <span className="font-semibold text-slate-800">{exp.rabDisplayCode}</span>
+                              <span
+                                className={`text-[8.5px] font-bold px-1 py-0.25 rounded border ${
+                                  exp.realizationType === "PELAPORAN"
+                                    ? "bg-blue-50 text-blue-700 border-blue-200"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                }`}
+                              >
+                                {exp.realizationType === "PELAPORAN" ? "SPJ" : "REAL"}
+                              </span>
+                            </div>
                             <div className="text-[10px] text-slate-500">{exp.date}</div>
                           </td>
                           <td className="py-1.5 px-2.5">
                             <div className="font-semibold text-slate-800 line-clamp-1">{exp.penerima}</div>
                             <div className="text-[10px] text-slate-500 line-clamp-1">{exp.description}</div>
-                            {canManage && (
-                              <div className="flex flex-wrap gap-1 mt-1">
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {exp.receiptUrls.length > 0 && (
                                 <button
                                   type="button"
-                                  onClick={() => updateExpenseTax(exp.id, { pph21: Math.round(exp.amount * 0.05) })}
-                                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-[9px] font-semibold text-slate-700"
+                                  onClick={() =>
+                                    setReceiptPreview({
+                                      title: `${exp.rabDisplayCode} — ${exp.description}`,
+                                      urls: exp.receiptUrls,
+                                      index: 0,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[9px] font-semibold text-teal-800"
                                 >
-                                  +PPh 21 (5%)
+                                  <Eye className="w-2.5 h-2.5" />
+                                  Lihat Bukti{exp.receiptUrls.length > 1 ? ` (${exp.receiptUrls.length})` : ""}
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => updateExpenseTax(exp.id, { pph23: Math.round(exp.amount * 0.02) })}
-                                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-[9px] font-semibold text-slate-700"
-                                >
-                                  +PPh 23 (2%)
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => updateExpenseTax(exp.id, { ppn: Math.round((exp.amount * 11) / 111) })}
-                                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-[9px] font-semibold text-slate-700"
-                                >
-                                  +PPN 11%
-                                </button>
-                              </div>
-                            )}
+                              )}
+                              {canManage && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateExpenseTax(exp.id, { pph21: Math.round(exp.amount * 0.05) })}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-[9px] font-semibold text-slate-700"
+                                  >
+                                    +PPh 21 (5%)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateExpenseTax(exp.id, { pph23: Math.round(exp.amount * 0.02) })}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-[9px] font-semibold text-slate-700"
+                                  >
+                                    +PPh 23 (2%)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateExpenseTax(exp.id, { ppn: Math.round((exp.amount * 11) / 111) })}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-[9px] font-semibold text-slate-700"
+                                  >
+                                    +PPN 11%
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                           <td className="py-1.5 px-2 text-right whitespace-nowrap font-medium">
                             {formatCurrency(exp.amount)}
@@ -1556,6 +1831,91 @@ export function PelaporanSwakelolaClientPage({
               </CardContent>
             </Card>
           )}
+        </div>
+      )}
+
+      {/* Modal Pratinjau Multi-Bukti (Foto / PDF terupload dari Real maupun Pelaporan SPJ) */}
+      {receiptPreview && receiptPreview.urls[receiptPreview.index] && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => setReceiptPreview(null)}
+        >
+          <div
+            className="relative bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 bg-slate-50">
+              <div className="min-w-0">
+                <h3 className="font-bold text-slate-900 text-sm truncate">{receiptPreview.title}</h3>
+                <p className="text-[11px] text-slate-500">
+                  Bukti {receiptPreview.index + 1} dari {receiptPreview.urls.length} file terupload
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={receiptPreview.urls[receiptPreview.index]}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Buka Tab Baru
+                </a>
+                <a
+                  href={receiptPreview.urls[receiptPreview.index]}
+                  download
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700"
+                >
+                  <Download className="w-3.5 h-3.5" /> Unduh
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setReceiptPreview(null)}
+                  className="p-1.5 rounded-md text-slate-500 hover:bg-slate-200"
+                  title="Tutup"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {receiptPreview.urls.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 bg-white border-b border-slate-100">
+                {receiptPreview.urls.map((u, idx) => (
+                  <button
+                    key={u}
+                    type="button"
+                    onClick={() => setReceiptPreview((prev) => (prev ? { ...prev, index: idx } : null))}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors ${
+                      receiptPreview.index === idx
+                        ? "bg-teal-700 text-white border-teal-800"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    Bukti {idx + 1} {u.toLowerCase().split("?")[0].endsWith(".pdf") ? "(PDF)" : "(Foto)"}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-auto p-4 bg-slate-100/70 flex items-center justify-center min-h-[380px]">
+              {receiptPreview.urls[receiptPreview.index].toLowerCase().split("?")[0].endsWith(".pdf") ? (
+                <iframe
+                  src={receiptPreview.urls[receiptPreview.index]}
+                  className="w-full h-[68vh] rounded-lg border border-slate-200 bg-white"
+                  title={receiptPreview.title}
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={receiptPreview.urls[receiptPreview.index]}
+                  alt={receiptPreview.title}
+                  className="max-h-[68vh] w-auto max-w-full object-contain rounded-lg shadow-sm border border-slate-200 bg-white"
+                />
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

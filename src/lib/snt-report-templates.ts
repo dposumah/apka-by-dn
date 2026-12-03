@@ -201,9 +201,23 @@ export function normalizeExpenseRealizationType(val?: string | null): ExpenseRea
   return String(val || "").toUpperCase() === "PELAPORAN" ? "PELAPORAN" : "REAL";
 }
 
+/**
+ * Pos RAB yang pada laporan realisasi tidak boleh digabung dengan data REAL
+ * maupun fallback ke REAL — wajib menggunakan data PELAPORAN saja:
+ * - B.3b: Bantuan Sewa Rumah Fasilitator
+ */
+export function isPelaporanOnlyReportRabCode(code?: string | null): boolean {
+  const c = String(code || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  return c === "3b";
+}
+
 export function selectExpensesForBasis<T extends { realizationType?: string | null }>(
   approvedExpenses: T[],
-  basis: RealizationBasisMode = "REAL"
+  basis: RealizationBasisMode = "REAL",
+  rabCode?: string | null
 ): { selected: T[]; usesPelaporanOverride: boolean } {
   const realList = approvedExpenses.filter((e) => normalizeExpenseRealizationType(e.realizationType) === "REAL");
   const pelaporanList = approvedExpenses.filter((e) => normalizeExpenseRealizationType(e.realizationType) === "PELAPORAN");
@@ -211,7 +225,7 @@ export function selectExpensesForBasis<T extends { realizationType?: string | nu
   if (basis === "REAL") {
     return { selected: realList, usesPelaporanOverride: false };
   }
-  if (basis === "PELAPORAN_ONLY") {
+  if (basis === "PELAPORAN_ONLY" || isPelaporanOnlyReportRabCode(rabCode)) {
     return { selected: pelaporanList, usesPelaporanOverride: pelaporanList.length > 0 };
   }
   // PELAPORAN_SMART: gunakan entri PELAPORAN pada pos ini jika tersedia; jika belum ada, fallback ke REAL
@@ -234,6 +248,7 @@ export interface SntExpenseRecord {
   receiptUrls?: string[] | null;
   paymentReceiptUrl?: string | null;
   vendorReceiptNo?: string | null;
+  lokasiSnt?: string | null;
   fasilitator?: {
     id?: string;
     namaLengkap: string;
@@ -540,12 +555,17 @@ export function computeRabRealizationSummary(
       );
       const realizedRealTotal = realExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
       const realizedPelaporanTotal = pelaporanExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      const realizedTemplateTotal = pelaporanExpenses.length > 0 ? realizedPelaporanTotal : realizedRealTotal;
+      const realizedTemplateTotal = isPelaporanOnlyReportRabCode(item.code)
+        ? realizedPelaporanTotal
+        : pelaporanExpenses.length > 0
+          ? realizedPelaporanTotal
+          : realizedRealTotal;
       const varianceRealVsTemplate = realizedTemplateTotal - realizedRealTotal;
 
       const { selected: activeExpenses, usesPelaporanOverride } = selectExpensesForBasis(
         allApproved,
-        basis
+        basis,
+        item.code
       );
 
       const realizedTotal = activeExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -744,7 +764,9 @@ export function computeKwitansiAuditSummary(
         (exp) => !exp.status || exp.status === "APPROVED"
       );
       const targetExpenses =
-        basis === "ALL" ? allApproved : selectExpensesForBasis(allApproved, basis).selected;
+        basis === "ALL"
+          ? allApproved
+          : selectExpensesForBasis(allApproved, basis, item.code).selected;
 
       for (const exp of targetExpenses) {
         const urls = getExpenseReceiptUrls(exp);

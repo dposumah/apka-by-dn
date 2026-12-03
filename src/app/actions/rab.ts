@@ -15,6 +15,13 @@ import {
 import { sendEmail } from '@/lib/email'
 import { getAdminNotificationEmailHtml } from '@/lib/email-templates';
 import { normalizeReceiptUrlList } from '@/lib/expense-receipts';
+import {
+  classifyRabCategory,
+  detectSntLocationLabel,
+  isIotRabCategory,
+  isPrimaryRabCategory,
+} from '@/lib/snt-rab-scope';
+import { isPelaporanOnlyReportRabCode } from '@/lib/snt-report-templates';
 
 
 export async function getRabDashboardData() {
@@ -51,34 +58,51 @@ export async function getRabDashboardData() {
 
   if (!project) return null
 
-  // Calculate totals (pisahkan Realisasi REAL kas aktual vs PELAPORAN template)
-  const totalBudget = project.totalBudget
+  // Calculate totals strictly from RAB Utama (A. Biaya Personel & B. Biaya Nonpersonel).
+  // Kategori C (Unbudgeted) tetap tersimpan namun tidak masuk total/laporan Real maupun SPJ;
+  // Kategori D/E/F (Biaya IoT & Starter Kit IoT) dipisahkan ke menu Alat & Bahan IoT.
+  let totalBudget = 0
   let totalRealized = 0
   let totalRealizedPelaporan = 0
   let totalRealizedTemplate = 0
   let totalRealCount = 0
   let totalPelaporanCount = 0
 
+  let iotTotalBudget = 0
+  let iotTotalRealized = 0
+  let iotRealCount = 0
+
+  let unbudgetedTotalRealized = 0
+  let unbudgetedRealCount = 0
+
   const categories = project.categories.map(cat => {
+    const rabScope = classifyRabCategory(cat.name)
     let catBudget = 0
     let catRealized = 0
     let catRealizedPelaporan = 0
     let catRealizedTemplate = 0
+    let catRealCount = 0
+    let catPelaporanCount = 0
 
     const items = cat.items.map(item => {
       const realExps = item.expenses.filter(exp => exp.realizationType !== 'PELAPORAN')
       const pelaporanExps = item.expenses.filter(exp => exp.realizationType === 'PELAPORAN')
       const realized = realExps.reduce((sum, exp) => sum + exp.amount, 0)
       const realizedPelaporan = pelaporanExps.reduce((sum, exp) => sum + exp.amount, 0)
-      const realizedTemplate = pelaporanExps.length > 0 ? realizedPelaporan : realized
+      const isPelaporanOnlyPos = isPelaporanOnlyReportRabCode(item.code)
+      const realizedTemplate = isPelaporanOnlyPos
+        ? realizedPelaporan
+        : pelaporanExps.length > 0
+          ? realizedPelaporan
+          : realized
       const variance = realizedTemplate - realized
 
       catBudget += item.totalBudget
       catRealized += realized
       catRealizedPelaporan += realizedPelaporan
       catRealizedTemplate += realizedTemplate
-      totalRealCount += realExps.length
-      totalPelaporanCount += pelaporanExps.length
+      catRealCount += realExps.length
+      catPelaporanCount += pelaporanExps.length
 
       return {
         ...item,
@@ -94,12 +118,25 @@ export async function getRabDashboardData() {
       }
     })
 
-    totalRealized += catRealized
-    totalRealizedPelaporan += catRealizedPelaporan
-    totalRealizedTemplate += catRealizedTemplate
+    if (rabScope === 'PRIMARY_RAB') {
+      totalBudget += catBudget
+      totalRealized += catRealized
+      totalRealizedPelaporan += catRealizedPelaporan
+      totalRealizedTemplate += catRealizedTemplate
+      totalRealCount += catRealCount
+      totalPelaporanCount += catPelaporanCount
+    } else if (rabScope === 'IOT') {
+      iotTotalBudget += catBudget
+      iotTotalRealized += catRealized
+      iotRealCount += catRealCount
+    } else {
+      unbudgetedTotalRealized += catRealized
+      unbudgetedRealCount += catRealCount
+    }
 
     return {
       ...cat,
+      rabScope,
       items,
       budget: catBudget,
       realized: catRealized,
@@ -111,9 +148,16 @@ export async function getRabDashboardData() {
     }
   })
 
+  const primaryCategories = categories.filter(c => c.rabScope === 'PRIMARY_RAB')
+  const unbudgetedCategories = categories.filter(c => c.rabScope === 'UNBUDGETED')
+  const iotCategories = categories.filter(c => c.rabScope === 'IOT')
+
   return {
     ...project,
     categories,
+    primaryCategories,
+    unbudgetedCategories,
+    iotCategories,
     totalBudget,
     totalRealized,
     totalRealizedPelaporan,
@@ -125,6 +169,19 @@ export async function getRabDashboardData() {
     totalRemainingTemplate: totalBudget - totalRealizedTemplate,
     percentage: totalBudget > 0 ? (totalRealized / totalBudget) * 100 : 0,
     percentageTemplate: totalBudget > 0 ? (totalRealizedTemplate / totalBudget) * 100 : 0,
+    iotSummary: {
+      totalBudget: iotTotalBudget,
+      totalRealized: iotTotalRealized,
+      totalRemaining: iotTotalBudget - iotTotalRealized,
+      realCount: iotRealCount,
+      percentage: iotTotalBudget > 0 ? (iotTotalRealized / iotTotalBudget) * 100 : 0,
+      categoryCount: iotCategories.length,
+    },
+    unbudgetedSummary: {
+      totalRealized: unbudgetedTotalRealized,
+      realCount: unbudgetedRealCount,
+      categoryCount: unbudgetedCategories.length,
+    },
   }
 }
 
@@ -200,6 +257,7 @@ export async function submitExpense(data: {
   receiptUrls?: string[];
   userId?: string;
   fasilitatorId?: string;
+  lokasiSnt?: string | null;
   date?: string;
   realizationType?: 'REAL' | 'PELAPORAN';
   vendorReceiptNo?: string;
@@ -223,6 +281,19 @@ export async function submitExpense(data: {
       data.receiptUrl,
     ]);
     const realizationType = data.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL';
+    let fasilLokasi: string | null = null;
+    if (data.fasilitatorId && !data.lokasiSnt) {
+      const fasil = await prisma.fasilitator.findUnique({
+        where: { id: data.fasilitatorId },
+        select: { lokasiSNT: true },
+      });
+      fasilLokasi = fasil?.lokasiSNT || null;
+    }
+    const resolvedLokasiSnt = detectSntLocationLabel({
+      explicitLokasi: data.lokasiSnt,
+      fasilitatorLokasi: fasilLokasi,
+      description: data.description,
+    });
 
     const expense = await prisma.expenseRequest.create({
       data: {
@@ -232,6 +303,7 @@ export async function submitExpense(data: {
         receiptUrl: normalizedReceiptUrls[0] || null,
         receiptUrls: normalizedReceiptUrls,
         vendorReceiptNo: data.vendorReceiptNo?.trim() || null,
+        lokasiSnt: resolvedLokasiSnt,
         createdById,
         fasilitatorId: data.fasilitatorId || null,
         status: 'APPROVED',
@@ -299,6 +371,7 @@ export async function submitExpense(data: {
     revalidatePath('/pengeluaran');
     revalidatePath('/laporan-pengeluaran');
     revalidatePath('/laporan-paket');
+    revalidatePath('/alat-bahan-iot');
     revalidatePath('/laporan/kka-snt');
     revalidatePath('/jurnal');
     return { ...expense, success: true, expense };
@@ -815,10 +888,35 @@ export async function deleteExpense(id: string) {
       console.error('Non-blocking journal deletion error:', jErr);
     }
 
-    await prisma.expenseRequest.delete({ where: { id } });
+    await prisma.$transaction(async (tx) => {
+      await tx.kwitansiRecord.deleteMany({
+        where: { expenseId: id, rekapId: null },
+      });
+      await tx.kwitansiRecord.updateMany({
+        where: { expenseId: id, rekapId: { not: null } },
+        data: { expenseId: null },
+      });
+      await tx.invoiceRecord.deleteMany({
+        where: { expenseId: id, rekapId: null },
+      });
+      await tx.invoiceRecord.updateMany({
+        where: { expenseId: id, rekapId: { not: null } },
+        data: { expenseId: null },
+      });
+      await tx.fasilitatorAkomodasi.updateMany({
+        where: { expenseId: id },
+        data: { expenseId: null },
+      });
+      await tx.expenseRequest.delete({ where: { id } });
+    });
+
     revalidatePath('/dashboard-rab');
     revalidatePath('/pengeluaran');
     revalidatePath('/laporan-pengeluaran');
+    revalidatePath('/laporan-paket');
+    revalidatePath('/pelaporan-swakelola');
+    revalidatePath('/alat-bahan-iot');
+    revalidatePath('/buku-register');
     revalidatePath('/laporan/kka-snt');
     revalidatePath('/jurnal');
     return { success: true };
@@ -852,7 +950,12 @@ export async function uploadLaporanFisik(laporanId: string, fileUrl: string) {
 }
 
 
-export async function getLaporanPengeluaran(startDate?: string, endDate?: string, categoryId?: string) {
+export async function getLaporanPengeluaran(
+  startDate?: string,
+  endDate?: string,
+  categoryId?: string,
+  scope: 'PRIMARY_RAB' | 'IOT' | 'ALL' = 'PRIMARY_RAB'
+) {
   const { error: authError } = await checkAuth(CASHFLOW_READ_ROLES);
   if (authError) return [];
 
@@ -892,7 +995,11 @@ export async function getLaporanPengeluaran(startDate?: string, endDate?: string
     }
   });
 
-  return expenses;
+  if (categoryId || scope === 'ALL') return expenses;
+  if (scope === 'IOT') {
+    return expenses.filter(e => isIotRabCategory(e.rabItem?.category?.name));
+  }
+  return expenses.filter(e => isPrimaryRabCategory(e.rabItem?.category?.name));
 }
 
 // ==================== APP SETTINGS ====================
@@ -951,6 +1058,7 @@ export async function updateExpense(
     amount: number,
     description: string,
     fasilitatorId?: string,
+    lokasiSnt?: string | null,
     date?: Date,
     receiptUrl?: string,
     receiptUrls?: string[],
@@ -982,6 +1090,7 @@ export async function updateExpense(
         amount: data.amount,
         description: data.description,
         fasilitatorId: data.fasilitatorId || null,
+        ...(data.lokasiSnt !== undefined ? { lokasiSnt: data.lokasiSnt?.trim() || null } : {}),
         ...(data.realizationType ? { realizationType: data.realizationType } : {}),
         ...(data.vendorReceiptNo !== undefined ? { vendorReceiptNo: data.vendorReceiptNo?.trim() || null } : {}),
         ...(data.date ? { date: data.date } : {}),
@@ -1008,6 +1117,7 @@ export async function updateExpense(
     revalidatePath('/laporan-pengeluaran');
     revalidatePath('/pengeluaran');
     revalidatePath('/laporan-paket');
+    revalidatePath('/alat-bahan-iot');
     return { success: true, expense: updated };
   } catch (error: any) {
     return { error: error.message };
@@ -1078,6 +1188,7 @@ export async function createRabItem(data: {
     revalidatePath('/dashboard-rab');
     revalidatePath('/pengeluaran');
     revalidatePath('/laporan-pengeluaran');
+    revalidatePath('/alat-bahan-iot');
     return { success: true, item };
   } catch (err: any) {
     return { error: err.message };
@@ -1132,6 +1243,7 @@ export async function updateRabItem(
     revalidatePath('/dashboard-rab');
     revalidatePath('/pengeluaran');
     revalidatePath('/laporan-pengeluaran');
+    revalidatePath('/alat-bahan-iot');
     return { success: true, item: updated };
   } catch (err: any) {
     return { error: err.message };
@@ -1170,6 +1282,7 @@ export async function deleteRabItem(id: string) {
     revalidatePath('/dashboard-rab');
     revalidatePath('/pengeluaran');
     revalidatePath('/laporan-pengeluaran');
+    revalidatePath('/alat-bahan-iot');
     return { success: true };
   } catch (err: any) {
     return { error: err.message };

@@ -26,8 +26,14 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
-  ChevronsRight
+  ChevronsRight,
+  Cpu,
+  MapPin
 } from 'lucide-react'
+import {
+  isIotRabCategory,
+  SNT_WILAYAH_2_LOCATION_OPTIONS,
+} from '@/lib/snt-rab-scope'
 import { uploadFileClient } from '@/lib/upload-client'
 import {
   getEditableExpenseNotaUrls,
@@ -36,15 +42,18 @@ import {
 } from '@/lib/expense-receipts'
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
+  DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
   formatMonthPeriodId,
   isSlipHonorariumRabCode,
+  KwitansiTaxConfig,
   renderModernInvoiceHtml,
   renderModernKuitansiHtml,
   renderSlipHonorariumHtml,
   resolveBrandKopTheme,
   resolvePersonnelRoleFromRab,
 } from '@/lib/snt-brand-kop'
+import { KwitansiTaxControls } from '@/components/snt/KwitansiTaxControls'
 import { resolveEntityCodeFromKop } from '@/lib/snt-doc-numbering'
 import type { KopSuratOption } from '@/lib/snt-report-templates'
 
@@ -65,6 +74,8 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
   const [filterKwitansi, setFilterKwitansi] = useState('ALL') // 'ALL' | 'HAS_KWITANSI' | 'NO_KWITANSI'
   const [filterStatus, setFilterStatus] = useState('ALL') // 'ALL' | 'APPROVED' | 'PENDING' | 'REJECTED'
   const [filterRealizationType, setFilterRealizationType] = useState<'ALL' | 'REAL' | 'PELAPORAN'>('ALL')
+  const [filterLokasiSnt, setFilterLokasiSnt] = useState('ALL')
+  const [showIotExpenses, setShowIotExpenses] = useState(false)
 
   // Pagination states (default: 5 transaksi per halaman)
   const [currentPage, setCurrentPage] = useState(1)
@@ -100,6 +111,13 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
   const [printInvoice, setPrintInvoice] = useState(false)
   const [printKwitansi, setPrintKwitansi] = useState(true)
   const [selectedKop, setSelectedKop] = useState<KopSuratOption>('maleo')
+  const [kwitansiTax, setKwitansiTax] = useState<KwitansiTaxConfig>({
+    taxMode: 'NON_TAX',
+    ppnPct: 0,
+    ppnBasis: 'EXCLUSIVE',
+    pphType: 'NONE',
+    pphPct: 0,
+  })
   const [inputNoUrut, setInputNoUrut] = useState('')
   const [inputTanggal, setInputTanggal] = useState('')
   const [inputInvoiceNoUrut, setInputInvoiceNoUrut] = useState('')
@@ -111,23 +129,39 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
   // Reset current page when filters or page size change
   useEffect(() => {
     setCurrentPage(1)
-  }, [searchQuery, filterCategory, filterFasilitator, filterKwitansi, filterStatus, filterRealizationType, pageSize])
+  }, [searchQuery, filterCategory, filterFasilitator, filterLokasiSnt, filterKwitansi, filterStatus, filterRealizationType, showIotExpenses, pageSize])
+
+  const iotExpensesCount = useMemo(
+    () => expenses.filter((e: any) => isIotRabCategory(e.rabItem?.category?.name)).length,
+    [expenses]
+  )
+
+  const scopedExpenses = useMemo(
+    () =>
+      showIotExpenses
+        ? expenses
+        : expenses.filter((e: any) => !isIotRabCategory(e.rabItem?.category?.name)),
+    [expenses, showIotExpenses]
+  )
 
   // Memoized category options
   const categoryOptions = useMemo(() => {
+    let raw: { id: string; name: string }[] = []
     if (categories && categories.length > 0) {
-      return categories.map((c: any) => ({ id: c.id, name: c.name }))
+      raw = categories.map((c: any) => ({ id: c.id, name: c.name }))
+    } else {
+      const map = new Map<string, string>()
+      items.forEach((item: any) => {
+        if (item.categoryName && item.categoryId) {
+          map.set(item.categoryId, item.categoryName)
+        } else if (item.category?.id && item.category?.name) {
+          map.set(item.category.id, item.category.name)
+        }
+      })
+      raw = Array.from(map.entries()).map(([id, name]) => ({ id, name }))
     }
-    const map = new Map<string, string>()
-    items.forEach((item: any) => {
-      if (item.categoryName && item.categoryId) {
-        map.set(item.categoryId, item.categoryName)
-      } else if (item.category?.id && item.category?.name) {
-        map.set(item.category.id, item.category.name)
-      }
-    })
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
-  }, [categories, items])
+    return showIotExpenses ? raw : raw.filter((c) => !isIotRabCategory(c.name))
+  }, [categories, items, showIotExpenses])
 
   // Helper to extract kwitansi record
   const getKwitansi = (expense: any) => {
@@ -147,7 +181,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
 
   // Filtered expenses list
   const filteredExpenses = useMemo(() => {
-    return expenses.filter((expense: any) => {
+    return scopedExpenses.filter((expense: any) => {
       // Category filter
       if (filterCategory !== 'ALL') {
         const itemCatId = expense.rabItem?.category?.id || expense.rabItem?.categoryId
@@ -163,6 +197,16 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
           if (expense.fasilitatorId) return false
         } else {
           if (expense.fasilitatorId !== filterFasilitator) return false
+        }
+      }
+
+      // Lokasi SNT filter
+      if (filterLokasiSnt !== 'ALL') {
+        const expLoc = (expense.lokasiSnt || expense.fasilitator?.lokasiSNT || '').trim()
+        if (filterLokasiSnt === 'UNSET') {
+          if (expLoc) return false
+        } else if (expLoc !== filterLokasiSnt) {
+          return false
         }
       }
 
@@ -214,7 +258,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
 
       return true
     })
-  }, [expenses, filterCategory, filterFasilitator, filterKwitansi, filterStatus, filterRealizationType, searchQuery])
+  }, [scopedExpenses, filterCategory, filterFasilitator, filterLokasiSnt, filterKwitansi, filterStatus, filterRealizationType, searchQuery])
 
   // Summary statistics
   const totalFilteredAmount = useMemo(() => {
@@ -236,6 +280,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
     searchQuery.trim() !== '' || 
     filterCategory !== 'ALL' || 
     filterFasilitator !== 'ALL' || 
+    filterLokasiSnt !== 'ALL' ||
     filterKwitansi !== 'ALL' || 
     filterStatus !== 'ALL' ||
     filterRealizationType !== 'ALL'
@@ -244,6 +289,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
     setSearchQuery('')
     setFilterCategory('ALL')
     setFilterFasilitator('ALL')
+    setFilterLokasiSnt('ALL')
     setFilterKwitansi('ALL')
     setFilterStatus('ALL')
     setFilterRealizationType('ALL')
@@ -261,6 +307,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
       amount: expense.amount || 0,
       rabItemId: expense.rabItemId || '',
       fasilitatorId: expense.fasilitatorId || '',
+      lokasiSnt: expense.lokasiSnt || '',
       realizationType: expense.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL',
       keptUrls: getEditableExpenseNotaUrls(expense),
     })
@@ -299,6 +346,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
         amount: Number(editData.amount),
         rabItemId: editData.rabItemId,
         fasilitatorId: editData.fasilitatorId || undefined,
+        lokasiSnt: editData.lokasiSnt || null,
         realizationType: editData.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL',
         receiptUrls: finalReceiptUrls,
         receiptUrl: finalReceiptUrls[0] || undefined,
@@ -390,13 +438,18 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
             { komponen: 'Pajak / potongan lainnya', qty: '-', pendapatan: 0, potongan: 0, keterangan: '-' },
           ],
           catatan: expense.fasilitator?.lokasiSNT ? `Lokasi SNT: ${expense.fasilitator.lokasiSNT}` : `${expense.rabItem?.code || ''} - ${expense.rabItem?.name || ''}`,
-          disiapkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+          disiapkanOleh: DEFAULT_SLIP_ADMIN_NAME,
         })
       : renderModernKuitansiHtml({
           kopSurat: selectedKop,
           noKwitansi: record.noKwitansi || '-',
           sudahTerimaDari: record.owner || theme.entityName || 'Yayasan Maleo Talenta Cendekia',
           amount: Number(expense.amount) || 0,
+          taxMode: kwitansiTax.taxMode,
+          ppnPct: kwitansiTax.ppnPct,
+          ppnBasis: kwitansiTax.ppnBasis,
+          pphType: kwitansiTax.pphType,
+          pphPct: kwitansiTax.pphPct,
           untukPembayaran: record.perihal || `${expense.description} - ${expense.rabItem?.name || ''}`,
           rabCode: expense.rabItem?.code || undefined,
           showRabCode: Boolean(expense.rabItem?.code),
@@ -560,32 +613,52 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
 
           {/* SEARCH & FILTER CONTROLS */}
           <div className="mt-4 pt-4 border-t border-slate-200/80 space-y-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-slate-600 mr-1">Jenis Realisasi:</span>
-              {(['ALL', 'REAL', 'PELAPORAN'] as const).map((t) => (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-600 mr-1">Jenis Realisasi:</span>
+                {(['ALL', 'REAL', 'PELAPORAN'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setFilterRealizationType(t)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                      filterRealizationType === t
+                        ? t === 'REAL'
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : t === 'PELAPORAN'
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {t === 'ALL'
+                      ? `Semua (${scopedExpenses.length})`
+                      : t === 'REAL'
+                        ? `Real / Kas (${scopedExpenses.filter((e: any) => e.realizationType !== 'PELAPORAN').length})`
+                        : `Pelaporan Template (${scopedExpenses.filter((e: any) => e.realizationType === 'PELAPORAN').length})`}
+                  </button>
+                ))}
+              </div>
+              {iotExpensesCount > 0 && (
                 <button
-                  key={t}
                   type="button"
-                  onClick={() => setFilterRealizationType(t)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
-                    filterRealizationType === t
-                      ? t === 'REAL'
-                        ? 'bg-emerald-700 text-white border-emerald-700'
-                        : t === 'PELAPORAN'
-                          ? 'bg-blue-700 text-white border-blue-700'
-                          : 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  onClick={() => setShowIotExpenses((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                    showIotExpenses
+                      ? 'bg-indigo-700 text-white border-indigo-700'
+                      : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
                   }`}
                 >
-                  {t === 'ALL'
-                    ? `Semua (${expenses.length})`
-                    : t === 'REAL'
-                      ? `Real / Kas (${expenses.filter((e: any) => e.realizationType !== 'PELAPORAN').length})`
-                      : `Pelaporan Template (${expenses.filter((e: any) => e.realizationType === 'PELAPORAN').length})`}
+                  <Cpu className="w-3 h-3" />
+                  <span>
+                    {showIotExpenses
+                      ? `Menampilkan Riwayat IoT (${iotExpensesCount})`
+                      : `Tampilkan Riwayat IoT (${iotExpensesCount})`}
+                  </span>
                 </button>
-              ))}
+              )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               {/* 1. Search Box */}
               <div className="relative">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -636,6 +709,23 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
                       {f.namaLengkap} {f.lokasiSNT ? `(${f.lokasiSNT.split(' - ')[0]})` : ''}
                     </option>
                   ))}
+                </select>
+              </div>
+
+              {/* 3b. Filter Lokasi SNT */}
+              <div>
+                <select
+                  value={filterLokasiSnt}
+                  onChange={(e) => setFilterLokasiSnt(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500"
+                >
+                  <option value="ALL">Semua Lokasi SNT</option>
+                  {SNT_WILAYAH_2_LOCATION_OPTIONS.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
+                    </option>
+                  ))}
+                  <option value="UNSET">Umum / Belum Diisi SNT</option>
                 </select>
               </div>
 
@@ -760,15 +850,23 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
 
                         {/* 4. Deskripsi */}
                         <td className="py-3 px-3 align-top text-slate-600">
-                          <span
-                            className={`inline-block mb-1 text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                              expense.realizationType === 'PELAPORAN'
-                                ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            }`}
-                          >
-                            {expense.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL'}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1 mb-1">
+                            <span
+                              className={`inline-block text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                                expense.realizationType === 'PELAPORAN'
+                                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              {expense.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL'}
+                            </span>
+                            {(expense.lokasiSnt || expense.fasilitator?.lokasiSNT) && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-indigo-50 text-indigo-700 border-indigo-200">
+                                <MapPin className="w-2.5 h-2.5 shrink-0" />
+                                <span>{expense.lokasiSnt || expense.fasilitator?.lokasiSNT}</span>
+                              </span>
+                            )}
+                          </div>
                           <p className="line-clamp-2" title={expense.description}>
                             {expense.description}
                           </p>
@@ -1136,6 +1234,14 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
 
                     {/* Status / Form Input Kwitansi */}
                     {printKwitansi && (
+                      <KwitansiTaxControls
+                        title="Mode Pajak Kwitansi"
+                        value={kwitansiTax}
+                        onChange={setKwitansiTax}
+                        compact
+                      />
+                    )}
+                    {printKwitansi && (
                       hasExistingKw && !isUnlockedKwitansi ? (
                         <div className="p-3.5 border border-emerald-200 bg-emerald-50/60 rounded-lg space-y-2.5">
                           <div className="flex items-center justify-between">
@@ -1463,6 +1569,24 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
                   {fasilitators.map((f: any) => (
                     <option key={f.id} value={f.id}>
                       {f.namaLengkap} {f.lokasiSNT ? `(${f.lokasiSNT})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Lokasi SNT (Opsional — untuk Pengelompokan Perjadin / Lokasi)
+                </label>
+                <select
+                  value={editData.lokasiSnt || ''}
+                  onChange={e => setEditData({ ...editData, lokasiSnt: e.target.value })}
+                  className="w-full border rounded-md px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Umum / Wilayah 2 (Kosong)</option>
+                  {SNT_WILAYAH_2_LOCATION_OPTIONS.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
                     </option>
                   ))}
                 </select>

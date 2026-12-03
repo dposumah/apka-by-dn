@@ -17,6 +17,7 @@ import {
   Sparkles,
   RotateCcw,
   Paperclip,
+  X,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -25,10 +26,18 @@ import { Badge } from "@/components/ui/badge";
 import { formatCurrency } from "@/lib/format";
 import {
   allocateOfficialDocNumberForEvidence,
+  bulkRecordEvidenceToRabExpenses,
+  cancelEvidenceRabExpenses,
   recordEvidenceToRabExpense,
   saveSntReportDraft,
+  syncKwitansiTaxToSwakelolaBku,
 } from "@/app/actions/snt-reports";
-import { formatKwitansiNumber, resolveEntityCodeFromKop } from "@/lib/snt-doc-numbering";
+import {
+  DEFAULT_KWITANSI_BOOKING_RANGE,
+  formatKwitansiNumber,
+  KwitansiRangeUsage,
+  resolveEntityCodeFromKop,
+} from "@/lib/snt-doc-numbering";
 import {
   buildMonthlyFacilitatorHonorReceipt,
   buildMonthlyRabUnitHonorReceipt,
@@ -36,9 +45,11 @@ import {
   DEFAULT_SNT_KORWIL_PROFILE,
   EvidenceLineItem,
   GenericEvidenceDraft,
+  getDefaultA4MonthFraction,
   getDefaultSewaRumahDraft,
   getMonthLabelId,
   HonorPricingMode,
+  matchGenericSpjRecordedExpenses,
   matchWilayah2LocationId,
   MonthlyHonorReceiptRow,
   MonthlyPrintFilter,
@@ -59,15 +70,21 @@ import {
 import { getExpenseReceiptUrls, normalizeReceiptUrlList } from "@/lib/expense-receipts";
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
+  DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
   KOP_OPTIONS_LIST,
+  KwitansiTaxConfig,
 } from "@/lib/snt-brand-kop";
+import { KwitansiTaxControls } from "@/components/snt/KwitansiTaxControls";
 import {
   buildSewaRumahContractPageHtml,
+  getRoboticPackageKeyForRabCode,
+  RE_PACKAGE_INVOICE_PRESETS,
   renderGenericEvidencePdfHtml,
   renderMonthlyFacilitatorHonorPdfHtml,
   renderMultiBundleGenericEvidencePdfHtml,
   renderMultiMonthFacilitatorHonorPdfHtml,
+  renderRoboticPackageInvoicePdfHtml,
 } from "@/lib/snt-evidence-pdf";
 import {
   getValidKwitansiNumber,
@@ -89,6 +106,7 @@ interface EvidenceDocsTabProps {
   rekaps: SntRekapRecord[];
   fasilitators: SntFasilitatorRecord[];
   evidenceDrafts: Record<string, Record<string, unknown>>;
+  kwitansiRangeUsage?: KwitansiRangeUsage;
   onDraftSaved: (templateCode: string, periodKey: string, content: Record<string, unknown>) => void;
 }
 
@@ -107,17 +125,22 @@ export function EvidenceDocsTab({
   rekaps,
   fasilitators,
   evidenceDrafts,
+  kwitansiRangeUsage,
   onDraftSaved,
 }: EvidenceDocsTabProps) {
   const router = useRouter();
+  const nextBookedSeq = kwitansiRangeUsage?.nextSeq ?? DEFAULT_KWITANSI_BOOKING_RANGE.start;
 
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [sidebarGroup, setSidebarGroup] = useState<"ALL" | "A" | "B">("ALL");
   const [isSaving, setIsSaving] = useState(false);
+  const [isSyncingTax, setIsSyncingTax] = useState(false);
   const [recordingId, setRecordingId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [newlyRecordedMap, setNewlyRecordedMap] = useState<
-    Record<string, { noKwitansi?: string | null }>
+    Record<string, { expenseId?: string; noKwitansi?: string | null; date?: string | null }>
   >({});
+  const [cancelledExpenseIds, setCancelledExpenseIds] = useState<Record<string, true>>({});
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // ==================== STATE POS A.4 (FASILITATOR — 6 LOKASI SNT) ====================
@@ -129,6 +152,13 @@ export function EvidenceDocsTab({
   const [a4IncludeTandaTerima, setA4IncludeTandaTerima] = useState<boolean>(true);
   const [a4IncludeSlipGaji, setA4IncludeSlipGaji] = useState<boolean>(true);
   const [a4IncludeKwitansi, setA4IncludeKwitansi] = useState<boolean>(false);
+  const [a4KwitansiTax, setA4KwitansiTax] = useState<KwitansiTaxConfig>({
+    taxMode: "NON_TAX",
+    ppnPct: 0,
+    ppnBasis: "EXCLUSIVE",
+    pphType: "NONE",
+    pphPct: 0,
+  });
   const [a4IncludeTransport, setA4IncludeTransport] = useState<boolean>(false);
   const [a4RecipientMode, setA4RecipientMode] = useState<RecipientMode>("MANUAL");
   const [a4InvoiceNo, setA4InvoiceNo] = useState<string>("");
@@ -138,6 +168,7 @@ export function EvidenceDocsTab({
   const [a4BankAccount, setA4BankAccount] = useState<string>(DEFAULT_SNT_KORWIL_PROFILE.rekening);
   const [a4BankHolder, setA4BankHolder] = useState<string>(DEFAULT_SNT_KORWIL_PROFILE.nama);
   const [a4DibayarkanOleh, setA4DibayarkanOleh] = useState<string>(DEFAULT_ROBOTIC_PREPARER_LABEL);
+  const [a4SlipDisiapkanOleh, setA4SlipDisiapkanOleh] = useState<string>("");
   const [a4TanggalCetak, setA4TanggalCetak] = useState<string>("2026-10-31");
   const [customA4RowsByKey, setCustomA4RowsByKey] = useState<Record<string, MonthlyHonorReceiptRow[]>>({});
 
@@ -211,6 +242,7 @@ export function EvidenceDocsTab({
         const existing = map.get(codeKey) || [];
         const pelaporanApproved = (item.expenses || []).filter(
           (e) =>
+            !cancelledExpenseIds[e.id] &&
             (!e.status || e.status === "APPROVED") &&
             normalizeExpenseRealizationType(e.realizationType) === "PELAPORAN"
         );
@@ -218,7 +250,7 @@ export function EvidenceDocsTab({
       }
     }
     return map;
-  }, [categories]);
+  }, [categories, cancelledExpenseIds]);
 
   // ==================== STATE GENERIK UNTUK SEMUA POS RAB (23 POS) ====================
   const [posDrafts, setPosDrafts] = useState<Record<string, GenericEvidenceDraft>>(() => {
@@ -228,8 +260,10 @@ export function EvidenceDocsTab({
       const freshDefault = buildDefaultRabPosDraft(meta.code, profile);
       const isKorwilRealPos = isKorwilRealExpensePos(meta.code);
       const realList = realExpensesByRabCode.get(meta.code.toLowerCase()) || [];
+      const defaultRealPenerima =
+        meta.code.toLowerCase() === "3a" ? "" : DEFAULT_SNT_KORWIL_PROFILE.nama;
       const realItems = isKorwilRealPos
-        ? buildRealExpenseLineItems(realList, meta.shortTitle, DEFAULT_SNT_KORWIL_PROFILE.nama)
+        ? buildRealExpenseLineItems(realList, meta.shortTitle, defaultRealPenerima)
         : [];
       const defaultWithReal: GenericEvidenceDraft =
         isKorwilRealPos && realItems.length > 0
@@ -298,19 +332,32 @@ export function EvidenceDocsTab({
         if (isBlank(mergedDraft.slipRekening) || mergedDraft.slipRekening?.trim().toUpperCase() === "BANK MANDIRI") {
           mergedDraft.slipRekening = freshDefault.slipRekening;
         }
+        if (
+          isBlank(mergedDraft.slipDisiapkanOleh) ||
+          mergedDraft.slipDisiapkanOleh?.trim() === DEFAULT_ROBOTIC_PREPARER_LABEL
+        ) {
+          mergedDraft.slipDisiapkanOleh = DEFAULT_SNT_ADMIN_PROFILE.nama;
+        }
         if (meta.code === "3" || meta.code === "5") {
           mergedDraft.items = mergedDraft.items.map((it) => ({
             ...it,
             penerima: isBlank(it.penerima) ? mergedDraft.slipNamaPenerima || "" : it.penerima,
           }));
         }
-        // Auto-upgrade nomor kwitansi format garis miring lama (KW/... atau KWT/...) ke format resmi KWT.YYYY.MM.DD.NNN
-        if (mergedDraft.kuitansiNoPrefix && /^KWT?\//i.test(mergedDraft.kuitansiNoPrefix.trim())) {
-          mergedDraft.kuitansiNoPrefix = formatKwitansiNumber(mergedDraft.tanggalDokumen, 1);
+        // Auto-upgrade nomor kwitansi format garis miring lama atau nomor pratinjau lama (< 20) ke rentang booking aktif
+        const isLegacyDraftKwtNo = (docNo?: string) => {
+          const s = (docNo || "").trim();
+          if (!s) return false;
+          if (/^KWT?\//i.test(s)) return true;
+          const m = s.match(/^KWT\.\d{4}\.\d{2}\.\d{2}\.(\d+)$/i);
+          return Boolean(m && Number(m[1]) > 0 && Number(m[1]) < 20);
+        };
+        if (isLegacyDraftKwtNo(mergedDraft.kuitansiNoPrefix)) {
+          mergedDraft.kuitansiNoPrefix = formatKwitansiNumber(mergedDraft.tanggalDokumen, nextBookedSeq);
         }
         mergedDraft.items = mergedDraft.items.map((it, idx) =>
-          it.noDokumen && /^KWT?\//i.test(it.noDokumen.trim())
-            ? { ...it, noDokumen: formatKwitansiNumber(it.tanggal || mergedDraft.tanggalDokumen, idx + 1) }
+          isLegacyDraftKwtNo(it.noDokumen)
+            ? { ...it, noDokumen: formatKwitansiNumber(it.tanggal || mergedDraft.tanggalDokumen, nextBookedSeq + idx) }
             : it
         );
         map[meta.code] = mergedDraft;
@@ -398,6 +445,14 @@ export function EvidenceDocsTab({
     w.document.close();
   };
 
+  const formatShortDateId = (iso?: string | null) => {
+    if (!iso) return "";
+    const ymd = String(iso).slice(0, 10);
+    const parts = ymd.split("-");
+    if (parts.length !== 3) return ymd;
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  };
+
   const checkA4RowRecorded = (row: MonthlyHonorReceiptRow, monthKey: string) => {
     const localKey = `honor:PELAPORAN:${monthKey}:${row.id}`;
     const list = pelaporanExpensesByRabCode.get("4") || [];
@@ -412,24 +467,104 @@ export function EvidenceDocsTab({
       );
     });
     const localRec = newlyRecordedMap[localKey];
+    const expenseIds = Array.from(
+      new Set([
+        ...matches.map((m) => m.id),
+        ...(localRec?.expenseId && !cancelledExpenseIds[localRec.expenseId] ? [localRec.expenseId] : []),
+      ])
+    );
     const count = Math.max(matches.length, localRec ? 1 : 0);
     const noKwitansi = (matches[0] ? getValidKwitansiNumber(matches[0]) : null) || localRec?.noKwitansi || null;
-    return { isRecorded: count > 0, count, noKwitansi, localKey };
+    const recordedDate =
+      (matches[0]?.date ? String(matches[0].date).slice(0, 10) : null) || localRec?.date || null;
+    return { isRecorded: count > 0, count, expenseIds, recordedDate, noKwitansi, localKey };
   };
 
-  const checkGenericLineRecorded = (rabCode: string, rowId: string, description: string, amount: number) => {
+  const checkGenericLineRecorded = (
+    rabCode: string,
+    rowId: string,
+    description: string,
+    amount: number,
+    lokasi?: string
+  ) => {
     const codeKey = (rabCode || "").trim().toLowerCase();
     const localKey = `gen:PELAPORAN:${codeKey}:${rowId}`;
     const list = pelaporanExpensesByRabCode.get(codeKey) || [];
-    const descNorm = (description || "").trim().toLowerCase();
-    const matches = list.filter((e) => {
-      const expDesc = (e.description || "").trim().toLowerCase();
-      return descNorm.length > 0 && expDesc === descNorm && Math.abs((Number(e.amount) || 0) - amount) < 1;
+    const { matches, coveredByFullPosSpj } = matchGenericSpjRecordedExpenses(list, {
+      description,
+      amount,
+      lokasi,
+      totalDraftRows: currentDraft.items.length,
+      rabBudget: activeMeta.rabBudget,
     });
     const localRec = newlyRecordedMap[localKey];
+    const expenseIds = Array.from(
+      new Set([
+        ...matches.map((m) => m.id),
+        ...(localRec?.expenseId && !cancelledExpenseIds[localRec.expenseId] ? [localRec.expenseId] : []),
+      ])
+    );
     const count = Math.max(matches.length, localRec ? 1 : 0);
     const noKwitansi = (matches[0] ? getValidKwitansiNumber(matches[0]) : null) || localRec?.noKwitansi || null;
-    return { isRecorded: count > 0, count, noKwitansi, localKey };
+    const recordedDate =
+      (matches[0]?.date ? String(matches[0].date).slice(0, 10) : null) || localRec?.date || null;
+    return {
+      isRecorded: count > 0,
+      coveredByFullPosSpj,
+      count,
+      expenseIds,
+      recordedDate,
+      noKwitansi,
+      localKey,
+    };
+  };
+
+  const activeGenericKwitansiTax: KwitansiTaxConfig = {
+    taxMode: currentDraft.kwitansiTaxMode,
+    ppnPct: currentDraft.kwitansiPpnPct ?? 0,
+    ppnBasis: currentDraft.kwitansiPpnBasis || "EXCLUSIVE",
+    pphType: currentDraft.kwitansiPphType || "NONE",
+    pphPct: currentDraft.kwitansiPphPct ?? 0,
+  };
+  const activeKwitansiTax: KwitansiTaxConfig =
+    activeRabCode === "4" ? a4KwitansiTax : activeGenericKwitansiTax;
+
+  const handleSyncTaxToBku = async (
+    items: Array<{ expenseId: string; amount: number }>,
+    taxConfig: KwitansiTaxConfig,
+    label: string,
+    silent = false
+  ) => {
+    if (items.length === 0) return { syncedCount: 0, clearedCount: 0 };
+    setIsSyncingTax(true);
+    try {
+      const res = await syncKwitansiTaxToSwakelolaBku({
+        items,
+        kwitansiTax: taxConfig,
+      });
+      if (!res.success) {
+        if (!silent) {
+          setBanner({ type: "err", text: res.error || "Gagal menyinkronkan pajak ke BKU." });
+        }
+        return { syncedCount: 0, clearedCount: 0 };
+      }
+      if (!silent) {
+        setBanner({
+          type: "ok",
+          text:
+            (res.syncedCount ?? 0) > 0
+              ? `Pajak Kwitansi berhasil diterapkan ke BKU & Rekap Pajak untuk ${res.syncedCount} transaksi SPJ (${label}).`
+              : `Mode Tanpa Pajak diterapkan ke BKU (${res.clearedCount ?? 0} transaksi SPJ dibersihkan dari potongan pajak otomatis).`,
+        });
+      }
+      router.refresh();
+      return {
+        syncedCount: res.syncedCount ?? 0,
+        clearedCount: res.clearedCount ?? 0,
+      };
+    } finally {
+      setIsSyncingTax(false);
+    }
   };
 
   const handleRecordLineToRab = async (
@@ -461,6 +596,7 @@ export function EvidenceDocsTab({
         amount,
         generateKwitansi: true,
         kwitansiOwner: "Yayasan Maleo Talenta Cendekia",
+        kwitansiTax: activeKwitansiTax,
         realizationType: "PELAPORAN",
         dedupeTokens: options?.dedupeTokens,
       });
@@ -469,7 +605,9 @@ export function EvidenceDocsTab({
           setNewlyRecordedMap((prev) => ({
             ...prev,
             [options.localRecordKey as string]: {
+              expenseId: "existingExpenseId" in res ? res.existingExpenseId : undefined,
               noKwitansi: "existingNoKwitansi" in res ? res.existingNoKwitansi : null,
+              date,
             },
           }));
         }
@@ -479,16 +617,151 @@ export function EvidenceDocsTab({
       if (options?.localRecordKey) {
         setNewlyRecordedMap((prev) => ({
           ...prev,
-          [options.localRecordKey as string]: { noKwitansi: res.noKwitansi },
+          [options.localRecordKey as string]: {
+            expenseId: res.expenseId,
+            noKwitansi: res.noKwitansi,
+            date,
+          },
         }));
       }
+      const taxNote = "taxSyncedToBku" in res && res.taxSyncedToBku ? " · Pajak otomatis masuk BKU" : "";
       setBanner({
         type: "ok",
-        text: `Berhasil mencatat ke Pos ${activeMeta.displayCode} sebagai PELAPORAN (${formatCurrency(amount)})${res.noKwitansi ? ` · ${res.noKwitansi}` : ""}.`,
+        text: `Berhasil mencatat ke Pos ${activeMeta.displayCode} sebagai PELAPORAN (${formatCurrency(amount)})${res.noKwitansi ? ` · ${res.noKwitansi}` : ""}${taxNote}.`,
       });
       router.refresh();
     } finally {
       setRecordingId(null);
+    }
+  };
+
+  const handleBulkRecordSpj = async (
+    actionKey: string,
+    rabCode: string,
+    entries: Array<{
+      localRecordKey: string;
+      date: string;
+      description: string;
+      amount: number;
+      dedupeTokens?: string[];
+    }>,
+    label: string
+  ) => {
+    const valid = entries.filter((e) => e.amount > 0 && Boolean(e.description.trim()));
+    if (valid.length === 0) {
+      setBanner({ type: "err", text: "Tidak ada baris belum tercatat dengan nominal > Rp 0." });
+      return;
+    }
+    const totalAmt = valid.reduce((s, e) => s + e.amount, 0);
+    if (
+      !confirm(
+        `Catat ${valid.length} baris sekaligus (${formatCurrency(totalAmt)}) untuk ${label} ke Pos RAB ${activeMeta.displayCode} sebagai PELAPORAN (tidak mengubah transaksi Real Kas)?`
+      )
+    ) {
+      return;
+    }
+    setRecordingId(actionKey);
+    setBanner(null);
+    try {
+      const res = await bulkRecordEvidenceToRabExpenses({
+        rabCode,
+        entries: valid,
+        generateKwitansi: true,
+        kwitansiOwner: "Yayasan Maleo Talenta Cendekia",
+        kwitansiTax: activeKwitansiTax,
+      });
+      if (!res.success) {
+        setBanner({ type: "err", text: res.error || "Gagal mencatat massal ke Pelaporan RAB." });
+        return;
+      }
+      setNewlyRecordedMap((prev) => {
+        const next = { ...prev };
+        for (const item of res.created || []) {
+          next[item.localRecordKey] = {
+            expenseId: item.expenseId,
+            noKwitansi: item.noKwitansi,
+            date: item.date,
+          };
+        }
+        for (const dup of res.duplicates || []) {
+          next[dup.localRecordKey] = {
+            expenseId: dup.existingExpenseId,
+            noKwitansi: dup.existingNoKwitansi,
+            date: dup.date,
+          };
+        }
+        return next;
+      });
+      const createdCount = res.createdCount ?? 0;
+      const dupCount = res.skippedDuplicateCount ?? 0;
+      const taxCount = res.taxSyncedCount ?? 0;
+      const taxNote = taxCount > 0 ? ` · ${taxCount} pajak otomatis masuk BKU` : "";
+      setBanner({
+        type: "ok",
+        text:
+          createdCount > 0
+            ? `Berhasil mencatat ${createdCount} baris ke Pos ${activeMeta.displayCode} sebagai PELAPORAN (${formatCurrency(totalAmt)})${dupCount > 0 ? ` · ${dupCount} sudah tercatat sebelumnya` : ""}${taxNote}.`
+            : `Semua ${dupCount} baris sudah tercatat sebelumnya pada Pos ${activeMeta.displayCode} (PELAPORAN).`,
+      });
+      router.refresh();
+    } finally {
+      setRecordingId(null);
+    }
+  };
+
+  const handleCancelSpjEntries = async (
+    actionKey: string,
+    expenseIds: string[],
+    localKeys: string[],
+    label: string
+  ) => {
+    const uniqueIds = Array.from(new Set(expenseIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      setBanner({
+        type: "err",
+        text: "ID transaksi SPJ belum tersinkron. Muat ulang halaman lalu coba batalkan kembali.",
+      });
+      return;
+    }
+    if (
+      !confirm(
+        `Batalkan status Masuk SPJ (PELAPORAN) untuk ${label}?\n\nTransaksi PELAPORAN dan nomor kwitansi SPJ terkait akan dihapus agar Anda bisa memperbaiki data atau mengubah tanggal, lalu klik "+ SPJ" kembali.\nTransaksi Real Kas tidak terpengaruh.`
+      )
+    ) {
+      return;
+    }
+    setCancellingId(actionKey);
+    setBanner(null);
+    try {
+      const res = await cancelEvidenceRabExpenses({ expenseIds: uniqueIds });
+      if (!res.success) {
+        setBanner({ type: "err", text: res.error || "Gagal membatalkan status Masuk SPJ." });
+        return;
+      }
+      const removedIds = res.deletedIds && res.deletedIds.length > 0 ? res.deletedIds : uniqueIds;
+      setCancelledExpenseIds((prev) => {
+        const next = { ...prev };
+        for (const id of removedIds) next[id] = true;
+        return next;
+      });
+      if (localKeys.length > 0) {
+        setNewlyRecordedMap((prev) => {
+          const next = { ...prev };
+          for (const k of localKeys) delete next[k];
+          return next;
+        });
+      }
+      const kwtNote =
+        res.deletedKwitansiNumbers && res.deletedKwitansiNumbers.length > 0
+          ? ` · Kwitansi dilepas: ${res.deletedKwitansiNumbers.slice(0, 2).join(", ")}${res.deletedKwitansiNumbers.length > 2 ? ` (+${res.deletedKwitansiNumbers.length - 2})` : ""}`
+          : "";
+      setBanner({
+        type: "ok",
+        text: `Status Masuk SPJ dibatalkan untuk ${label} (${res.deletedCount ?? removedIds.length} transaksi${kwtNote}). Silakan ubah tanggal atau perbaiki data lalu klik "+ SPJ" kembali.`,
+      });
+      router.refresh();
+    } finally {
+      setCancellingId(null);
     }
   };
 
@@ -502,6 +775,8 @@ export function EvidenceDocsTab({
           pricingMode: a4PricingMode,
           rows: activeA4Rows,
           tanggalCetak: a4TanggalCetak,
+          kwitansiTax: a4KwitansiTax,
+          slipDisiapkanOleh: a4SlipDisiapkanOleh,
         };
         const res = await saveSntReportDraft({
           templateCode,
@@ -514,7 +789,31 @@ export function EvidenceDocsTab({
           return;
         }
         onDraftSaved(templateCode, a4Month, content);
-        setBanner({ type: "ok", text: `Draft Pos A.4 (${getMonthLabelId(a4Month)}) berhasil disimpan.` });
+        const a4RecordedItems = activeA4Rows.flatMap((row) => {
+          const rec = checkA4RowRecorded(row, a4Month);
+          return rec.isRecorded
+            ? rec.expenseIds.map((expenseId) => ({
+                expenseId,
+                amount: Number(row.totalHonor) || 0,
+              }))
+            : [];
+        });
+        let taxSuffix = "";
+        if (a4RecordedItems.length > 0) {
+          const syncRes = await handleSyncTaxToBku(
+            a4RecordedItems,
+            a4KwitansiTax,
+            `Pos A.4 ${getMonthLabelId(a4Month)}`,
+            true
+          );
+          if (syncRes.syncedCount > 0) {
+            taxSuffix = ` · ${syncRes.syncedCount} pajak SPJ tersinkron ke BKU`;
+          }
+        }
+        setBanner({
+          type: "ok",
+          text: `Draft Pos A.4 (${getMonthLabelId(a4Month)}) berhasil disimpan${taxSuffix}.`,
+        });
         return;
       }
 
@@ -545,7 +844,32 @@ export function EvidenceDocsTab({
         return;
       }
       onDraftSaved(templateCode, "DEFAULT", content);
-      setBanner({ type: "ok", text: `Draft ${activeMeta.displayCode} (${activeMeta.shortTitle}) berhasil disimpan ke database.` });
+      const genRecordedItems = currentDraft.items.flatMap((it) => {
+        const desc = it.uraian || activeMeta.shortTitle;
+        const rec = checkGenericLineRecorded(activeRabCode, it.id, desc, it.nominal);
+        return rec.isRecorded
+          ? rec.expenseIds.map((expenseId) => ({
+              expenseId,
+              amount: Number(it.nominal) || 0,
+            }))
+          : [];
+      });
+      let genTaxSuffix = "";
+      if (genRecordedItems.length > 0) {
+        const syncRes = await handleSyncTaxToBku(
+          genRecordedItems,
+          activeGenericKwitansiTax,
+          activeMeta.displayCode,
+          true
+        );
+        if (syncRes.syncedCount > 0) {
+          genTaxSuffix = ` · ${syncRes.syncedCount} pajak SPJ tersinkron ke BKU`;
+        }
+      }
+      setBanner({
+        type: "ok",
+        text: `Draft ${activeMeta.displayCode} (${activeMeta.shortTitle}) berhasil disimpan ke database${genTaxSuffix}.`,
+      });
     } finally {
       setIsSaving(false);
     }
@@ -557,7 +881,35 @@ export function EvidenceDocsTab({
         setBanner({ type: "err", text: "Centang minimal 1 jenis dokumen (Invoice / Tanda Terima / Slip Gaji / Kwitansi) sebelum mencetak." });
         return;
       }
+      if (
+        a4IncludeKwitansi &&
+        a4KwitansiTax.taxMode === "WITH_TAX" &&
+        ((Number(a4KwitansiTax.ppnPct) || 0) > 0 || (Number(a4KwitansiTax.pphPct) || 0) > 0)
+      ) {
+        const a4RecordedItems = activeA4Rows.flatMap((row) => {
+          const rec = checkA4RowRecorded(row, a4Month);
+          return rec.isRecorded
+            ? rec.expenseIds.map((expenseId) => ({
+                expenseId,
+                amount: Number(row.totalHonor) || 0,
+              }))
+            : [];
+        });
+        if (a4RecordedItems.length > 0) {
+          void handleSyncTaxToBku(
+            a4RecordedItems,
+            a4KwitansiTax,
+            `Pos A.4 ${getMonthLabelId(a4Month)}`,
+            true
+          );
+        }
+      }
       if (a4PrintMode === "SINGLE_MONTH") {
+        const kwitansiNumbersByRow: Record<number, string> = {};
+        activeA4Sheet.rows.forEach((row, idx) => {
+          const rec = checkA4RowRecorded(row, a4Month);
+          if (rec.noKwitansi) kwitansiNumbersByRow[idx] = rec.noKwitansi;
+        });
         const html = renderMonthlyFacilitatorHonorPdfHtml({
           sheet: activeA4Sheet,
           profile,
@@ -569,7 +921,11 @@ export function EvidenceDocsTab({
           includeInvoice: a4IncludeInvoice,
           includeTandaTerima: a4IncludeTandaTerima,
           includeSlipGaji: a4IncludeSlipGaji,
+          slipDisiapkanOleh: a4SlipDisiapkanOleh,
           includeKwitansi: a4IncludeKwitansi,
+          kwitansiTax: a4KwitansiTax,
+          kwitansiStartSeq: nextBookedSeq,
+          kwitansiNumbersByRow,
           dibayarkanOleh: a4DibayarkanOleh,
           invoiceNo: a4InvoiceNo,
           ppnPct: a4InvoicePpnPct,
@@ -582,6 +938,7 @@ export function EvidenceDocsTab({
         return;
       }
       if (a4PrintMode === "SPLIT_ALL_MONTHS") {
+        let runningSeq = nextBookedSeq;
         const monthInputs = SNT_HONOR_MONTH_OPTIONS.map((m) => {
           const key = `${a4PricingMode}:${m.key}`;
           const saved = evidenceDrafts[`EVIDENCE_HONOR_FASIL_${a4PricingMode}_${m.key}`];
@@ -592,6 +949,13 @@ export function EvidenceDocsTab({
               : a4PricingMode === "RAB_SATUAN"
                 ? buildMonthlyRabUnitHonorReceipt(m.key, rekaps, fasilitators).rows
                 : buildMonthlyFacilitatorHonorReceipt(rekaps, m.key).rows);
+          const kwitansiNumbersByRow: Record<number, string> = {};
+          rows.forEach((row, idx) => {
+            const rec = checkA4RowRecorded(row, m.key);
+            if (rec.noKwitansi) kwitansiNumbersByRow[idx] = rec.noKwitansi;
+          });
+          const monthStartSeq = runningSeq;
+          runningSeq += rows.length;
           return {
             sheet: {
               monthKey: m.key,
@@ -613,7 +977,11 @@ export function EvidenceDocsTab({
             includeInvoice: a4IncludeInvoice,
             includeTandaTerima: a4IncludeTandaTerima,
             includeSlipGaji: a4IncludeSlipGaji,
+            slipDisiapkanOleh: a4SlipDisiapkanOleh,
             includeKwitansi: a4IncludeKwitansi,
+            kwitansiTax: a4KwitansiTax,
+            kwitansiStartSeq: monthStartSeq,
+            kwitansiNumbersByRow,
             dibayarkanOleh: a4DibayarkanOleh,
             ppnPct: a4InvoicePpnPct,
             ditagihkanKepada: a4DitagihkanKepada,
@@ -627,6 +995,7 @@ export function EvidenceDocsTab({
       }
       // COMBINED_ALL: gabungkan semua bulan Sep–Des menjadi 1 rekap gabungan
       const combinedRows: MonthlyHonorReceiptRow[] = [];
+      const combinedKwitansiNumbersByRow: Record<number, string> = {};
       for (const m of SNT_HONOR_MONTH_OPTIONS) {
         const key = `${a4PricingMode}:${m.key}`;
         const saved = evidenceDrafts[`EVIDENCE_HONOR_FASIL_${a4PricingMode}_${m.key}`];
@@ -638,6 +1007,10 @@ export function EvidenceDocsTab({
               ? buildMonthlyRabUnitHonorReceipt(m.key, rekaps, fasilitators).rows
               : buildMonthlyFacilitatorHonorReceipt(rekaps, m.key).rows);
         for (const r of rows) {
+          const rec = checkA4RowRecorded(r, m.key);
+          if (rec.noKwitansi) {
+            combinedKwitansiNumbersByRow[combinedRows.length] = rec.noKwitansi;
+          }
           combinedRows.push({ ...r, lokasi: `${r.lokasi} (${m.short})` });
         }
       }
@@ -663,7 +1036,11 @@ export function EvidenceDocsTab({
           includeInvoice: a4IncludeInvoice,
           includeTandaTerima: a4IncludeTandaTerima,
           includeSlipGaji: a4IncludeSlipGaji,
+          slipDisiapkanOleh: a4SlipDisiapkanOleh,
           includeKwitansi: a4IncludeKwitansi,
+          kwitansiTax: a4KwitansiTax,
+          kwitansiStartSeq: nextBookedSeq,
+          kwitansiNumbersByRow: combinedKwitansiNumbersByRow,
           dibayarkanOleh: a4DibayarkanOleh,
           invoiceNo: a4InvoiceNo,
           ppnPct: a4InvoicePpnPct,
@@ -690,6 +1067,32 @@ export function EvidenceDocsTab({
         text: "Centang minimal 1 jenis dokumen (Invoice / Tanda Terima / Slip Gaji / Kwitansi) sebelum mencetak.",
       });
       return;
+    }
+
+    if (
+      currentDraft.includeKwitansi &&
+      activeGenericKwitansiTax.taxMode === "WITH_TAX" &&
+      ((Number(activeGenericKwitansiTax.ppnPct) || 0) > 0 ||
+        (Number(activeGenericKwitansiTax.pphPct) || 0) > 0)
+    ) {
+      const genRecordedItems = currentDraft.items.flatMap((it) => {
+        const desc = it.uraian || activeMeta.shortTitle;
+        const rec = checkGenericLineRecorded(activeRabCode, it.id, desc, it.nominal);
+        return rec.isRecorded
+          ? rec.expenseIds.map((expenseId) => ({
+              expenseId,
+              amount: Number(it.nominal) || 0,
+            }))
+          : [];
+      });
+      if (genRecordedItems.length > 0) {
+        void handleSyncTaxToBku(
+          genRecordedItems,
+          activeGenericKwitansiTax,
+          activeMeta.displayCode,
+          true
+        );
+      }
     }
 
     // Khusus Pos B.3b (Bantuan Sewa Rumah): cetak per lokasi SNT (1 lokasi terpilih atau pisah 6 lokasi)
@@ -757,10 +1160,14 @@ export function EvidenceDocsTab({
       });
       return;
     }
+    const defaultRealPenerima =
+      activeRabCode.toLowerCase() === "3a"
+        ? ""
+        : currentDraft.slipNamaPenerima || DEFAULT_SNT_KORWIL_PROFILE.nama;
     const pulled = buildRealExpenseLineItems(
       list,
       activeMeta.shortTitle,
-      currentDraft.slipNamaPenerima || DEFAULT_SNT_KORWIL_PROFILE.nama
+      defaultRealPenerima
     );
     const totalReceipts = normalizeReceiptUrlList(pulled.flatMap((it) => it.receiptUrls || [])).length;
     updateCurrentDraft((p) => ({
@@ -1349,7 +1756,7 @@ export function EvidenceDocsTab({
                     <div className="font-bold text-emerald-950">Basis Rincian Pos A.4 (6 Lokasi SNT):</div>
                     <div className="text-[11px] text-emerald-800 mt-0.5">
                       {a4PricingMode === "RAB_SATUAN"
-                        ? `Standar Pelaporan RAB = ${formatCurrency(SNT_RAB_HONOR_FASIL_UNIT_PRICE)}/lokasi/bln (6 lokasi = ${formatCurrency(SNT_RAB_HONOR_FASIL_UNIT_PRICE * 6)}/bln). NPWP/NIK & Rekening otomatis diambil dari Profil Fasilitator DB.`
+                        ? `Standar Pelaporan 3,5 Bulan (seperti Korwil & Tenaga Admin): Sep–Nov 1 bln (${formatCurrency(SNT_RAB_HONOR_FASIL_UNIT_PRICE)}/lokasi = ${formatCurrency(SNT_RAB_HONOR_FASIL_UNIT_PRICE * 6)}/bln), Des 0,5 bln (${formatCurrency(Math.round(SNT_RAB_HONOR_FASIL_UNIT_PRICE * 0.5))}/lokasi = ${formatCurrency(Math.round(SNT_RAB_HONOR_FASIL_UNIT_PRICE * 0.5) * 6)}). Satuan 1 Bln / 0,5 Bln dapat diubah per bulan atau per baris.`
                         : "Referensi realisasi per fasilitator & harga satuan real/JP dari Rekap Honorarium DB."}
                     </div>
                   </div>
@@ -1385,15 +1792,29 @@ export function EvidenceDocsTab({
                     <select
                       value={a4Month}
                       onChange={(e) => {
-                        setA4Month(e.target.value);
-                        const opt = SNT_HONOR_MONTH_OPTIONS.find((m) => m.key === e.target.value);
-                        if (opt) setA4TanggalCetak(opt.defaultDate);
+                        const nextMonth = e.target.value;
+                        setA4Month(nextMonth);
+                        const saved = evidenceDrafts[`EVIDENCE_HONOR_FASIL_${a4PricingMode}_${nextMonth}`] as
+                          | { tanggalCetak?: string; kwitansiTax?: KwitansiTaxConfig; slipDisiapkanOleh?: string }
+                          | undefined;
+                        if (saved?.tanggalCetak) {
+                          setA4TanggalCetak(saved.tanggalCetak);
+                        } else {
+                          const opt = SNT_HONOR_MONTH_OPTIONS.find((m) => m.key === nextMonth);
+                          if (opt) setA4TanggalCetak(opt.defaultDate);
+                        }
+                        if (saved?.kwitansiTax) {
+                          setA4KwitansiTax(saved.kwitansiTax);
+                        }
+                        if (saved?.slipDisiapkanOleh !== undefined) {
+                          setA4SlipDisiapkanOleh(saved.slipDisiapkanOleh);
+                        }
                       }}
                       className="w-full h-9 px-2.5 rounded-md border border-slate-200 bg-white text-xs font-semibold"
                     >
                       {HONOR_MONTHS.map((m) => (
                         <option key={m} value={m}>
-                          {getMonthLabelId(m)} ({m})
+                          {getMonthLabelId(m)} ({m} · {getDefaultA4MonthFraction(m) === 0.5 ? "0,5 Bln" : "1 Bln"})
                         </option>
                       ))}
                     </select>
@@ -1443,23 +1864,71 @@ export function EvidenceDocsTab({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={a4RecipientMode === "BLANK"}
-                      onChange={(e) => setA4RecipientMode(e.target.checked ? "BLANK" : "MANUAL")}
-                    />
-                    <span>Paksa kosongkan semua nama saat cetak</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={a4IncludeTransport}
-                      onChange={(e) => setA4IncludeTransport(e.target.checked)}
-                    />
-                    <span>Sertakan info kolom Transport</span>
-                  </label>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={a4RecipientMode === "BLANK"}
+                        onChange={(e) => setA4RecipientMode(e.target.checked ? "BLANK" : "MANUAL")}
+                      />
+                      <span>Paksa kosongkan semua nama saat cetak</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={a4IncludeTransport}
+                        onChange={(e) => setA4IncludeTransport(e.target.checked)}
+                      />
+                      <span>Sertakan info kolom Transport</span>
+                    </label>
+                  </div>
+                  {a4PricingMode === "RAB_SATUAN" && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-600">Satuan Bulan Ini:</span>
+                      {[
+                        { val: 1, label: "1 Bulan" },
+                        { val: 0.5, label: "0,5 Bulan" },
+                      ].map((opt) => {
+                        const allMatch =
+                          activeA4Rows.length > 0 &&
+                          activeA4Rows.every(
+                            (r) => (r.bulanFraction ?? getDefaultA4MonthFraction(a4Month)) === opt.val
+                          );
+                        return (
+                          <button
+                            key={opt.val}
+                            type="button"
+                            onClick={() => {
+                              setCustomA4RowsByKey((prev) => ({
+                                ...prev,
+                                [a4StateKey]: activeA4Rows.map((r) => {
+                                  const unit = Number(r.hargaSatuanReal) || SNT_RAB_HONOR_FASIL_UNIT_PRICE;
+                                  return {
+                                    ...r,
+                                    bulanFraction: opt.val,
+                                    hargaSatuanReal: unit,
+                                    totalHonor: Math.round(unit * opt.val),
+                                  };
+                                }),
+                              }));
+                              setBanner({
+                                type: "ok",
+                                text: `Satuan seluruh lokasi bulan ${getMonthLabelId(a4Month)} diatur ke ${opt.label} (${formatCurrency(Math.round(SNT_RAB_HONOR_FASIL_UNIT_PRICE * opt.val))}/lokasi).`,
+                              });
+                            }}
+                            className={`px-2 py-1 rounded border text-[11px] font-semibold transition-colors ${
+                              allMatch
+                                ? "bg-emerald-700 text-white border-emerald-700"
+                                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {a4IncludeTandaTerima && (
@@ -1504,6 +1973,87 @@ export function EvidenceDocsTab({
                     </div>
                   </div>
                 )}
+
+                {a4IncludeSlipGaji && (
+                  <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-3 space-y-2 text-xs">
+                    <div className="font-bold text-teal-950">Pengaturan Slip Honorarium (Pos A.4)</div>
+                    <p className="text-[11px] text-teal-900/80">
+                      Nomor Dokumen Slip otomatis mengikuti Nomor Kwitansi masing-masing fasilitator.
+                    </p>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-teal-950 mb-1">
+                        Disiapkan oleh (Bagian Administrasi)
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mb-2">
+                        {[
+                          { label: "Kosongkan (Tanda Tangan Manual)", value: "" },
+                          {
+                            label: `Tenaga Administrasi RE (${DEFAULT_SLIP_ADMIN_NAME})`,
+                            value: DEFAULT_SLIP_ADMIN_NAME,
+                          },
+                        ].map((opt) => {
+                          const isSelected = a4SlipDisiapkanOleh.trim() === opt.value;
+                          return (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => setA4SlipDisiapkanOleh(opt.value)}
+                              className={`text-left px-2.5 py-1.5 rounded-md border text-[11px] font-semibold transition-colors flex items-center gap-2 ${
+                                isSelected
+                                  ? "bg-teal-700 text-white border-teal-800 shadow-xs"
+                                  : "bg-white text-slate-700 border-teal-200 hover:bg-teal-50"
+                              }`}
+                            >
+                              <span
+                                className={`w-3 h-3 rounded-full border shrink-0 flex items-center justify-center ${
+                                  isSelected ? "border-white bg-white" : "border-slate-400"
+                                }`}
+                              >
+                                {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-teal-700" />}
+                              </span>
+                              <span className="truncate">{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <Input
+                        value={a4SlipDisiapkanOleh}
+                        onChange={(e) => setA4SlipDisiapkanOleh(e.target.value)}
+                        placeholder="Kosong (cetak garis titik-titik) atau ketik nama penyiap..."
+                        className="h-8 text-xs bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {a4IncludeKwitansi && (() => {
+                  const a4RecordedItems = activeA4Rows.flatMap((row) => {
+                    const rec = checkA4RowRecorded(row, a4Month);
+                    return rec.isRecorded
+                      ? rec.expenseIds.map((expenseId) => ({
+                          expenseId,
+                          amount: Number(row.totalHonor) || 0,
+                        }))
+                      : [];
+                  });
+                  return (
+                    <KwitansiTaxControls
+                      title="Pengaturan Pajak Kwitansi (Pos A.4)"
+                      value={a4KwitansiTax}
+                      onChange={setA4KwitansiTax}
+                      syncAction={{
+                        recordedCount: a4RecordedItems.length,
+                        isSyncing: isSyncingTax,
+                        onSync: () =>
+                          handleSyncTaxToBku(
+                            a4RecordedItems,
+                            a4KwitansiTax,
+                            `Pos A.4 ${getMonthLabelId(a4Month)}`
+                          ),
+                      }}
+                    />
+                  );
+                })()}
 
                 {a4IncludeInvoice && (
                   <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-3 space-y-2.5 text-xs">
@@ -1572,6 +2122,97 @@ export function EvidenceDocsTab({
                   </div>
                 )}
 
+                {(() => {
+                  const a4WithStatus = activeA4Rows.map((row) => ({
+                    row,
+                    rec: checkA4RowRecorded(row, a4Month),
+                  }));
+                  const a4RecordedRows = a4WithStatus.filter((x) => x.rec.isRecorded);
+                  const a4PendingRows = a4WithStatus.filter(
+                    (x) => !x.rec.isRecorded && (Number(x.row.totalHonor) || 0) > 0
+                  );
+                  const a4RecordedIds = Array.from(
+                    new Set(a4RecordedRows.flatMap((x) => x.rec.expenseIds))
+                  );
+                  const a4RecordedLocalKeys = a4RecordedRows.map((x) => x.rec.localKey);
+                  if (a4RecordedRows.length === 0 && a4PendingRows.length === 0) return null;
+                  const allRecorded = a4PendingRows.length === 0 && a4RecordedRows.length > 0;
+                  return (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                        allRecorded
+                          ? "border-amber-200 bg-amber-50/70"
+                          : "border-blue-200 bg-blue-50/60"
+                      }`}
+                    >
+                      <span className={allRecorded ? "text-amber-950" : "text-blue-950"}>
+                        <strong>
+                          {a4RecordedRows.length}/{activeA4Rows.length} lokasi
+                        </strong>{" "}
+                        bulan {getMonthLabelId(a4Month)} sudah tercatat <strong>Masuk SPJ</strong>.{" "}
+                        {a4PendingRows.length > 0
+                          ? `Masih ada ${a4PendingRows.length} lokasi belum masuk SPJ (Tgl Bayar: ${formatShortDateId(a4TanggalCetak)}).`
+                          : "Untuk memperbaiki data atau mengubah tanggal, klik Batal per baris atau batalkan sekaligus."}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {a4PendingRows.length > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={recordingId !== null || cancellingId !== null}
+                            onClick={() =>
+                              handleBulkRecordSpj(
+                                `bulk-rec-a4-${a4Month}`,
+                                "4",
+                                a4PendingRows.map(({ row, rec }) => ({
+                                  localRecordKey: rec.localKey,
+                                  date: a4TanggalCetak,
+                                  description: `Honorarium Fasilitator ${row.lokasi} (${row.nama || "Fasilitator SNT"}) - ${getMonthLabelId(a4Month)}`,
+                                  amount: Number(row.totalHonor) || 0,
+                                  dedupeTokens: [row.lokasi, getMonthLabelId(a4Month)],
+                                })),
+                                `${a4PendingRows.length} lokasi bulan ${getMonthLabelId(a4Month)} (Pos A.4)`
+                              )
+                            }
+                            className="h-7 text-[11px] bg-blue-600 hover:bg-blue-700 text-white gap-1"
+                          >
+                            {recordingId === `bulk-rec-a4-${a4Month}` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Plus className="w-3 h-3" />
+                            )}
+                            Masuk Semua SPJ ({a4PendingRows.length})
+                          </Button>
+                        )}
+                        {a4RecordedRows.length > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={cancellingId !== null || recordingId !== null || a4RecordedIds.length === 0}
+                            onClick={() =>
+                              handleCancelSpjEntries(
+                                `bulk-a4-${a4Month}`,
+                                a4RecordedIds,
+                                a4RecordedLocalKeys,
+                                `semua ${a4RecordedRows.length} lokasi bulan ${getMonthLabelId(a4Month)} (Pos A.4)`
+                              )
+                            }
+                            className="h-7 text-[11px] bg-white border-amber-300 text-amber-900 hover:bg-amber-100 gap-1"
+                          >
+                            {cancellingId === `bulk-a4-${a4Month}` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="w-3 h-3" />
+                            )}
+                            Batal Semua SPJ ({a4RecordedRows.length})
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div className="overflow-x-auto border rounded-lg">
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-100 border-b text-slate-700">
@@ -1595,14 +2236,25 @@ export function EvidenceDocsTab({
                         const isSelectedInDb = fasilitators.some((f) => f.namaLengkap === row.nama);
                         const recStatus = checkA4RowRecorded(row, a4Month);
 
+                        const rowBulanFraction =
+                          typeof row.bulanFraction === "number" && row.bulanFraction > 0
+                            ? row.bulanFraction
+                            : getDefaultA4MonthFraction(a4Month);
+
                         const updateRow = (patch: Partial<MonthlyHonorReceiptRow>) => {
                           const next = [...activeA4Rows];
                           const merged = { ...row, ...patch };
                           if (a4PricingMode === "RAB_SATUAN") {
-                            if (patch.hargaSatuanReal !== undefined && patch.totalHonor === undefined) {
-                              merged.totalHonor = Number(patch.hargaSatuanReal) || 0;
-                            } else if (patch.totalHonor !== undefined && patch.hargaSatuanReal === undefined) {
-                              merged.hargaSatuanReal = Number(patch.totalHonor) || 0;
+                            const nextFrac =
+                              typeof merged.bulanFraction === "number" && merged.bulanFraction > 0
+                                ? merged.bulanFraction
+                                : rowBulanFraction;
+                            merged.bulanFraction = nextFrac;
+                            if (
+                              (patch.hargaSatuanReal !== undefined || patch.bulanFraction !== undefined) &&
+                              patch.totalHonor === undefined
+                            ) {
+                              merged.totalHonor = Math.round((Number(merged.hargaSatuanReal) || 0) * nextFrac);
                             }
                           }
                           next[idx] = merged;
@@ -1657,9 +2309,24 @@ export function EvidenceDocsTab({
                               </select>
                             </td>
                             <td className="py-1.5 px-2 text-center whitespace-nowrap">
-                              <span className="font-semibold text-slate-700">
-                                {a4PricingMode === "RAB_SATUAN" ? "1 Bulan" : `${row.totalJP} JP`}
-                              </span>
+                              {a4PricingMode === "RAB_SATUAN" ? (
+                                <select
+                                  value={rowBulanFraction}
+                                  onChange={(e) =>
+                                    updateRow({ bulanFraction: Number(e.target.value) || 1 })
+                                  }
+                                  className={`h-7 px-1.5 rounded border text-xs font-semibold ${
+                                    rowBulanFraction === 0.5
+                                      ? "bg-amber-50 border-amber-300 text-amber-900"
+                                      : "bg-white border-slate-200 text-slate-700"
+                                  }`}
+                                >
+                                  <option value={1}>1 Bulan</option>
+                                  <option value={0.5}>0,5 Bulan</option>
+                                </select>
+                              ) : (
+                                <span className="font-semibold text-slate-700">{row.totalJP} JP</span>
+                              )}
                             </td>
                             <td className="py-1.5 px-1 text-right">
                               <input
@@ -1680,12 +2347,53 @@ export function EvidenceDocsTab({
                             <td className="py-1.5 px-2 text-center whitespace-nowrap">
                               <div className="flex items-center justify-center gap-1">
                                 {recStatus.isRecorded ? (
-                                  <span
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
-                                    title={`Sudah tercatat pada Pos A.4 (PELAPORAN)${recStatus.noKwitansi ? ` · ${recStatus.noKwitansi}` : ""}`}
-                                  >
-                                    <CheckCircle2 className="w-3 h-3 shrink-0" /> Masuk SPJ
-                                  </span>
+                                  <>
+                                    <div className="flex flex-col items-center">
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
+                                        title={`Sudah tercatat pada Pos A.4 (PELAPORAN)${recStatus.recordedDate ? ` · Tgl: ${formatShortDateId(recStatus.recordedDate)}` : ""}${recStatus.noKwitansi ? ` · ${recStatus.noKwitansi}` : ""}`}
+                                      >
+                                        <CheckCircle2 className="w-3 h-3 shrink-0" /> Masuk SPJ
+                                      </span>
+                                      {recStatus.recordedDate && (
+                                        <span
+                                          className={`text-[9px] mt-0.5 ${
+                                            recStatus.recordedDate !== a4TanggalCetak
+                                              ? "text-amber-700 font-semibold"
+                                              : "text-slate-500"
+                                          }`}
+                                          title={
+                                            recStatus.recordedDate !== a4TanggalCetak
+                                              ? "Tanggal di SPJ berbeda dengan Tanggal Bayar di editor. Klik Batal lalu + SPJ untuk memperbarui."
+                                              : "Tanggal tercatat pada SPJ"
+                                          }
+                                        >
+                                          Tgl: {formatShortDateId(recStatus.recordedDate)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={cancellingId !== null || recStatus.expenseIds.length === 0}
+                                      onClick={() =>
+                                        handleCancelSpjEntries(
+                                          `a4-${row.id}`,
+                                          recStatus.expenseIds,
+                                          [recStatus.localKey],
+                                          `${row.lokasi} (${getMonthLabelId(a4Month)})`
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold disabled:opacity-40"
+                                      title="Batalkan status Masuk SPJ agar bisa ubah tanggal atau nominal lalu catat ulang"
+                                    >
+                                      {cancellingId === `a4-${row.id}` ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <X className="w-3 h-3" />
+                                      )}
+                                      Batal
+                                    </button>
+                                  </>
                                 ) : (
                                   <button
                                     type="button"
@@ -1744,6 +2452,153 @@ export function EvidenceDocsTab({
             ) : (
               /* ==================== EDITOR STANDAR 22 POS RAB LAINNYA (A.1–A.3, A.5, B.1a–B.7d) ==================== */
               <div className="space-y-4">
+                {/* Kartu khusus Invoice Paket Robotic Explorer untuk B.4a/4b/4c dan B.6a/6b */}
+                {(() => {
+                  const activeRePkgKey = getRoboticPackageKeyForRabCode(activeRabCode);
+                  if (!activeRePkgKey) return null;
+                  const preset = RE_PACKAGE_INVOICE_PRESETS[activeRePkgKey];
+                  const pkgInvNo =
+                    currentDraft.invoiceNo?.trim() &&
+                    !currentDraft.invoiceNo.includes("/SNT-W2/")
+                      ? currentDraft.invoiceNo
+                      : preset.defaultNoInvoice;
+                  const pkgDate = currentDraft.tanggalDokumen || preset.defaultTanggal;
+                  const pkgPpn = Number(currentDraft.ppnPct) || 0;
+                  const isPkgActiveInBundle = currentDraft.useRoboticPackageInvoice !== false;
+
+                  return (
+                    <div className="rounded-xl border border-[#25407B]/30 bg-[#EEF3FA]/70 p-3.5 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#25407B] text-white text-[10px] font-bold">
+                              ROBOTIC EXPLORER
+                            </span>
+                            <span className="font-bold text-[#25407B]">
+                              {preset.shortLabel} — {formatCurrency(preset.totalNominal)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-700 mt-1">
+                            Format resmi Invoice PT Jully Tjindrawan Robotik untuk paket{" "}
+                            <strong>{preset.rabDisplayRange}</strong> ({preset.title})
+                            {preset.competitionTable
+                              ? " lengkap dengan tabel 5 rincian kompetisi SNT Wilayah 2."
+                              : "."}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => {
+                            const html = renderRoboticPackageInvoicePdfHtml(activeRePkgKey, {
+                              profile,
+                              noInvoice: pkgInvNo,
+                              tanggal: pkgDate,
+                              ditagihkanKepada:
+                                currentDraft.ditagihkanKepada || "Yayasan Maleo Talenta Cendekia",
+                              alamatTagihan: currentDraft.alamatTagihan,
+                              ppnPct: pkgPpn,
+                              bankName: currentDraft.bankName || "BCA",
+                              bankAccount:
+                                currentDraft.bankAccount && currentDraft.bankAccount !== "7040680009"
+                                  ? currentDraft.bankAccount
+                                  : "704 082 7000",
+                              bankHolder:
+                                currentDraft.bankHolder && currentDraft.bankHolder !== "Jully Tjindrawan"
+                                  ? currentDraft.bankHolder
+                                  : "PT Jully Tjindrawan Robotik",
+                              catatan: currentDraft.catatanInvoice,
+                              signerName: currentDraft.signerName,
+                              signerTitle:
+                                currentDraft.signerTitle && currentDraft.signerTitle !== "Direktur"
+                                  ? currentDraft.signerTitle
+                                  : "CEO, PT Jully Tjindrawan Robotik",
+                            });
+                            openHtmlWindow(html);
+                          }}
+                          className="h-8 bg-[#C8322E] hover:bg-[#a82622] text-white text-[11px] font-bold gap-1.5 shrink-0"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Cetak {preset.shortLabel} (PDF)
+                        </Button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-[#25407B] mb-0.5">
+                            No. Invoice Paket
+                          </label>
+                          <Input
+                            value={pkgInvNo}
+                            onChange={(e) =>
+                              updateCurrentDraft((p) => ({
+                                ...p,
+                                kopSurat: "robotic",
+                                invoiceNo: e.target.value,
+                              }))
+                            }
+                            placeholder={preset.defaultNoInvoice}
+                            className="h-8 text-xs font-mono bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-[#25407B] mb-0.5">
+                            Tanggal Invoice
+                          </label>
+                          <Input
+                            type="date"
+                            value={pkgDate}
+                            onChange={(e) =>
+                              updateCurrentDraft((p) => ({
+                                ...p,
+                                tanggalDokumen: e.target.value,
+                              }))
+                            }
+                            className="h-8 text-xs bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-[#25407B] mb-0.5">
+                            PPN (%)
+                          </label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={pkgPpn}
+                            onChange={(e) =>
+                              updateCurrentDraft((p) => ({
+                                ...p,
+                                ppnPct: Number(e.target.value) || 0,
+                              }))
+                            }
+                            className="h-8 text-xs bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer pt-0.5">
+                        <input
+                          type="checkbox"
+                          checked={isPkgActiveInBundle}
+                          onChange={(e) =>
+                            updateCurrentDraft((p) => ({
+                              ...p,
+                              useRoboticPackageInvoice: e.target.checked,
+                              kopSurat: e.target.checked ? "robotic" : p.kopSurat,
+                            }))
+                          }
+                          className="accent-[#25407B]"
+                        />
+                        <span>
+                          Otomatis gunakan format <strong>{preset.shortLabel}</strong> saat mencetak
+                          paket dokumen (Kop Robotic Explorer)
+                        </span>
+                      </label>
+                    </div>
+                  );
+                })()}
+
                 {/* Info khusus Pos B.2a (Tiket) & B.2c (Penginapan) — menggunakan data pengeluaran riil + lampiran receipt */}
                 {isKorwilRealExpensePos(activeRabCode) && (
                   <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-2">
@@ -2104,10 +2959,11 @@ export function EvidenceDocsTab({
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Disiapkan oleh</label>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Disiapkan oleh (Bagian Administrasi)</label>
                         <Input
-                          value={currentDraft.slipDisiapkanOleh || DEFAULT_ROBOTIC_PREPARER_LABEL}
+                          value={currentDraft.slipDisiapkanOleh || DEFAULT_SNT_ADMIN_PROFILE.nama}
                           onChange={(e) => updateCurrentDraft((p) => ({ ...p, slipDisiapkanOleh: e.target.value }))}
+                          placeholder={DEFAULT_SNT_ADMIN_PROFILE.nama}
                           className="h-8 text-xs bg-white"
                         />
                       </div>
@@ -2246,13 +3102,13 @@ export function EvidenceDocsTab({
                             updateCurrentDraft((p) => ({
                               ...p,
                               bankName: profile.reBankName || "BCA",
-                              bankAccount: profile.reBankAccount || "7040827000",
+                              bankAccount: profile.reBankAccount || "704 082 7000",
                               bankHolder: profile.reBankHolder || "PT Jully Tjindrawan Robotik",
                             }))
                           }
                           className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-semibold text-slate-800"
                         >
-                          Rek. Robotic (7040827000)
+                          Rek. Robotic (704 082 7000)
                         </button>
                       </div>
                     </div>
@@ -2338,7 +3194,6 @@ export function EvidenceDocsTab({
                             {TANDA_TERIMA_PAYER_OPTIONS.map((opt) => {
                               const currentPayer = (
                                 currentDraft.tandaTerimaDibayarkanOleh ??
-                                currentDraft.slipDisiapkanOleh ??
                                 DEFAULT_ROBOTIC_PREPARER_LABEL
                               ).trim();
                               const isSelected = currentPayer === opt;
@@ -2373,7 +3228,6 @@ export function EvidenceDocsTab({
                           <Input
                             value={
                               currentDraft.tandaTerimaDibayarkanOleh ??
-                              currentDraft.slipDisiapkanOleh ??
                               DEFAULT_ROBOTIC_PREPARER_LABEL
                             }
                             onChange={(e) =>
@@ -2497,6 +3351,106 @@ export function EvidenceDocsTab({
                       </div>
                     </div>
                   )}
+
+                  {currentDraft.includeKwitansi && (() => {
+                    const genRecordedItems = currentDraft.items.flatMap((it) => {
+                      const desc = it.uraian || activeMeta.shortTitle;
+                      const rec = checkGenericLineRecorded(activeRabCode, it.id, desc, it.nominal, it.lokasi);
+                      return rec.isRecorded
+                        ? rec.expenseIds.map((expenseId) => ({
+                            expenseId,
+                            amount: Number(it.nominal) || 0,
+                          }))
+                        : [];
+                    });
+                    return (
+                      <div className="pt-2.5 border-t border-slate-100 space-y-3">
+                        <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-3 space-y-2 text-xs">
+                          <div className="font-bold text-teal-950">
+                            Penandatangan Kwitansi — Dibuat oleh ({activeMeta.displayCode})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              { label: "Kosongkan (Tanda Tangan Manual)", value: "" },
+                              {
+                                label: `Admin (${DEFAULT_SNT_ADMIN_PROFILE.nama})`,
+                                value: DEFAULT_SNT_ADMIN_PROFILE.nama,
+                              },
+                              {
+                                label: `Korwil (${DEFAULT_SNT_KORWIL_PROFILE.nama})`,
+                                value: DEFAULT_SNT_KORWIL_PROFILE.nama,
+                              },
+                              {
+                                label: DEFAULT_ROBOTIC_PREPARER_LABEL,
+                                value: DEFAULT_ROBOTIC_PREPARER_LABEL,
+                              },
+                            ].map((opt) => {
+                              const currentVal =
+                                currentDraft.kwitansiDibuatOleh !== undefined
+                                  ? currentDraft.kwitansiDibuatOleh.trim()
+                                  : DEFAULT_ROBOTIC_PREPARER_LABEL;
+                              const isSelected = currentVal === opt.value;
+                              return (
+                                <button
+                                  key={opt.label}
+                                  type="button"
+                                  onClick={() =>
+                                    updateCurrentDraft((p) => ({
+                                      ...p,
+                                      kwitansiDibuatOleh: opt.value,
+                                    }))
+                                  }
+                                  className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
+                                    isSelected
+                                      ? "bg-teal-700 text-white border-teal-800 shadow-xs"
+                                      : "bg-white text-slate-700 border-teal-200 hover:bg-teal-50"
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <Input
+                            value={currentDraft.kwitansiDibuatOleh ?? ""}
+                            onChange={(e) =>
+                              updateCurrentDraft((p) => ({
+                                ...p,
+                                kwitansiDibuatOleh: e.target.value,
+                              }))
+                            }
+                            placeholder="Kosongkan untuk blanko titik-titik, atau pilih / ketik nama pembuat kwitansi..."
+                            className="h-8 text-xs bg-white"
+                          />
+                        </div>
+
+                        <KwitansiTaxControls
+                          title={`Pengaturan Pajak Kwitansi (${activeMeta.displayCode})`}
+                          value={activeGenericKwitansiTax}
+                          onChange={(next) =>
+                            updateCurrentDraft((p) => ({
+                              ...p,
+                              kwitansiTaxMode: next.taxMode,
+                              kwitansiPpnPct: next.ppnPct,
+                              kwitansiPpnBasis: next.ppnBasis,
+                              kwitansiPphType: next.pphType,
+                              kwitansiPphPct: next.pphPct,
+                            }))
+                          }
+                          syncAction={{
+                            recordedCount: genRecordedItems.length,
+                            isSyncing: isSyncingTax,
+                            onSync: () =>
+                              handleSyncTaxToBku(
+                                genRecordedItems,
+                                activeGenericKwitansiTax,
+                                activeMeta.displayCode
+                              ),
+                          }}
+                        />
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Tabel Rincian Baris Pos RAB */}
@@ -2513,42 +3467,112 @@ export function EvidenceDocsTab({
                     (s, { it }) => s + (Number(it.nominal) || 0),
                     0
                   );
+                  const genericWithStatus = visibleIndexedItems.map(({ it }) => {
+                    const desc = it.uraian || activeMeta.shortTitle;
+                    return {
+                      it,
+                      desc,
+                      rec: checkGenericLineRecorded(activeRabCode, it.id, desc, it.nominal, it.lokasi),
+                    };
+                  });
+                  const genericRecordedRows = genericWithStatus.filter((x) => x.rec.isRecorded);
+                  const genericPendingRows = genericWithStatus.filter(
+                    (x) => !x.rec.isRecorded && (Number(x.it.nominal) || 0) > 0
+                  );
+                  const genericRecordedIds = Array.from(
+                    new Set(genericRecordedRows.flatMap((x) => x.rec.expenseIds))
+                  );
+                  const genericRecordedLocalKeys = genericRecordedRows.map((x) => x.rec.localKey);
                   return (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-800">
                       Rincian Item {activeMeta.displayCode}
                       {isSingleSewaLoc ? ` — ${activeSewaDraft.lokasiSnt}` : ""} ({visibleIndexedItems.length} baris)
                     </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        updateCurrentDraft((p) => ({
-                          ...p,
-                          items: [
-                            ...p.items,
-                            {
-                              id: `line-${Date.now()}`,
-                              tanggal: p.tanggalDokumen,
-                              lokasi: isSingleSewaLoc ? activeSewaDraft.lokasiSnt : "Wilayah 2",
-                              uraian: "",
-                              penerima: isSingleSewaLoc
-                                ? activeSewaDraft.namaPemilik || ""
-                                : p.slipNamaPenerima || "",
-                              volume: 1,
-                              satuan: "bulan",
-                              hargaSatuan: activeRabCode === "3b" ? 2000000 : 0,
-                              nominal: activeRabCode === "3b" ? 2000000 : 0,
-                            },
-                          ],
-                        }))
-                      }
-                      className="bg-white text-xs h-7 gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Tambah Baris
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {genericPendingRows.length > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={recordingId !== null || cancellingId !== null}
+                          onClick={() =>
+                            handleBulkRecordSpj(
+                              `bulk-rec-gen-${activeRabCode}`,
+                              activeRabCode,
+                              genericPendingRows.map(({ it, desc, rec }) => ({
+                                localRecordKey: rec.localKey,
+                                date: it.tanggal || currentDraft.tanggalDokumen,
+                                description: desc,
+                                amount: Number(it.nominal) || 0,
+                              })),
+                              `${genericPendingRows.length} baris Pos ${activeMeta.displayCode}`
+                            )
+                          }
+                          className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-7 gap-1"
+                        >
+                          {recordingId === `bulk-rec-gen-${activeRabCode}` ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Plus className="w-3 h-3" />
+                          )}
+                          Masuk Semua SPJ ({genericPendingRows.length})
+                        </Button>
+                      )}
+                      {genericRecordedRows.length > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={cancellingId !== null || recordingId !== null || genericRecordedIds.length === 0}
+                          onClick={() =>
+                            handleCancelSpjEntries(
+                              `bulk-gen-${activeRabCode}`,
+                              genericRecordedIds,
+                              genericRecordedLocalKeys,
+                              `semua ${genericRecordedRows.length} baris Pos ${activeMeta.displayCode}`
+                            )
+                          }
+                          className="bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 text-xs h-7 gap-1"
+                        >
+                          {cancellingId === `bulk-gen-${activeRabCode}` ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RotateCcw className="w-3 h-3" />
+                          )}
+                          Batal Semua SPJ ({genericRecordedIds.length || genericRecordedRows.length})
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          updateCurrentDraft((p) => ({
+                            ...p,
+                            items: [
+                              ...p.items,
+                              {
+                                id: `line-${Date.now()}`,
+                                tanggal: p.tanggalDokumen,
+                                lokasi: isSingleSewaLoc ? activeSewaDraft.lokasiSnt : "Wilayah 2",
+                                uraian: "",
+                                penerima: isSingleSewaLoc
+                                  ? activeSewaDraft.namaPemilik || ""
+                                  : p.slipNamaPenerima || "",
+                                volume: 1,
+                                satuan: "bulan",
+                                hargaSatuan: activeRabCode === "3b" ? 2000000 : 0,
+                                nominal: activeRabCode === "3b" ? 2000000 : 0,
+                              },
+                            ],
+                          }))
+                        }
+                        className="bg-white text-xs h-7 gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Tambah Baris
+                      </Button>
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto border rounded-lg">
@@ -2665,12 +3689,62 @@ export function EvidenceDocsTab({
                               <td className="py-1.5 px-2 text-center whitespace-nowrap">
                                 <div className="flex items-center justify-center gap-1">
                                   {lineRec.isRecorded ? (
-                                    <span
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
-                                      title={`Sudah tercatat pada ${activeMeta.displayCode} (PELAPORAN)${lineRec.noKwitansi ? ` · ${lineRec.noKwitansi}` : ""}`}
-                                    >
-                                      <CheckCircle2 className="w-3 h-3 shrink-0" /> Masuk SPJ
-                                    </span>
+                                    lineRec.coveredByFullPosSpj ? (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
+                                        title={`Pos ${activeMeta.displayCode} sudah tercatat SPJ 100% di DB. Klik Tarik Pelaporan DB atau Batal Semua SPJ untuk mengelola rinciannya.`}
+                                      >
+                                        <CheckCircle2 className="w-3 h-3 shrink-0" /> SPJ 100%
+                                      </span>
+                                    ) : (
+                                    <>
+                                      <div className="flex flex-col items-center">
+                                        <span
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
+                                          title={`Sudah tercatat pada ${activeMeta.displayCode} (PELAPORAN)${lineRec.recordedDate ? ` · Tgl: ${formatShortDateId(lineRec.recordedDate)}` : ""}${lineRec.noKwitansi ? ` · ${lineRec.noKwitansi}` : ""}`}
+                                        >
+                                          <CheckCircle2 className="w-3 h-3 shrink-0" /> Masuk SPJ
+                                        </span>
+                                        {lineRec.recordedDate && (
+                                          <span
+                                            className={`text-[9px] mt-0.5 ${
+                                              lineRec.recordedDate !== it.tanggal
+                                                ? "text-amber-700 font-semibold"
+                                                : "text-slate-500"
+                                            }`}
+                                            title={
+                                              lineRec.recordedDate !== it.tanggal
+                                                ? "Tanggal di SPJ berbeda dengan tanggal baris di editor. Klik Batal lalu + SPJ untuk memperbarui."
+                                                : "Tanggal tercatat pada SPJ"
+                                            }
+                                          >
+                                            Tgl: {formatShortDateId(lineRec.recordedDate)}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={cancellingId !== null || lineRec.expenseIds.length === 0}
+                                        onClick={() =>
+                                          handleCancelSpjEntries(
+                                            `gen-${it.id}`,
+                                            lineRec.expenseIds,
+                                            [lineRec.localKey],
+                                            `"${lineDesc}" (${activeMeta.displayCode})`
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold disabled:opacity-40"
+                                        title="Batalkan status Masuk SPJ agar bisa ubah tanggal atau nominal lalu catat ulang"
+                                      >
+                                        {cancellingId === `gen-${it.id}` ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <X className="w-3 h-3" />
+                                        )}
+                                        Batal
+                                      </button>
+                                    </>
+                                    )
                                   ) : (
                                     <button
                                       type="button"

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -34,14 +34,19 @@ import {
   bulkGenerateMissingInvoices,
   bulkGenerateMissingKwitansi,
   deleteDocumentNumberRecord,
+  syncKwitansiTaxToSwakelolaBku,
   updateExpenseVendorReceiptNo,
   updateKwitansiRecordDetails,
 } from "@/app/actions/snt-reports";
 import {
   buildDocumentRegisterCsv,
+  computeKwitansiRangeUsage,
   computeNextSeqForEntity,
+  DEFAULT_KWITANSI_BOOKING_RANGE,
   DocumentRegisterEntry,
   formatSntDocumentNumber,
+  KwitansiBookingRange,
+  KwitansiRangeUsage,
   normalizeEntityCode,
   renderDocumentRegisterPdfHtml,
   resolveEntityCodeFromOwner,
@@ -49,6 +54,7 @@ import {
   SNT_ENTITY_OPTIONS,
   SntEntityCode,
 } from "@/lib/snt-doc-numbering";
+import { KwitansiRangePanel } from "@/components/snt/KwitansiRangePanel";
 import {
   computeKwitansiAuditSummary,
   KopSuratOption,
@@ -62,15 +68,20 @@ import {
   renderStandaloneKwitansiPdfHtml,
   StandaloneKwitansiPdfItem,
 } from "@/lib/snt-report-pdf";
+import type { KwitansiTaxConfig } from "@/lib/snt-brand-kop";
+import { KwitansiTaxControls } from "@/components/snt/KwitansiTaxControls";
 
 interface KwitansiAuditTabProps {
   categories: SntRabCategoryRecord[];
   rabSummary: RabRealizationSummary;
   profile: SntReportProfile;
   realizationBasis?: RealizationBasisMode;
+  initialKwitansiRange?: KwitansiBookingRange;
+  initialKwitansiUsage?: KwitansiRangeUsage;
 }
 
 interface QuickKwitansiModalState {
+  expenseId?: string;
   kwitansiId: string | null;
   noKwitansi: string;
   tanggal: string;
@@ -86,8 +97,29 @@ interface QuickKwitansiModalState {
   fasilitator?: StandaloneKwitansiPdfItem["fasilitator"];
 }
 
-export function KwitansiAuditTab({ categories, rabSummary, profile, realizationBasis }: KwitansiAuditTabProps) {
+export function KwitansiAuditTab({
+  categories,
+  rabSummary,
+  profile,
+  realizationBasis,
+  initialKwitansiRange,
+  initialKwitansiUsage,
+}: KwitansiAuditTabProps) {
   const router = useRouter();
+  const [kwitansiRange, setKwitansiRange] = useState<KwitansiBookingRange>(
+    initialKwitansiRange || DEFAULT_KWITANSI_BOOKING_RANGE
+  );
+  const [serverUsageOverride, setServerUsageOverride] = useState<KwitansiRangeUsage | null>(
+    initialKwitansiUsage || null
+  );
+
+  useEffect(() => {
+    if (initialKwitansiRange) setKwitansiRange(initialKwitansiRange);
+  }, [initialKwitansiRange]);
+
+  useEffect(() => {
+    if (initialKwitansiUsage) setServerUsageOverride(initialKwitansiUsage);
+  }, [initialKwitansiUsage]);
   const [onlyOfficialRab, setOnlyOfficialRab] = useState(true);
   const [viewMode, setViewMode] = useState<"AUDIT" | "REGISTER">("AUDIT");
   const [typeFilter, setTypeFilter] = useState<"ALL" | "REAL" | "PELAPORAN">("ALL");
@@ -110,6 +142,13 @@ export function KwitansiAuditTab({ categories, rabSummary, profile, realizationB
 
   // Popup cepat Generate / Cetak Ulang PDF Kwitansi
   const [pdfModal, setPdfModal] = useState<QuickKwitansiModalState | null>(null);
+  const [kwitansiTax, setKwitansiTax] = useState<KwitansiTaxConfig>({
+    taxMode: "NON_TAX",
+    ppnPct: 0,
+    ppnBasis: "EXCLUSIVE",
+    pphType: "NONE",
+    pphPct: 0,
+  });
   const [isSavingModal, setIsSavingModal] = useState(false);
 
   const audit = useMemo(
@@ -253,16 +292,30 @@ export function KwitansiAuditTab({ categories, rabSummary, profile, realizationB
     });
   }, [registerEntries, regEntityFilter, regKindFilter, search]);
 
-  const nextNumbersPreview = useMemo(() => {
+  const kwitansiUsage = useMemo(() => {
+    if (
+      serverUsageOverride &&
+      serverUsageOverride.start === kwitansiRange.start &&
+      serverUsageOverride.end === kwitansiRange.end
+    ) {
+      return serverUsageOverride;
+    }
     const allKw = registerEntries.filter((e) => e.kind === "KW").map((e) => e.docNumber);
+    return computeKwitansiRangeUsage(allKw, kwitansiRange);
+  }, [registerEntries, kwitansiRange, serverUsageOverride]);
+
+  const nextNumbersPreview = useMemo(() => {
     const allInv = registerEntries.filter((e) => e.kind === "INV").map((e) => e.docNumber);
     const today = new Date().toISOString().slice(0, 10);
     return SNT_ENTITY_OPTIONS.map((ent) => ({
       ...ent,
-      nextKw: formatSntDocumentNumber("KW", ent.code, computeNextSeqForEntity(allKw, "KW", ent.code), today),
+      nextKw:
+        kwitansiUsage.nextSeq !== null
+          ? formatSntDocumentNumber("KW", ent.code, kwitansiUsage.nextSeq, today)
+          : "KUOTA PENUH",
       nextInv: formatSntDocumentNumber("INV", ent.code, computeNextSeqForEntity(allInv, "INV", ent.code), today),
     }));
-  }, [registerEntries]);
+  }, [registerEntries, kwitansiUsage]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -285,6 +338,7 @@ export function KwitansiAuditTab({ categories, rabSummary, profile, realizationB
       kotaPengesahan: profile.kotaPengesahan || "Jakarta",
       includeReceipts,
       profile,
+      kwitansiTax,
     });
     const w = window.open("", "_blank");
     if (!w) {
@@ -318,6 +372,7 @@ export function KwitansiAuditTab({ categories, rabSummary, profile, realizationB
       : resolveEntityCodeFromOwner(defaultOwner);
 
     setPdfModal({
+      expenseId: row.expenseId,
       kwitansiId: override?.id || row.kwitansiId,
       noKwitansi,
       tanggal: override?.tanggal || row.kwitansiTanggal || row.date || new Date().toISOString().slice(0, 10),
@@ -565,9 +620,15 @@ export function KwitansiAuditTab({ categories, rabSummary, profile, realizationB
           setStatusBanner({ type: "err", text: res.error || "Gagal menyimpan perubahan kwitansi." });
           return;
         }
+        if (pdfModal.expenseId) {
+          await syncKwitansiTaxToSwakelolaBku({
+            items: [{ expenseId: pdfModal.expenseId, amount: pdfModal.amount }],
+            kwitansiTax,
+          });
+        }
         setStatusBanner({
           type: "ok",
-          text: `Detail kwitansi ${pdfModal.noKwitansi} diperbarui dan siap dicetak PDF.`,
+          text: `Detail kwitansi ${pdfModal.noKwitansi} diperbarui${pdfModal.expenseId ? " & pajak disinkronkan ke BKU" : ""} dan siap dicetak PDF.`,
         });
         router.refresh();
       } finally {
@@ -633,6 +694,16 @@ export function KwitansiAuditTab({ categories, rabSummary, profile, realizationB
 
   return (
     <div className="space-y-6">
+      {/* Blok Nomor Booking Kwitansi (120–180) */}
+      <KwitansiRangePanel
+        usage={kwitansiUsage}
+        canManage={true}
+        onRangeSaved={(nextRange, nextUsage) => {
+          setKwitansiRange(nextRange);
+          setServerUsageOverride(nextUsage);
+        }}
+      />
+
       {/* KPI Kesiapan Bukti & Kwitansi */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="border-slate-200">
@@ -1532,6 +1603,45 @@ export function KwitansiAuditTab({ categories, rabSummary, profile, realizationB
                   className="w-full rounded-md border border-slate-200 p-2 text-xs"
                 />
               </div>
+
+              <KwitansiTaxControls
+                title="Mode Pajak Kwitansi"
+                value={kwitansiTax}
+                onChange={setKwitansiTax}
+                compact
+                syncAction={
+                  pdfModal.expenseId
+                    ? {
+                        recordedCount: 1,
+                        isSyncing: isSavingModal,
+                        onSync: async () => {
+                          if (!pdfModal.expenseId) return;
+                          setIsSavingModal(true);
+                          try {
+                            const res = await syncKwitansiTaxToSwakelolaBku({
+                              items: [{ expenseId: pdfModal.expenseId, amount: pdfModal.amount }],
+                              kwitansiTax,
+                            });
+                            if (!res.success) {
+                              setStatusBanner({ type: "err", text: res.error || "Gagal sinkron pajak ke BKU." });
+                            } else {
+                              setStatusBanner({
+                                type: "ok",
+                                text:
+                                  (res.syncedCount ?? 0) > 0
+                                    ? `Pajak kwitansi ${pdfModal.noKwitansi} otomatis masuk BKU & Rekap Pajak.`
+                                    : `Potongan pajak otomatis untuk ${pdfModal.noKwitansi} dibersihkan dari BKU.`,
+                              });
+                              router.refresh();
+                            }
+                          } finally {
+                            setIsSavingModal(false);
+                          }
+                        },
+                      }
+                    : undefined
+                }
+              />
 
               <label className="flex items-center gap-2 p-2.5 rounded-lg border bg-blue-50/60 border-blue-200 text-blue-900 cursor-pointer">
                 <input

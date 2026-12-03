@@ -15,16 +15,23 @@ import { uploadFileClient } from '@/lib/upload-client'
 import { getExpenseReceiptUrls, renderReceiptAttachmentPagesHtml } from '@/lib/expense-receipts'
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
+  DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
   formatMonthPeriodId,
   isSlipHonorariumRabCode,
+  KwitansiTaxConfig,
   renderModernInvoiceHtml,
   renderModernKuitansiHtml,
   renderSlipHonorariumHtml,
   resolveBrandKopTheme,
   resolvePersonnelRoleFromRab,
 } from '@/lib/snt-brand-kop'
+import { KwitansiTaxControls } from '@/components/snt/KwitansiTaxControls'
 import { resolveEntityCodeFromKop } from '@/lib/snt-doc-numbering'
+import {
+  detectSntLocationLabel,
+  SNT_WILAYAH_2_LOCATION_OPTIONS,
+} from '@/lib/snt-rab-scope'
 import type { KopSuratOption } from '@/lib/snt-report-templates'
 
 export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilitators: any[] }) {
@@ -33,6 +40,7 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
   const [expenseDate, setExpenseDate] = useState(new Date().toISOString().split('T')[0])
   const [selectedItemId, setSelectedItemId] = useState('')
   const [selectedFasilitatorId, setSelectedFasilitatorId] = useState('')
+  const [lokasiSnt, setLokasiSnt] = useState('')
   const [realizationType, setRealizationType] = useState<'REAL' | 'PELAPORAN'>('REAL')
   const [vendorReceiptNo, setVendorReceiptNo] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -76,6 +84,13 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
     return expense.invoiceRecord;
   };
   const [selectedKop, setSelectedKop] = useState<KopSuratOption>('maleo')
+  const [kwitansiTax, setKwitansiTax] = useState<KwitansiTaxConfig>({
+    taxMode: 'NON_TAX',
+    ppnPct: 0,
+    ppnBasis: 'EXCLUSIVE',
+    pphType: 'NONE',
+    pphPct: 0,
+  })
   
   const [inputNoUrut, setInputNoUrut] = useState("")
   const [inputInvoiceNoUrut, setInputInvoiceNoUrut] = useState("")
@@ -87,6 +102,7 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
 
   const selectedItem = items.find(i => i.id === selectedItemId)
   const isHonorarium = selectedItem?.name?.toLowerCase().includes('fasilitator')
+  const isPerjadinKorwil = ['2a', '2b', '2c'].includes(String(selectedItem?.code || '').trim().toLowerCase())
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -114,6 +130,7 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
         receiptUrls: uploadedUrls,
         userId: 'demo-user-id',
         fasilitatorId: isHonorarium ? selectedFasilitatorId : undefined,
+        lokasiSnt: lokasiSnt.trim() || undefined,
         date: expenseDate,
         realizationType,
         vendorReceiptNo: vendorReceiptNo.trim() || undefined,
@@ -129,6 +146,7 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
       formElement.reset()
       setSelectedItemId('')
       setSelectedFasilitatorId('')
+      setLokasiSnt('')
       setRealizationType('REAL')
       setVendorReceiptNo('')
       setFiles([])
@@ -206,7 +224,7 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
             { komponen: 'Pajak / potongan lainnya', qty: '-', pendapatan: 0, potongan: 0, keterangan: '-' },
           ],
           catatan: expense.fasilitator?.lokasiSNT ? `Lokasi SNT: ${expense.fasilitator.lokasiSNT}` : '-',
-          disiapkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+          disiapkanOleh: DEFAULT_SLIP_ADMIN_NAME,
         })
       : renderModernKuitansiHtml({
           kopSurat: selectedKop,
@@ -214,6 +232,11 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
           noKwitansi: record.noKwitansi || 'KWT/TEMP',
           sudahTerimaDari: record.owner || theme.entityName || 'Yayasan Maleo Talenta Cendekia',
           amount: Number(expense.amount) || 0,
+          taxMode: kwitansiTax.taxMode,
+          ppnPct: kwitansiTax.ppnPct,
+          ppnBasis: kwitansiTax.ppnBasis,
+          pphType: kwitansiTax.pphType,
+          pphPct: kwitansiTax.pphPct,
           untukPembayaran: `${expense.description}${expense.rabItem?.name ? ` - ${expense.rabItem.name}` : ''}`,
           rabCode: expense.rabItem?.code || undefined,
           showRabCode: Boolean(expense.rabItem?.code),
@@ -358,7 +381,15 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
             <select 
               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               value={selectedFasilitatorId}
-              onChange={e => setSelectedFasilitatorId(e.target.value)}
+              onChange={e => {
+                const nextId = e.target.value
+                setSelectedFasilitatorId(nextId)
+                const matched = fasilitators.find(f => f.id === nextId)
+                if (matched?.lokasiSNT) {
+                  const detected = detectSntLocationLabel({ fasilitatorLokasi: matched.lokasiSNT })
+                  if (detected) setLokasiSnt(detected)
+                }
+              }}
               required
             >
               <option value="">-- Pilih Fasilitator --</option>
@@ -371,6 +402,30 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
             <p className="text-xs text-gray-500">Karena pengeluaran ini terkait Fasilitator, mohon pilih penerimanya.</p>
           </div>
         )}
+
+        <div className={`space-y-2 ${isPerjadinKorwil ? 'p-3 rounded-lg border border-indigo-200 bg-indigo-50/40' : ''}`}>
+          <Label className="flex items-center justify-between gap-2">
+            <span>Lokasi SNT {isPerjadinKorwil ? '(Disarankan untuk Pengelompokan Perjadin)' : '(Opsional)'}</span>
+            {lokasiSnt && (
+              <span className="text-[11px] font-semibold text-indigo-700">{lokasiSnt}</span>
+            )}
+          </Label>
+          <select
+            value={lokasiSnt}
+            onChange={(e) => setLokasiSnt(e.target.value)}
+            className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <option value="">-- Umum / Semua Lokasi Wilayah 2 (Deteksi Otomatis dari Uraian) --</option>
+            {SNT_WILAYAH_2_LOCATION_OPTIONS.map((loc) => (
+              <option key={loc} value={loc}>
+                {loc}
+              </option>
+            ))}
+          </select>
+          <p className="text-[11px] text-slate-500">
+            Pilih lokasi SNT agar pengelompokan Tanda Terima &amp; Kwitansi Perjadin Korwil (B.2a/B.2b/B.2c) tersusun rapi per lokasi.
+          </p>
+        </div>
 
         <div className="space-y-2">
           <Label>Jenis Realisasi</Label>
@@ -706,6 +761,12 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
                             className="w-full text-xs"
                           />
                         </div>
+                        <KwitansiTaxControls
+                          title="Mode Pajak Kwitansi"
+                          value={kwitansiTax}
+                          onChange={setKwitansiTax}
+                          compact
+                        />
                       </div>
                     )
                   )}

@@ -11,18 +11,31 @@ import {
 import { normalizeReceiptUrlList } from "@/lib/expense-receipts";
 import {
   DocumentRegisterEntry,
+  KWITANSI_BOOKING_END_KEY,
+  KWITANSI_BOOKING_START_KEY,
   normalizeEntityCode,
+  planChronologicalKwitansiRenumber,
   resolveEntityCodeFromOwner,
   resolveOwnerNameFromEntity,
   SntDocKind,
   SntEntityCode,
   suggestEntityCodeForRabCode,
 } from "@/lib/snt-doc-numbering";
-import { allocateNextSntDocNumber } from "@/lib/snt-doc-numbering-server";
+import {
+  allocateNextSntDocNumber,
+  getKwitansiBookingRange,
+  getKwitansiBookingRangeUsage,
+} from "@/lib/snt-doc-numbering-server";
 import {
   getDefaultSntReportProfile,
   SntReportProfile,
 } from "@/lib/snt-report-templates";
+import type { KwitansiTaxConfig } from "@/lib/snt-brand-kop";
+import {
+  buildSwakelolaTaxEntryFromKwitansi,
+  mergeSwakelolaConfig,
+  SwakelolaTaxEntry,
+} from "@/lib/snt-swakelola-reports";
 
 function revalidateSntReportPaths() {
   revalidatePath("/laporan-paket");
@@ -31,6 +44,78 @@ function revalidateSntReportPaths() {
   revalidatePath("/laporan-pengeluaran");
   revalidatePath("/pengeluaran");
   revalidatePath("/dashboard-rab");
+}
+
+async function upsertSwakelolaTaxesForExpenses(
+  updates: Record<string, SwakelolaTaxEntry | null>,
+  userId?: string | null
+): Promise<number> {
+  const keys = Object.keys(updates);
+  if (keys.length === 0) return 0;
+
+  const existingDraft = await prisma.sntReportDraft.findUnique({
+    where: {
+      templateCode_periodKey: {
+        templateCode: "SWAKELOLA_PELAPORAN_CONFIG",
+        periodKey: "DEFAULT",
+      },
+    },
+  });
+
+  const merged = mergeSwakelolaConfig(existingDraft?.content);
+  const nextTaxMap: Record<string, SwakelolaTaxEntry> = { ...merged.taxByExpenseId };
+  let touched = 0;
+
+  for (const expId of keys) {
+    const incoming = updates[expId];
+    if (incoming === null) {
+      if (expId in nextTaxMap) {
+        delete nextTaxMap[expId];
+        touched += 1;
+      }
+    } else {
+      const prev = nextTaxMap[expId];
+      nextTaxMap[expId] = {
+        ...(prev || {}),
+        ...incoming,
+        golongan: prev?.golongan && prev.golongan !== "-" ? prev.golongan : incoming.golongan,
+        sudahDisetor: prev?.sudahDisetor ?? incoming.sudahDisetor,
+        tanggalSetor: prev?.tanggalSetor,
+        noBuktiSetor: prev?.noBuktiSetor,
+        namaOverride: prev?.namaOverride,
+      };
+      touched += 1;
+    }
+  }
+
+  if (touched === 0 && !existingDraft) return 0;
+
+  const nextContent = {
+    ...merged,
+    taxByExpenseId: nextTaxMap,
+  };
+
+  await prisma.sntReportDraft.upsert({
+    where: {
+      templateCode_periodKey: {
+        templateCode: "SWAKELOLA_PELAPORAN_CONFIG",
+        periodKey: "DEFAULT",
+      },
+    },
+    update: {
+      content: nextContent as object,
+      updatedById: userId || null,
+    },
+    create: {
+      templateCode: "SWAKELOLA_PELAPORAN_CONFIG",
+      periodKey: "DEFAULT",
+      title: "Konfigurasi Pelaporan Swakelola (BKU, Realisasi Anggaran & Rekap Pajak)",
+      content: nextContent as object,
+      updatedById: userId || null,
+    },
+  });
+
+  return touched;
 }
 
 export async function getSntReportWorkspaceData() {
@@ -193,6 +278,9 @@ export async function getSntReportWorkspaceData() {
       ? { ...getDefaultSntReportProfile(), ...(profileDraft.content as Partial<SntReportProfile>) }
       : getDefaultSntReportProfile();
 
+  const { range: kwitansiBookingRange, usage: kwitansiRangeUsage } =
+    await getKwitansiBookingRangeUsage();
+
   return JSON.parse(
     JSON.stringify({
       unauthorized: false as const,
@@ -202,6 +290,8 @@ export async function getSntReportWorkspaceData() {
       rekaps,
       akomodasi,
       profile: savedProfile,
+      kwitansiBookingRange,
+      kwitansiRangeUsage,
       drafts: drafts.map((d) => ({
         id: d.id,
         templateCode: d.templateCode,
@@ -802,6 +892,7 @@ export async function recordEvidenceToRabExpense(input: {
   fasilitatorId?: string;
   generateKwitansi?: boolean;
   kwitansiOwner?: string;
+  kwitansiTax?: KwitansiTaxConfig;
   realizationType?: "REAL" | "PELAPORAN";
   dedupeTokens?: string[];
 }) {
@@ -945,16 +1036,449 @@ export async function recordEvidenceToRabExpense(input: {
       { maxWait: 10000, timeout: 20000 }
     );
 
+    const autoTaxEntry = buildSwakelolaTaxEntryFromKwitansi(amount, input.kwitansiTax);
+    if (autoTaxEntry) {
+      await upsertSwakelolaTaxesForExpenses(
+        { [result.expense.id]: autoTaxEntry },
+        session.user.id
+      );
+    }
+
     revalidateSntReportPaths();
     revalidatePath("/laporan/kka-snt");
     return {
       success: true,
       expenseId: result.expense.id,
       noKwitansi: result.noKwitansi,
+      taxSyncedToBku: Boolean(autoTaxEntry),
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Gagal mencatat ke realisasi RAB";
     console.error("Error in recordEvidenceToRabExpense:", err);
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Mencatat beberapa baris Dokumen Bukti Wajib ke Pos RAB (realizationType = "PELAPORAN")
+ * secara massal dalam 1 transaksi atomik beserta penomoran Kwitansi berurutan.
+ * Baris duplikat dilewati secara aman tanpa pernah mengubah transaksi Real Kas.
+ */
+export async function bulkRecordEvidenceToRabExpenses(input: {
+  rabCode: string;
+  entries: Array<{
+    localRecordKey: string;
+    date: string;
+    description: string;
+    amount: number;
+    fasilitatorId?: string;
+    dedupeTokens?: string[];
+  }>;
+  generateKwitansi?: boolean;
+  kwitansiOwner?: string;
+  kwitansiTax?: KwitansiTaxConfig;
+}): Promise<{
+  success: boolean;
+  createdCount?: number;
+  skippedDuplicateCount?: number;
+  taxSyncedCount?: number;
+  created?: Array<{
+    localRecordKey: string;
+    expenseId: string;
+    noKwitansi: string | null;
+    date: string;
+  }>;
+  duplicates?: Array<{
+    localRecordKey: string;
+    existingExpenseId: string;
+    existingNoKwitansi: string | null;
+    date: string;
+  }>;
+  error?: string;
+}> {
+  try {
+    const { error: authError, session } = await checkAuth(SNT_MANAGE_ROLES);
+    if (authError || !session) {
+      return { success: false, error: authError || "Unauthorized" };
+    }
+
+    const validInputEntries = (input.entries || []).filter(
+      (e) => (Number(e.amount) || 0) > 0 && Boolean(e.description?.trim())
+    );
+    if (validInputEntries.length === 0) {
+      return { success: false, error: "Tidak ada baris valid dengan nominal > Rp 0 untuk dicatat ke SPJ." };
+    }
+
+    const officialCategories = await prisma.rabCategory.findMany({
+      where: {
+        OR: [{ name: { startsWith: "A." } }, { name: { startsWith: "B." } }],
+      },
+      include: { items: true },
+    });
+
+    const targetCode = input.rabCode.trim().toLowerCase();
+    let matchedItemId: string | null = null;
+    let matchedItemName = "";
+
+    for (const cat of officialCategories) {
+      const found = cat.items.find((it) => it.code.trim().toLowerCase() === targetCode);
+      if (found) {
+        matchedItemId = found.id;
+        matchedItemName = found.name;
+        break;
+      }
+    }
+
+    if (!matchedItemId) {
+      return {
+        success: false,
+        error: `Pos RAB dengan kode "${input.rabCode}" tidak ditemukan pada kategori A/B.`,
+      };
+    }
+
+    const existingCandidates = await prisma.expenseRequest.findMany({
+      where: {
+        rabItemId: matchedItemId,
+        status: "APPROVED",
+        realizationType: "PELAPORAN",
+      },
+      select: {
+        id: true,
+        amount: true,
+        description: true,
+        kwitansiRecord: { select: { noKwitansi: true }, take: 1 },
+      },
+    });
+
+    const seenCandidates: Array<{
+      id: string;
+      amount: number;
+      description: string;
+      noKwitansi: string | null;
+    }> = existingCandidates.map((e) => ({
+      id: e.id,
+      amount: Number(e.amount) || 0,
+      description: (e.description || "").trim().toLowerCase(),
+      noKwitansi: e.kwitansiRecord?.[0]?.noKwitansi || null,
+    }));
+
+    const created: Array<{
+      localRecordKey: string;
+      expenseId: string;
+      noKwitansi: string | null;
+      date: string;
+    }> = [];
+    const duplicates: Array<{
+      localRecordKey: string;
+      existingExpenseId: string;
+      existingNoKwitansi: string | null;
+      date: string;
+    }> = [];
+
+    const entityCode = input.kwitansiOwner
+      ? resolveEntityCodeFromOwner(input.kwitansiOwner)
+      : suggestEntityCodeForRabCode(input.rabCode);
+
+    // Urutkan entri secara kronologis berdasarkan tanggal (terawal -> terakhir)
+    // agar alokasi nomor kwitansi massal selalu berurutan sesuai tanggal transaksi
+    const orderedInputEntries = validInputEntries
+      .map((entry, idx) => ({ entry, idx }))
+      .sort((a, b) => {
+        const dateCmp = String(a.entry.date || "").localeCompare(String(b.entry.date || ""));
+        if (dateCmp !== 0) return dateCmp;
+        return a.idx - b.idx;
+      })
+      .map((x) => x.entry);
+
+    await prisma.$transaction(
+      async (tx) => {
+        for (const entry of orderedInputEntries) {
+          const amount = Number(entry.amount) || 0;
+          const trimmedDesc = entry.description.trim();
+          const normalizedDesc = trimmedDesc.toLowerCase();
+          const cleanTokens = (entry.dedupeTokens || [])
+            .map((t) => String(t || "").trim().toLowerCase())
+            .filter((t) => t.length > 0);
+
+          const dup = seenCandidates.find((c) => {
+            if (c.description === normalizedDesc && Math.abs(c.amount - amount) < 1) {
+              return true;
+            }
+            if (cleanTokens.length >= 2 && cleanTokens.every((tk) => c.description.includes(tk))) {
+              return true;
+            }
+            return false;
+          });
+
+          if (dup) {
+            duplicates.push({
+              localRecordKey: entry.localRecordKey,
+              existingExpenseId: dup.id,
+              existingNoKwitansi: dup.noKwitansi,
+              date: entry.date,
+            });
+            continue;
+          }
+
+          const parsedDate = entry.date ? new Date(`${entry.date}T00:00:00.000Z`) : new Date();
+          const safeDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+
+          const expense = await tx.expenseRequest.create({
+            data: {
+              rabItemId: matchedItemId as string,
+              amount,
+              description: trimmedDesc,
+              date: safeDate,
+              status: "APPROVED",
+              realizationType: "PELAPORAN",
+              createdById: session.user.id,
+              approvedById: session.user.id,
+              fasilitatorId: entry.fasilitatorId || null,
+            },
+            select: { id: true },
+          });
+
+          let noKwitansi: string | null = null;
+          if (input.generateKwitansi) {
+            const isTransport =
+              matchedItemName.toLowerCase().includes("transport") ||
+              normalizedDesc.includes("transport");
+            const allocated = await allocateNextSntDocNumber(tx, {
+              kind: "KW",
+              entityCode,
+              date: safeDate,
+            });
+            await tx.kwitansiRecord.create({
+              data: {
+                noKwitansi: allocated.docNumber,
+                entityCode: allocated.entityCode,
+                tanggal: safeDate,
+                perihal: `${trimmedDesc} - ${matchedItemName}`,
+                owner: input.kwitansiOwner?.trim() || allocated.defaultOwner,
+                nominal: amount,
+                expenseId: expense.id,
+                tipeKwitansi: isTransport ? "TRANSPORT" : "HONOR",
+              },
+            });
+            noKwitansi = allocated.docNumber;
+          }
+
+          seenCandidates.push({
+            id: expense.id,
+            amount,
+            description: normalizedDesc,
+            noKwitansi,
+          });
+          created.push({
+            localRecordKey: entry.localRecordKey,
+            expenseId: expense.id,
+            noKwitansi,
+            date: entry.date,
+          });
+        }
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
+
+    const createdTaxUpdates: Record<string, SwakelolaTaxEntry | null> = {};
+    for (const item of created) {
+      const matchedEntry = validInputEntries.find((e) => e.localRecordKey === item.localRecordKey);
+      const entryAmt = Number(matchedEntry?.amount) || 0;
+      const taxEntry = buildSwakelolaTaxEntryFromKwitansi(entryAmt, input.kwitansiTax);
+      if (taxEntry) {
+        createdTaxUpdates[item.expenseId] = taxEntry;
+      }
+    }
+    const taxSyncedCount =
+      Object.keys(createdTaxUpdates).length > 0
+        ? await upsertSwakelolaTaxesForExpenses(createdTaxUpdates, session.user.id)
+        : 0;
+
+    if (created.length > 0 || taxSyncedCount > 0) {
+      revalidateSntReportPaths();
+      revalidatePath("/laporan/kka-snt");
+    }
+
+    return {
+      success: true,
+      createdCount: created.length,
+      skippedDuplicateCount: duplicates.length,
+      taxSyncedCount,
+      created,
+      duplicates,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Gagal mencatat massal ke Pelaporan RAB";
+    console.error("Error in bulkRecordEvidenceToRabExpenses:", err);
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Membatalkan pencatatan SPJ (khusus transaksi realizationType = "PELAPORAN")
+ * yang berasal dari Dokumen Bukti Wajib agar pengguna dapat memperbaiki data
+ * atau mengubah tanggal lalu mencatat ulang.
+ * Tidak pernah menyentuh transaksi REAL (Kas Aktual), Jurnal Akuntansi,
+ * maupun dokumen kwitansi/invoice yang terhubung ke RekapHonorarium.
+ */
+export async function cancelEvidenceRabExpenses(input: {
+  expenseIds: string[];
+}): Promise<{
+  success: boolean;
+  deletedCount?: number;
+  deletedIds?: string[];
+  deletedKwitansiNumbers?: string[];
+  error?: string;
+}> {
+  try {
+    const { error: authError, session } = await checkAuth(SNT_MANAGE_ROLES);
+    if (authError || !session) {
+      return { success: false, error: authError || "Unauthorized" };
+    }
+
+    const uniqueIds = Array.from(
+      new Set((input.expenseIds || []).map((id) => String(id || "").trim()).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) {
+      return { success: false, error: "Tidak ada transaksi SPJ yang dipilih untuk dibatalkan." };
+    }
+
+    const found = await prisma.expenseRequest.findMany({
+      where: { id: { in: uniqueIds } },
+      select: {
+        id: true,
+        realizationType: true,
+        paketIoT: { select: { id: true } },
+        kwitansiRecord: { select: { id: true, noKwitansi: true, rekapId: true } },
+        invoiceRecord: { select: { id: true, noInvoice: true, rekapId: true } },
+      },
+    });
+
+    if (found.length === 0) {
+      return {
+        success: false,
+        error: "Transaksi SPJ tidak ditemukan atau sudah dibatalkan sebelumnya.",
+      };
+    }
+
+    if (found.some((e) => e.realizationType !== "PELAPORAN")) {
+      return {
+        success: false,
+        error:
+          "Pembatalan ditolak: fitur Batal SPJ hanya berlaku untuk transaksi PELAPORAN dan tidak mengubah transaksi Real Kas.",
+      };
+    }
+
+    if (found.some((e) => Boolean(e.paketIoT))) {
+      return {
+        success: false,
+        error: "Pembatalan ditolak: transaksi terkait Paket Pengadaan IoT tidak dapat dibatalkan di sini.",
+      };
+    }
+
+    const validIds = found.map((e) => e.id);
+    const deletedKwitansiNumbers = found.flatMap((e) =>
+      e.kwitansiRecord.filter((k) => !k.rekapId).map((k) => k.noKwitansi)
+    );
+
+    const result = await prisma.$transaction(
+      async (tx) => {
+        await tx.kwitansiRecord.deleteMany({
+          where: { expenseId: { in: validIds }, rekapId: null },
+        });
+        await tx.kwitansiRecord.updateMany({
+          where: { expenseId: { in: validIds }, rekapId: { not: null } },
+          data: { expenseId: null },
+        });
+        await tx.invoiceRecord.deleteMany({
+          where: { expenseId: { in: validIds }, rekapId: null },
+        });
+        await tx.invoiceRecord.updateMany({
+          where: { expenseId: { in: validIds }, rekapId: { not: null } },
+          data: { expenseId: null },
+        });
+        await tx.fasilitatorAkomodasi.updateMany({
+          where: { expenseId: { in: validIds } },
+          data: { expenseId: null },
+        });
+        const del = await tx.expenseRequest.deleteMany({
+          where: { id: { in: validIds }, realizationType: "PELAPORAN" },
+        });
+        return { deletedCount: del.count };
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
+
+    const taxCleanup: Record<string, null> = {};
+    for (const id of validIds) taxCleanup[id] = null;
+    await upsertSwakelolaTaxesForExpenses(taxCleanup, session.user.id);
+
+    revalidateSntReportPaths();
+    revalidatePath("/laporan/kka-snt");
+
+    return {
+      success: true,
+      deletedCount: result.deletedCount,
+      deletedIds: validIds,
+      deletedKwitansiNumbers,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Gagal membatalkan pencatatan SPJ";
+    console.error("Error in cancelEvidenceRabExpenses:", err);
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Menyinkronkan pengaturan pajak Kwitansi (Tanpa Pajak / Dengan Pajak PPN & PPh)
+ * ke konfigurasi BKU & Rekap Pajak Pelaporan Swakelola untuk daftar transaksi yang sudah tercatat.
+ * Mode Tanpa Pajak akan membersihkan entri pajak otomatis pada transaksi terkait di BKU;
+ * Mode Dengan Pajak akan menghitung dan mengisi otomatis kolom PPN / PPh 21 / PPh 22 / PPh 23.
+ */
+export async function syncKwitansiTaxToSwakelolaBku(input: {
+  items: Array<{ expenseId: string; amount: number }>;
+  kwitansiTax: KwitansiTaxConfig;
+}): Promise<{
+  success: boolean;
+  syncedCount?: number;
+  clearedCount?: number;
+  error?: string;
+}> {
+  try {
+    const { error: authError, session } = await checkAuth(SNT_MANAGE_ROLES);
+    if (authError || !session) {
+      return { success: false, error: authError || "Unauthorized" };
+    }
+
+    const validItems = (input.items || []).filter(
+      (it) => Boolean(it.expenseId?.trim()) && (Number(it.amount) || 0) > 0
+    );
+    if (validItems.length === 0) {
+      return { success: false, error: "Belum ada transaksi SPJ tercatat yang bisa disinkronkan ke BKU." };
+    }
+
+    const updates: Record<string, SwakelolaTaxEntry | null> = {};
+    let syncedCount = 0;
+    let clearedCount = 0;
+    for (const it of validItems) {
+      const id = it.expenseId.trim();
+      const entry = buildSwakelolaTaxEntryFromKwitansi(it.amount, input.kwitansiTax);
+      updates[id] = entry;
+      if (entry) syncedCount += 1;
+      else clearedCount += 1;
+    }
+
+    await upsertSwakelolaTaxesForExpenses(updates, session.user.id);
+    revalidateSntReportPaths();
+
+    return {
+      success: true,
+      syncedCount,
+      clearedCount,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Gagal menyinkronkan pajak Kwitansi ke BKU";
+    console.error("Error in syncKwitansiTaxToSwakelolaBku:", err);
     return { success: false, error: msg };
   }
 }
@@ -1239,13 +1763,183 @@ export async function getDocumentRegisterData() {
   // Urutkan terbaru ke terlama berdasarkan tanggal, lalu nomor dokumen
   entries.sort((a, b) => (b.tanggal || "").localeCompare(a.tanggal || "") || b.docNumber.localeCompare(a.docNumber));
 
+  const { range: kwitansiBookingRange, usage: kwitansiRangeUsage } =
+    await getKwitansiBookingRangeUsage();
+
   return JSON.parse(
     JSON.stringify({
       unauthorized: false as const,
       canManage,
       entries,
+      kwitansiBookingRange,
+      kwitansiRangeUsage,
     })
   );
+}
+
+/**
+ * Menyimpan konfigurasi rentang nomor booking kwitansi (mis. 120–180) ke AppSetting.
+ */
+export async function saveKwitansiBookingRange(input: { start: number; end: number }) {
+  try {
+    const { error: authError } = await checkAuth(SNT_MANAGE_ROLES);
+    if (authError) return { success: false as const, error: authError };
+
+    const start = Math.floor(Number(input.start));
+    const end = Math.floor(Number(input.end));
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start || end > 99999) {
+      return {
+        success: false as const,
+        error: "Rentang tidak valid. Nomor awal minimal 1 dan nomor akhir harus lebih besar atau sama dengan nomor awal.",
+      };
+    }
+
+    await prisma.$transaction([
+      prisma.appSetting.upsert({
+        where: { key: KWITANSI_BOOKING_START_KEY },
+        update: { value: String(start), label: "Nomor Awal Booking Kwitansi" },
+        create: {
+          key: KWITANSI_BOOKING_START_KEY,
+          value: String(start),
+          label: "Nomor Awal Booking Kwitansi",
+        },
+      }),
+      prisma.appSetting.upsert({
+        where: { key: KWITANSI_BOOKING_END_KEY },
+        update: { value: String(end), label: "Nomor Akhir Booking Kwitansi" },
+        create: {
+          key: KWITANSI_BOOKING_END_KEY,
+          value: String(end),
+          label: "Nomor Akhir Booking Kwitansi",
+        },
+      }),
+    ]);
+
+    const { range, usage } = await getKwitansiBookingRangeUsage();
+    revalidateSntReportPaths();
+
+    return {
+      success: true as const,
+      range,
+      usage,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Gagal menyimpan rentang booking kwitansi";
+    console.error("Error in saveKwitansiBookingRange:", err);
+    return { success: false as const, error: msg };
+  }
+}
+
+/**
+ * Melihat pratinjau penomoran ulang kwitansi berdasarkan urutan tanggal transaksi terawal
+ * khusus untuk kwitansi yang berada pada rentang booking aktif (mis. 120–180).
+ */
+export async function previewChronologicalKwitansiRenumber() {
+  try {
+    const { error: authError } = await checkAuth(SNT_MANAGE_ROLES);
+    if (authError) return { success: false as const, error: authError };
+
+    const [range, rows] = await Promise.all([
+      getKwitansiBookingRange(),
+      prisma.kwitansiRecord.findMany({
+        where: { noKwitansi: { startsWith: "KWT." } },
+        select: {
+          id: true,
+          noKwitansi: true,
+          tanggal: true,
+          createdAt: true,
+          perihal: true,
+        },
+      }),
+    ]);
+
+    const plan = planChronologicalKwitansiRenumber(rows, range);
+    return {
+      success: true as const,
+      ...plan,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Gagal menyusun pratinjau urutan kwitansi";
+    console.error("Error in previewChronologicalKwitansiRenumber:", err);
+    return { success: false as const, error: msg };
+  }
+}
+
+/**
+ * Menerapkan penomoran ulang kwitansi secara kronologis (tanggal transaksi terawal -> terakhir)
+ * secara atomik dalam 2 fase agar tidak terjadi konflik unique constraint di PostgreSQL.
+ * Kwitansi lama di luar rentang booking tidak tersentuh.
+ */
+export async function applyChronologicalKwitansiRenumber() {
+  try {
+    const { error: authError } = await checkAuth(SNT_MANAGE_ROLES);
+    if (authError) return { success: false as const, error: authError };
+
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const [range, rows] = await Promise.all([
+          getKwitansiBookingRange(tx),
+          tx.kwitansiRecord.findMany({
+            where: { noKwitansi: { startsWith: "KWT." } },
+            select: {
+              id: true,
+              noKwitansi: true,
+              tanggal: true,
+              createdAt: true,
+              perihal: true,
+            },
+          }),
+        ]);
+
+        const plan = planChronologicalKwitansiRenumber(rows, range);
+        if (plan.changes.length === 0) {
+          const { usage } = await getKwitansiBookingRangeUsage(tx);
+          return {
+            updatedCount: 0,
+            changes: plan.changes,
+            range,
+            usage,
+          };
+        }
+
+        // Fase 1: pindahkan sementara ke placeholder unik agar pertukaran nomor tidak bentrok
+        for (const ch of plan.changes) {
+          await tx.kwitansiRecord.update({
+            where: { id: ch.id },
+            data: { noKwitansi: `__REORDER_${ch.id}__` },
+          });
+        }
+
+        // Fase 2: tetapkan nomor final sesuai urutan tanggal kronologis
+        for (const ch of plan.changes) {
+          await tx.kwitansiRecord.update({
+            where: { id: ch.id },
+            data: { noKwitansi: ch.newNoKwitansi },
+          });
+        }
+
+        const { usage } = await getKwitansiBookingRangeUsage(tx);
+        return {
+          updatedCount: plan.changes.length,
+          changes: plan.changes,
+          range,
+          usage,
+        };
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
+
+    revalidateSntReportPaths();
+    return {
+      success: true as const,
+      ...result,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Gagal merapikan urutan nomor kwitansi";
+    console.error("Error in applyChronologicalKwitansiRenumber:", err);
+    return { success: false as const, error: msg };
+  }
 }
 
 /**

@@ -1,9 +1,16 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "./prisma";
 import {
+  computeKwitansiRangeUsage,
   computeNextSeqForEntity,
+  DEFAULT_KWITANSI_BOOKING_RANGE,
   formatSntDocumentNumber,
+  KWITANSI_BOOKING_END_KEY,
+  KWITANSI_BOOKING_START_KEY,
+  KwitansiBookingRange,
+  KwitansiRangeUsage,
   normalizeEntityCode,
+  normalizeKwitansiBookingRange,
   resolveOwnerNameFromEntity,
   SntDocKind,
   SntEntityCode,
@@ -12,10 +19,56 @@ import {
 type PrismaTx = Prisma.TransactionClient | typeof prisma;
 
 /**
- * Mengalokasikan nomor dokumen resmi berikutnya secara atomik di PostgreSQL
- * untuk kombinasi (Jenis Dokumen × Entitas):
- *   - INV/{LPD|RE|MTC}/SNT-W2/{NNN}/{ROMAWI}/{YYYY}
- *   - KW/{LPD|RE|MTC}/SNT-W2/{NNN}/{ROMAWI}/{YYYY}
+ * Membaca konfigurasi rentang booking nomor kwitansi dari AppSetting (default 120–180).
+ */
+export async function getKwitansiBookingRange(
+  tx: PrismaTx = prisma
+): Promise<KwitansiBookingRange> {
+  const settings = await tx.appSetting.findMany({
+    where: {
+      key: {
+        in: [KWITANSI_BOOKING_START_KEY, KWITANSI_BOOKING_END_KEY],
+      },
+    },
+    select: { key: true, value: true },
+  });
+
+  const startSetting = settings.find((s) => s.key === KWITANSI_BOOKING_START_KEY)?.value;
+  const endSetting = settings.find((s) => s.key === KWITANSI_BOOKING_END_KEY)?.value;
+
+  if (!startSetting && !endSetting) {
+    return { ...DEFAULT_KWITANSI_BOOKING_RANGE };
+  }
+
+  return normalizeKwitansiBookingRange(startSetting, endSetting);
+}
+
+/**
+ * Membaca ringkasan pemakaian kuota nomor kwitansi booking aktif dari seluruh KwitansiRecord berformat KWT.
+ */
+export async function getKwitansiBookingRangeUsage(
+  tx: PrismaTx = prisma
+): Promise<{ range: KwitansiBookingRange; usage: KwitansiRangeUsage }> {
+  const [range, rows] = await Promise.all([
+    getKwitansiBookingRange(tx),
+    tx.kwitansiRecord.findMany({
+      where: { noKwitansi: { startsWith: "KWT." } },
+      select: { noKwitansi: true },
+    }),
+  ]);
+
+  const usage = computeKwitansiRangeUsage(
+    rows.map((r) => r.noKwitansi),
+    range
+  );
+  return { range, usage };
+}
+
+/**
+ * Mengalokasikan nomor dokumen resmi berikutnya secara atomik di PostgreSQL:
+ * - Kwitansi (KW): `KWT.YYYY.MM.DD.NNN` — dikunci ketat pada rentang booking aktif (default 120–180).
+ *   Menghentikan generate dengan pesan jelas bila nomor di luar rentang atau kuota sudah penuh.
+ * - Invoice (INV): `INV.YYYY.MM.DD.NNN` (MTC) atau `INV/{LPD|RE}/SNT-W2/{NNN}/{ROMAWI}/{YYYY}`.
  */
 export async function allocateNextSntDocNumber(
   tx: PrismaTx,
@@ -24,53 +77,114 @@ export async function allocateNextSntDocNumber(
     entityCode: SntEntityCode | string;
     date: Date | string;
     preferredSeq?: number;
+    excludeRecordId?: string;
   }
 ): Promise<{ docNumber: string; seq: number; entityCode: SntEntityCode; defaultOwner: string }> {
   const entity = normalizeEntityCode(params.entityCode);
-  const prefix =
-    params.kind === "KW"
-      ? "KWT."
-      : entity === "MTC"
-        ? "INV."
-        : `INV/${entity}/SNT-W2`;
 
-  const existingNumbers =
-    params.kind === "KW"
-      ? (
-          await tx.kwitansiRecord.findMany({
-            where: { noKwitansi: { startsWith: prefix } },
-            select: { noKwitansi: true },
-          })
-        ).map((r) => r.noKwitansi)
-      : (
-          await tx.invoiceRecord.findMany({
-            where: { noInvoice: { startsWith: prefix } },
-            select: { noInvoice: true },
-          })
-        ).map((r) => r.noInvoice);
+  if (params.kind === "KW") {
+    const [range, kwRows] = await Promise.all([
+      getKwitansiBookingRange(tx),
+      tx.kwitansiRecord.findMany({
+        where: {
+          noKwitansi: { startsWith: "KWT." },
+          ...(params.excludeRecordId ? { id: { not: params.excludeRecordId } } : {}),
+        },
+        select: { noKwitansi: true },
+      }),
+    ]);
+
+    const existingNumbers = kwRows.map((r) => r.noKwitansi);
+    const usage = computeKwitansiRangeUsage(existingNumbers, range);
+
+    let seq: number;
+    if (params.preferredSeq !== undefined && Number.isFinite(params.preferredSeq) && params.preferredSeq > 0) {
+      const requested = Math.floor(params.preferredSeq);
+      if (requested < range.start || requested > range.end) {
+        throw new Error(
+          `Nomor urut kwitansi ${requested} di luar rentang booking aktif (${range.start}–${range.end}). Gunakan nomor antara ${range.start} sampai ${range.end} atau perluas rentang di menu Buku Register / Audit Kwitansi.`
+        );
+      }
+      if (usage.usedNumbers.includes(requested)) {
+        const hint =
+          usage.nextSeq !== null
+            ? `Nomor kosong berikutnya adalah ${usage.nextSeq}.`
+            : `Seluruh kuota (${range.start}–${range.end}) sudah terpakai.`;
+        throw new Error(`Nomor urut kwitansi ${requested} sudah terpakai. ${hint}`);
+      }
+      seq = requested;
+    } else {
+      if (usage.isExhausted || usage.nextSeq === null) {
+        throw new Error(
+          `Kuota nomor kwitansi booking (${range.start}–${range.end}) sudah penuh (${usage.usedCount}/${usage.capacity} terpakai). Silakan perluas rentang nomor di panel Blok Nomor Kwitansi pada menu Buku Register atau Audit Kwitansi.`
+        );
+      }
+      seq = usage.nextSeq;
+    }
+
+    let candidate = formatSntDocumentNumber("KW", entity, seq, params.date);
+    const usedSet = new Set(usage.usedNumbers);
+
+    // Pastikan keunikan absolut di DB tanpa pernah melampaui range.end
+    for (let guard = 0; guard <= usage.capacity; guard++) {
+      const conflict = await tx.kwitansiRecord.findUnique({
+        where: { noKwitansi: candidate },
+        select: { id: true },
+      });
+      if (!conflict || conflict.id === params.excludeRecordId) break;
+
+      usedSet.add(seq);
+      let nextFree: number | null = null;
+      for (let n = range.start; n <= range.end; n++) {
+        if (!usedSet.has(n)) {
+          nextFree = n;
+          break;
+        }
+      }
+      if (nextFree === null) {
+        throw new Error(
+          `Kuota nomor kwitansi booking (${range.start}–${range.end}) sudah penuh. Silakan perluas rentang nomor di menu Buku Register atau Audit Kwitansi.`
+        );
+      }
+      seq = nextFree;
+      candidate = formatSntDocumentNumber("KW", entity, seq, params.date);
+    }
+
+    return {
+      docNumber: candidate,
+      seq,
+      entityCode: entity,
+      defaultOwner: resolveOwnerNameFromEntity(entity),
+    };
+  }
+
+  // Invoice allocation (INV)
+  const prefix = entity === "MTC" ? "INV." : `INV/${entity}/SNT-W2`;
+  const existingNumbers = (
+    await tx.invoiceRecord.findMany({
+      where: {
+        noInvoice: { startsWith: prefix },
+        ...(params.excludeRecordId ? { id: { not: params.excludeRecordId } } : {}),
+      },
+      select: { noInvoice: true },
+    })
+  ).map((r) => r.noInvoice);
 
   let seq =
     params.preferredSeq && Number.isFinite(params.preferredSeq) && params.preferredSeq > 0
       ? Math.floor(params.preferredSeq)
-      : computeNextSeqForEntity(existingNumbers, params.kind, entity);
+      : computeNextSeqForEntity(existingNumbers, "INV", entity);
 
-  let candidate = formatSntDocumentNumber(params.kind, entity, seq, params.date);
+  let candidate = formatSntDocumentNumber("INV", entity, seq, params.date);
 
-  // Jaga keunikan penuh bila ada nomor dengan tanggal/urutan sama
   for (let guard = 0; guard < 50; guard++) {
-    const conflict =
-      params.kind === "KW"
-        ? await tx.kwitansiRecord.findUnique({
-            where: { noKwitansi: candidate },
-            select: { id: true },
-          })
-        : await tx.invoiceRecord.findUnique({
-            where: { noInvoice: candidate },
-            select: { id: true },
-          });
-    if (!conflict) break;
+    const conflict = await tx.invoiceRecord.findUnique({
+      where: { noInvoice: candidate },
+      select: { id: true },
+    });
+    if (!conflict || conflict.id === params.excludeRecordId) break;
     seq += 1;
-    candidate = formatSntDocumentNumber(params.kind, entity, seq, params.date);
+    candidate = formatSntDocumentNumber("INV", entity, seq, params.date);
   }
 
   return {

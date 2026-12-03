@@ -327,9 +327,9 @@ export const RAB_POS_CATALOG: RabPosCatalogMeta[] = [
     fullTitle: "Pos B.4c — Akomodasi Pelatihan / Training of Trainers (ToT)",
     rabFormula: "6 org × 14 hari × Rp160.000",
     rabBudget: 13440000,
-    template13Ref: "Pos B.4c · Daftar hadir 14 hari, rincian akomodasi, tanda terima & kwitansi",
-    defaultKop: "maleo",
-    defaultDocs: { includeInvoice: false, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
+    template13Ref: "Pos B.4c · Daftar hadir 14 hari, rincian akomodasi, invoice paket RE, tanda terima & kwitansi",
+    defaultKop: "robotic",
+    defaultDocs: { includeInvoice: true, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
     isMonthlyByDefault: false,
     hasTahap1Preset: false,
     pdfDocType: "AKOMODASI_TOT",
@@ -358,9 +358,9 @@ export const RAB_POS_CATALOG: RabPosCatalogMeta[] = [
     fullTitle: "Pos B.6a — Biaya Pembinaan Kompetisi Coding, KA & Robotika",
     rabFormula: "6 lokasi × 15 pert × 2 lomba × Rp700.000",
     rabBudget: 126000000,
-    template13Ref: "Pos B.6a · Jurnal pertemuan, daftar peserta, bukti lomba, daftar tanda terima & kwitansi",
+    template13Ref: "Pos B.6a · Jurnal pertemuan, daftar peserta, bukti lomba, invoice paket RE, daftar tanda terima & kwitansi",
     defaultKop: "robotic",
-    defaultDocs: { includeInvoice: false, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
+    defaultDocs: { includeInvoice: true, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
     isMonthlyByDefault: false,
     hasTahap1Preset: true,
     tahap1Label: "Tahap I 80% (6 lok × 24 pert = Rp100,8 jt)",
@@ -374,9 +374,9 @@ export const RAB_POS_CATALOG: RabPosCatalogMeta[] = [
     fullTitle: "Pos B.6b — Biaya Transport Lokal Pembinaan Kompetisi",
     rabFormula: "6 lokasi × 15 pert × 2 lomba × Rp150.000",
     rabBudget: 27000000,
-    template13Ref: "Pos B.6b · Daftar hadir & tanda terima transport lokal pembinaan kompetisi + kwitansi",
-    defaultKop: "maleo",
-    defaultDocs: { includeInvoice: false, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
+    template13Ref: "Pos B.6b · Daftar hadir, invoice paket RE & tanda terima transport lokal pembinaan kompetisi + kwitansi",
+    defaultKop: "robotic",
+    defaultDocs: { includeInvoice: true, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
     isMonthlyByDefault: false,
     hasTahap1Preset: true,
     tahap1Label: "Tahap I 80% (6 lok × 24 pert = Rp21,6 jt)",
@@ -478,7 +478,7 @@ function defaultSlipProfileForPos(meta: RabPosCatalogMeta) {
     slipKegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
     slipNpwpNik: npwpNik,
     slipRekening: bankStr,
-    slipDisiapkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+    slipDisiapkanOleh: DEFAULT_SNT_ADMIN_PROFILE.nama,
   };
 }
 
@@ -496,22 +496,30 @@ export function buildRealExpenseLineItems(
   return sorted.map((exp) => {
     const d = exp.date || exp.createdAt;
     const tanggal = d ? new Date(d).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-    const desc = (exp.description || "").trim() || fallbackTitle;
+    const rawDesc = (exp.description || "").trim() || fallbackTitle;
+    const desc = rawDesc
+      .replace(/\s*\(\s*3\s*hari\s*[×x]\s*2\s*kunj(?:ungan)?\s*[×x]\s*Rp\s*400\.000\s*\)/gi, "")
+      .trim();
     const matchedLocId =
-      matchWilayah2LocationId(exp.fasilitator?.lokasiSNT) || matchWilayah2LocationId(desc);
+      matchWilayah2LocationId(exp.lokasiSnt) ||
+      matchWilayah2LocationId(exp.fasilitator?.lokasiSNT) ||
+      matchWilayah2LocationId(desc);
     const matchedLocLabel = matchedLocId
       ? SNT_WILAYAH_2_LOCATIONS.find((l) => l.id === matchedLocId)?.label
       : undefined;
     const lokasi =
-      exp.fasilitator?.lokasiSNT ||
+      (exp.lokasiSnt && exp.lokasiSnt.trim()) ||
       matchedLocLabel ||
-      (/baubau|bau-bau|buton/i.test(desc)
+      exp.fasilitator?.lokasiSNT ||
+      (/baubau|bau-bau|buton|\bbuw\b/i.test(desc)
         ? "Kab. Buton Tengah"
-        : /ternate|tidore/i.test(desc)
+        : /ternate|tidore|\btte\b/i.test(desc)
           ? "Kota Tidore Kepulauan"
-          : /kupang/i.test(desc)
+          : /kupang|\bkoe\b/i.test(desc)
             ? "Kab. Kupang"
-            : "Wilayah 2");
+            : /manado|minahasa|\bmdc\b/i.test(desc)
+              ? "Kab. Minahasa Utara"
+              : "Wilayah 2");
     const receiptUrls = getExpenseReceiptUrls(exp);
     const noDokumen = getValidKwitansiNumber(exp) || undefined;
     return {
@@ -532,7 +540,7 @@ export function buildRealExpenseLineItems(
 
 export function isKorwilRealExpensePos(code: string): boolean {
   const c = String(code || "").trim().toLowerCase();
-  return c === "2a" || c === "2c";
+  return c === "2a" || c === "2b" || c === "2c" || c === "3a";
 }
 
 /**
@@ -760,6 +768,7 @@ export function buildDefaultRabPosDraft(
     return {
       ...baseFlags,
       ...defaultBank,
+      includeReceiptAttachments: true,
       ditagihkanKepada: maleoName,
       programLabel: "Sekolah Nasional Terintegrasi (SNT) 2026 — Wilayah 2",
       ppnPct: 0,
@@ -767,15 +776,15 @@ export function buildDefaultRabPosDraft(
       signerTitle: "Koordinator Wilayah 2",
       recipientMode: "MANUAL",
       judulDokumen: meta.fullTitle,
-      periodeLabel: "September – Desember 2026 (2 Putaran Kunjungan — Sesuai RAB)",
+      periodeLabel: "September – Desember 2026 (Data Pengeluaran Riil)",
       tanggalDokumen: "2026-10-31",
       sudahTerimaDari: maleoName,
-      catatan: `Pagu RAB ${meta.displayCode}: ${meta.rabFormula} = Rp14.400.000`,
+      catatan: `Pos ${meta.displayCode}: Menggunakan data pengeluaran riil uang harian perjalanan dinas Korwil.`,
       items: SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => ({
         id: `b2b-${idx + 1}`,
         tanggal: "2026-10-31",
         lokasi: loc.label,
-        uraian: `Uang Harian Perjalanan Dinas Monev Korwil — ${loc.label} (3 hari × 2 kunjungan × Rp400.000)`,
+        uraian: `Uang Harian Perjalanan Dinas Monev Korwil — ${loc.label}`,
         penerima: signerName,
         volume: 6,
         satuan: "hari",
@@ -817,7 +826,14 @@ export function buildDefaultRabPosDraft(
 
   if (code === "3a") {
     const legacy = getDefaultGenericEvidenceDraft("PINDAH_FASIL", maleoName);
-    return { ...legacy, ...baseFlags, ...defaultBank, judulDokumen: meta.fullTitle };
+    return {
+      ...legacy,
+      ...baseFlags,
+      ...defaultBank,
+      includeReceiptAttachments: true,
+      judulDokumen: meta.fullTitle,
+      catatan: `Pos ${meta.displayCode}: Menggunakan data pengeluaran riil perjalanan pindah fasilitator beserta lampiran tiket/receipt.`,
+    };
   }
 
   if (code === "3b") {
@@ -852,12 +868,27 @@ export function buildDefaultRabPosDraft(
     };
   }
 
+  const roboticBank = {
+    bankName: profile?.reBankName?.trim() || "BCA",
+    bankAccount: profile?.reBankAccount?.trim() || "704 082 7000",
+    bankHolder: profile?.reBankHolder?.trim() || "PT Jully Tjindrawan Robotik",
+    alamatTagihan:
+      profile?.alamatYayasanMaleo?.trim() ||
+      "Intermark Indonesia, Ruko Alfresco Dining No.8, Jalan Lingkar Timur, BSD City, Rawa Mekarjaya, Kec. Serpong, Kota Tangerang Selatan, Banten 15310",
+    programLabel: "SNT Wilayah 2 (KKA & Robotika)",
+    catatanInvoice: "Mohon cantumkan nomor invoice pada keterangan transfer.",
+    signerTitle: "CEO, PT Jully Tjindrawan Robotik",
+    useRoboticPackageInvoice: true,
+  };
+
   if (code === "4a") {
     const d = buildDraftFromDriveMockupPreset("RE_B4A", profile);
     return {
       ...d,
       ...baseFlags,
-      ...defaultBank,
+      ...roboticBank,
+      invoiceNo: "INV/RE/2026/XII/001",
+      tanggalDokumen: "2026-12-02",
       signerName,
       items: [
         {
@@ -880,7 +911,9 @@ export function buildDefaultRabPosDraft(
     return {
       ...d,
       ...baseFlags,
-      ...defaultBank,
+      ...roboticBank,
+      invoiceNo: "INV/RE/2026/XII/001",
+      tanggalDokumen: "2026-12-02",
       signerName,
       items: [
         {
@@ -900,7 +933,15 @@ export function buildDefaultRabPosDraft(
 
   if (code === "4c") {
     const legacy = getDefaultGenericEvidenceDraft("AKOMODASI_TOT", maleoName);
-    return { ...legacy, ...baseFlags, ...defaultBank, judulDokumen: meta.fullTitle };
+    return {
+      ...legacy,
+      ...baseFlags,
+      ...roboticBank,
+      invoiceNo: "INV/RE/2026/XII/001",
+      tanggalDokumen: "2026-12-02",
+      signerName,
+      judulDokumen: meta.fullTitle,
+    };
   }
 
   if (code === "5a") {
@@ -927,18 +968,17 @@ export function buildDefaultRabPosDraft(
   if (code === "6a") {
     return {
       ...baseFlags,
-      ...defaultBank,
+      ...roboticBank,
+      invoiceNo: "INV/RE/2026/XII/002",
       ditagihkanKepada: maleoName,
-      programLabel: "Pembinaan Kompetisi Coding, KA & Robotika — SNT Wilayah 2",
       ppnPct: 0,
       includePphColumn: true,
       pphPct: 0,
       signerName,
-      signerTitle: "Direktur",
       recipientMode: "BLANK",
       judulDokumen: meta.fullTitle,
       periodeLabel: "September – Desember 2026 (30 Pertemuan / Lokasi)",
-      tanggalDokumen: "2026-11-26",
+      tanggalDokumen: "2026-12-02",
       sudahTerimaDari: "Robotic Explorer (PT Jully Tjindrawan Robotik)",
       catatan: `Pagu RAB ${meta.displayCode}: ${meta.rabFormula}`,
       items: SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => ({
@@ -958,16 +998,15 @@ export function buildDefaultRabPosDraft(
   if (code === "6b") {
     return {
       ...baseFlags,
-      ...defaultBank,
+      ...roboticBank,
+      invoiceNo: "INV/RE/2026/XII/002",
       ditagihkanKepada: maleoName,
-      programLabel: "Transport Lokal Pembinaan Kompetisi — SNT Wilayah 2",
       ppnPct: 0,
       signerName,
-      signerTitle: "Koordinator Wilayah 2",
       recipientMode: "BLANK",
       judulDokumen: meta.fullTitle,
       periodeLabel: "September – Desember 2026 (30 Pertemuan / Lokasi)",
-      tanggalDokumen: "2026-11-26",
+      tanggalDokumen: "2026-12-02",
       sudahTerimaDari: maleoName,
       catatan: `Pagu RAB ${meta.displayCode}: ${meta.rabFormula}`,
       items: SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => ({

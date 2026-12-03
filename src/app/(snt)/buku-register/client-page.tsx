@@ -29,27 +29,36 @@ import {
 } from "@/app/actions/snt-reports";
 import {
   buildDocumentRegisterCsv,
+  computeKwitansiRangeUsage,
   computeNextSeqForEntity,
+  DEFAULT_KWITANSI_BOOKING_RANGE,
   DocumentRegisterEntry,
   formatSntDocumentNumber,
+  KwitansiBookingRange,
   renderDocumentRegisterPdfHtml,
   resolveOwnerNameFromEntity,
   SNT_ENTITY_OPTIONS,
   SntDocKind,
   SntEntityCode,
 } from "@/lib/snt-doc-numbering";
+import { KwitansiRangePanel } from "@/components/snt/KwitansiRangePanel";
 
 interface BukuRegisterClientPageProps {
   initialEntries: DocumentRegisterEntry[];
   canManage: boolean;
+  initialKwitansiRange?: KwitansiBookingRange;
 }
 
 export function BukuRegisterClientPage({
   initialEntries,
   canManage,
+  initialKwitansiRange,
 }: BukuRegisterClientPageProps) {
   const router = useRouter();
   const [entries, setEntries] = useState<DocumentRegisterEntry[]>(initialEntries || []);
+  const [kwitansiRange, setKwitansiRange] = useState<KwitansiBookingRange>(
+    initialKwitansiRange || DEFAULT_KWITANSI_BOOKING_RANGE
+  );
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState<"ALL" | "KW" | "INV" | "NOTA">("ALL");
   const [entityFilter, setEntityFilter] = useState<"ALL" | SntEntityCode>("ALL");
@@ -103,18 +112,20 @@ export function BukuRegisterClientPage({
     return { total: entries.length, kwCount, kwSum, invCount, invSum, notaCount, standaloneCount };
   }, [entries]);
 
-  const nextNumbersPreview = useMemo(() => {
+  const kwitansiUsage = useMemo(() => {
     const allKw = entries.filter((e) => e.kind === "KW").map((e) => e.docNumber);
+    return computeKwitansiRangeUsage(allKw, kwitansiRange);
+  }, [entries, kwitansiRange]);
+
+  const nextNumbersPreview = useMemo(() => {
     const allInv = entries.filter((e) => e.kind === "INV").map((e) => e.docNumber);
     const today = new Date().toISOString().slice(0, 10);
     return SNT_ENTITY_OPTIONS.map((ent) => ({
       ...ent,
-      nextKw: formatSntDocumentNumber(
-        "KW",
-        ent.code,
-        computeNextSeqForEntity(allKw, "KW", ent.code),
-        today
-      ),
+      nextKw:
+        kwitansiUsage.nextSeq !== null
+          ? formatSntDocumentNumber("KW", ent.code, kwitansiUsage.nextSeq, today)
+          : "KUOTA PENUH",
       nextInv: formatSntDocumentNumber(
         "INV",
         ent.code,
@@ -122,7 +133,7 @@ export function BukuRegisterClientPage({
         today
       ),
     }));
-  }, [entries]);
+  }, [entries, kwitansiUsage]);
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -328,6 +339,23 @@ export function BukuRegisterClientPage({
           </Button>
         </div>
       </div>
+
+      {/* Blok Nomor Booking Kwitansi (120–180) */}
+      <KwitansiRangePanel
+        usage={kwitansiUsage}
+        canManage={canManage}
+        onRangeSaved={(nextRange) => setKwitansiRange(nextRange)}
+        onRenumbered={(changes) => {
+          const map = new Map(changes.map((c) => [c.id, c.newNoKwitansi]));
+          setEntries((prev) =>
+            prev.map((entry) =>
+              entry.kind === "KW" && entry.recordId && map.has(entry.recordId)
+                ? { ...entry, docNumber: map.get(entry.recordId)! }
+                : entry
+            )
+          );
+        }}
+      />
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">

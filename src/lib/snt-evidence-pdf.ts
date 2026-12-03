@@ -1,10 +1,22 @@
 import { formatCurrency, terbilangRupiah } from "./format";
 import { normalizeReceiptUrlList } from "./expense-receipts";
-import { formatKwitansiNumber, resolveKwitansiNumberForRow } from "./snt-doc-numbering";
+import {
+  DEFAULT_KWITANSI_BOOKING_RANGE,
+  formatKwitansiNumber,
+  resolveKwitansiNumberForRow,
+} from "./snt-doc-numbering";
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
+  DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
   isSlipHonorariumRabCode,
+  KwitansiPphType,
+  KwitansiPpnBasis,
+  KwitansiTaxConfig,
+  KwitansiTaxMode,
+  ModernInvoiceCompetitionTable,
+  ModernInvoiceInput,
+  ModernInvoiceLine,
   renderBrandKopHtml,
   renderMaleoTandaTerimaHtml,
   renderModernInvoiceHtml,
@@ -16,7 +28,9 @@ import {
 import {
   EvidenceDocType,
   expandDraftIntoMonthlySlices,
+  formatBulanFractionLabel,
   GenericEvidenceDraft,
+  getDefaultA4MonthFraction,
   matchWilayah2LocationId,
   MonthlyHonorReceiptSheet,
   RecipientMode,
@@ -24,7 +38,12 @@ import {
   SewaRumahContractDraft,
   SNT_HONOR_MONTH_OPTIONS,
 } from "./snt-evidence-docs";
-import { KopSuratOption, SntFasilitatorRecord, SntReportProfile } from "./snt-report-templates";
+import {
+  KopSuratOption,
+  SNT_WILAYAH_2_LOCATIONS,
+  SntFasilitatorRecord,
+  SntReportProfile,
+} from "./snt-report-templates";
 
 function esc(val: unknown): string {
   return String(val ?? "")
@@ -55,6 +74,11 @@ function renderKwitansiSlipHtml(params: {
   noKwitansi: string;
   sudahTerimaDari: string;
   amount: number;
+  taxMode?: KwitansiTaxMode;
+  ppnPct?: number;
+  ppnBasis?: KwitansiPpnBasis;
+  pphType?: KwitansiPphType;
+  pphPct?: number;
   untukPembayaran: string;
   rabCode?: string;
   showRabCode?: boolean;
@@ -64,6 +88,7 @@ function renderKwitansiSlipHtml(params: {
   penerimaDisplay: string;
   penerimaRole: string;
   penerimaJabatan?: string;
+  dibuatOleh?: string;
 }): string {
   return renderModernKuitansiHtml({
     kopSurat: params.kopSurat,
@@ -71,6 +96,11 @@ function renderKwitansiSlipHtml(params: {
     noKwitansi: params.noKwitansi,
     sudahTerimaDari: params.sudahTerimaDari,
     amount: params.amount,
+    taxMode: params.taxMode,
+    ppnPct: params.ppnPct,
+    ppnBasis: params.ppnBasis,
+    pphType: params.pphType,
+    pphPct: params.pphPct,
     untukPembayaran: params.untukPembayaran,
     rabCode: params.rabCode,
     showRabCode: params.showRabCode,
@@ -80,6 +110,7 @@ function renderKwitansiSlipHtml(params: {
     penerimaDisplay: params.penerimaDisplay,
     penerimaRole: params.penerimaRole,
     penerimaJabatan: params.penerimaJabatan,
+    dibuatOleh: params.dibuatOleh,
   });
 }
 
@@ -94,7 +125,11 @@ export interface MonthlyFacilitatorHonorPdfInput {
   includeTandaTerima?: boolean;
   includeIndividualKwitansi?: boolean;
   includeSlipGaji?: boolean;
+  slipDisiapkanOleh?: string;
   includeKwitansi?: boolean;
+  kwitansiTax?: KwitansiTaxConfig;
+  kwitansiStartSeq?: number;
+  kwitansiNumbersByRow?: Record<number, string>;
   includeInvoice?: boolean;
   dibayarkanOleh?: string;
   invoiceNo?: string;
@@ -109,7 +144,6 @@ export interface MonthlyFacilitatorHonorPdfInput {
 function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfInput): string {
   const { sheet, profile, includeTransportColumn, recipientMode, tanggalCetak } = input;
   const activeKop = input.kopSuratOverride || profile.kopSurat;
-  const theme = resolveBrandKopTheme(activeKop, profile);
   const isRabSatuan = sheet.pricingMode === "RAB_SATUAN";
 
   const monthMeta = SNT_HONOR_MONTH_OPTIONS.find((m) => m.key === sheet.monthKey);
@@ -121,6 +155,16 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
   const includeTandaTerima = input.includeTandaTerima ?? true;
   const emitSlipGaji = input.includeSlipGaji ?? Boolean(input.includeIndividualKwitansi);
   const emitKwitansi = Boolean(input.includeKwitansi);
+
+  const resolveRowBulanFraction = (r: MonthlyHonorReceiptSheet["rows"][number]) => {
+    if (typeof r.bulanFraction === "number" && r.bulanFraction > 0) return r.bulanFraction;
+    if (r.hargaSatuanReal > 0 && r.totalHonor > 0) {
+      const ratio = r.totalHonor / r.hargaSatuanReal;
+      if (Math.abs(ratio - 0.5) < 0.02) return 0.5;
+      if (Math.abs(ratio - 1) < 0.02) return 1;
+    }
+    return getDefaultA4MonthFraction(sheet.monthKey);
+  };
 
   const invoiceSection = input.includeInvoice
     ? renderModernInvoiceHtml({
@@ -134,13 +178,17 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
         upTagihan: profile.upYayasanMaleo,
         program: `Sekolah Nasional Terintegrasi (SNT) 2026 — Koordinator Wilayah 2 (${sheet.monthLabel})`,
         showRabCode: false,
-        items: sheet.rows.map((r) => ({
-          uraian: `Honorarium Fasilitator KKA & Robotika Bulan ${sheet.monthLabel} Lokasi SNT ${r.lokasi}`,
-          qty: isRabSatuan ? 1 : r.totalJP || 1,
-          satuan: isRabSatuan ? "bulan" : "JP",
-          hargaSatuan: r.hargaSatuanReal,
-          jumlah: r.totalHonor,
-        })),
+        items: sheet.rows.map((r) => {
+          const frac = resolveRowBulanFraction(r);
+          const blnNote = isRabSatuan && frac !== 1 ? ` (${formatBulanFractionLabel(frac)})` : "";
+          return {
+            uraian: `Honorarium Fasilitator KKA & Robotika Bulan ${sheet.monthLabel}${blnNote} Lokasi SNT ${r.lokasi}`,
+            qty: isRabSatuan ? frac : r.totalJP || 1,
+            satuan: isRabSatuan ? "bulan" : "JP",
+            hargaSatuan: r.hargaSatuanReal,
+            jumlah: r.totalHonor,
+          };
+        }),
         ppnPct: Number(input.ppnPct) || 0,
         bankName: input.bankName,
         bankAccount: input.bankAccount,
@@ -149,43 +197,24 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
       })
     : "";
 
-  const bodyRows = sheet.rows
-    .map((r, idx) => {
-      const displayName = resolveRecipientDisplay(recipientMode, r.nama);
-      const ttdZigZag =
-        idx % 2 === 0
-          ? `<div style="text-align:left;">${idx + 1}. ....................</div>`
-          : `<div style="text-align:right;">${idx + 1}. ....................</div>`;
-      if (isRabSatuan) {
-        return `
-        <tr>
-          <td class="ctr">${idx + 1}</td>
-          <td><strong>${esc(displayName)}</strong></td>
-          <td>${esc(r.lokasi)}</td>
-          <td class="ctr">1 Bulan</td>
-          <td class="num">${esc(formatCurrency(r.hargaSatuanReal))}</td>
-          <td class="num"><strong>${esc(formatCurrency(r.totalHonor))}</strong></td>
-          ${includeTransportColumn ? `<td class="num">${esc(formatCurrency(r.totalTransport))}</td>` : ""}
-          <td class="ttd-cell">${ttdZigZag}</td>
-        </tr>`;
-      }
-      return `
-      <tr>
-        <td class="ctr">${idx + 1}</td>
-        <td><strong>${esc(displayName)}</strong></td>
-        <td>${esc(r.lokasi)}</td>
-        <td class="ctr">${r.jpIntra}</td>
-        <td class="ctr">${r.jpEkstra}</td>
-        <td class="ctr"><strong>${r.totalJP}</strong></td>
-        <td class="num">${esc(formatCurrency(r.hargaSatuanReal))}</td>
-        <td class="num"><strong>${esc(formatCurrency(r.totalHonor))}</strong></td>
-        ${includeTransportColumn ? `<td class="num">${esc(formatCurrency(r.totalTransport))}</td>` : ""}
-        <td class="ttd-cell">${ttdZigZag}</td>
-      </tr>`;
-    })
-    .join("");
+  // Pos A.4 (Honorarium Fasilitator): Slip Honorarium & Kwitansi memakai nomor dokumen yang sama persis
+  const kwitansiStartSeq =
+    input.kwitansiStartSeq && Number.isFinite(input.kwitansiStartSeq) && input.kwitansiStartSeq > 0
+      ? Math.floor(input.kwitansiStartSeq)
+      : DEFAULT_KWITANSI_BOOKING_RANGE.start;
 
-  // Pos A.4 (Honorarium Fasilitator): Slip Honorarium (auto-fill profil fasil) & Kwitansi opsional
+  const resolveRowKwitansiNo = (idx: number): string => {
+    const explicitNo = input.kwitansiNumbersByRow?.[idx]?.trim();
+    if (explicitNo) return explicitNo;
+    return formatKwitansiNumber(
+      tanggalCetak || monthMeta?.defaultDate || "2026-10-31",
+      kwitansiStartSeq + idx
+    );
+  };
+
+  const slipDisiapkanOleh =
+    input.slipDisiapkanOleh !== undefined ? input.slipDisiapkanOleh : "";
+
   const fasilList = input.fasilitators || [];
   const slipPages: string[] = emitSlipGaji
     ? sheet.rows.map((r, idx) => {
@@ -203,8 +232,9 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           .filter(Boolean)
           .join(" — ");
         const roleText = resolvePersonnelRoleFromRab("4", undefined, r.lokasi);
-        const slipDatePart = (tanggalCetak || monthMeta?.defaultDate || "2026-10-31").replace(/-/g, ".");
-        const slipNo = `SLIP.${slipDatePart}.${String(idx + 1).padStart(3, "0")}`;
+        const slipNo = resolveRowKwitansiNo(idx);
+        const frac = resolveRowBulanFraction(r);
+        const bulanLabel = formatBulanFractionLabel(frac);
 
         return renderSlipHonorariumHtml({
           kopSurat: activeKop,
@@ -221,16 +251,18 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           components: [
             {
               komponen: "Honorarium",
-              qty: isRabSatuan ? "1 Bulan" : `${r.totalJP} JP`,
+              qty: isRabSatuan ? bulanLabel : `${r.totalJP} JP`,
               pendapatan: r.totalHonor,
               potongan: 0,
               keterangan: isRabSatuan
-                ? `Lokasi SNT ${r.lokasi}`
+                ? frac !== 1
+                  ? `Lokasi SNT ${r.lokasi} (${bulanLabel} × ${formatCurrency(r.hargaSatuanReal)})`
+                  : `Lokasi SNT ${r.lokasi}`
                 : `${r.totalJP} JP × ${formatCurrency(r.hargaSatuanReal)}/JP (${r.lokasi})`,
             },
             {
               komponen: "Tambahan honorarium",
-              qty: includeTransportColumn && r.totalTransport > 0 ? "1 Bulan" : "-",
+              qty: includeTransportColumn && r.totalTransport > 0 ? bulanLabel : "-",
               pendapatan: includeTransportColumn ? r.totalTransport : 0,
               potongan: 0,
               keterangan: includeTransportColumn && r.totalTransport > 0 ? "Transport mengajar" : "-",
@@ -244,7 +276,7 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
             },
           ],
           catatan: `Lokasi SNT: ${r.lokasi}`,
-          disiapkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+          disiapkanOleh: slipDisiapkanOleh,
         });
       })
     : [];
@@ -252,129 +284,71 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
   const kwitansiPages: string[] = emitKwitansi
     ? sheet.rows.map((r, idx) => {
         const displayName = resolveRecipientDisplay(recipientMode, r.nama);
-        const kwtNo = formatKwitansiNumber(
-          tanggalCetak || monthMeta?.defaultDate || "2026-10-31",
-          idx + 1
-        );
+        const frac = resolveRowBulanFraction(r);
+        const blnNote = isRabSatuan && frac !== 1 ? ` (${formatBulanFractionLabel(frac)})` : "";
+        const kwtNo = resolveRowKwitansiNo(idx);
         return renderKwitansiSlipHtml({
           kopSurat: activeKop,
           profile,
           noKwitansi: kwtNo,
           sudahTerimaDari: input.ditagihkanKepada || "Yayasan Maleo Talenta Cendekia",
           amount: r.totalHonor + (includeTransportColumn ? r.totalTransport : 0),
-          untukPembayaran: `Honorarium Fasilitator KKA & Robotika Bulan ${sheet.monthLabel} — Lokasi SNT ${r.lokasi}`,
+          taxMode: input.kwitansiTax?.taxMode,
+          ppnPct: input.kwitansiTax?.ppnPct,
+          ppnBasis: input.kwitansiTax?.ppnBasis,
+          pphType: input.kwitansiTax?.pphType,
+          pphPct: input.kwitansiTax?.pphPct,
+          untukPembayaran: `Honorarium Fasilitator KKA & Robotika Bulan ${sheet.monthLabel}${blnNote} — Lokasi SNT ${r.lokasi}`,
           rabCode: "A.4",
           showRabCode: false,
           kota: profile.kotaPengesahan || "Jakarta",
           tanggal: tanggalCetak,
           penerimaDisplay: displayName,
           penerimaRole: "Yang menerima,",
+          dibuatOleh: displayName,
         });
       })
     : [];
 
-  const headBg = `background:${theme.primaryColor}; color:#fff;`;
-  const tableHead = isRabSatuan
-    ? `
-          <tr style="${headBg}">
-            <th class="ctr" style="width:28px; ${headBg}">No</th>
-            <th style="${headBg}">Nama Fasilitator</th>
-            <th style="${headBg}">Lokasi SNT</th>
-            <th class="ctr" style="${headBg}">Satuan</th>
-            <th class="num" style="${headBg}">Harga Satuan (Rp)</th>
-            <th class="num" style="${headBg}">Jumlah Honor (Rp)</th>
-            ${includeTransportColumn ? `<th class="num" style="${headBg}">Info Transport (Rp)</th>` : ""}
-            <th class="ctr" style="width:130px; ${headBg}">Tanda Tangan</th>
-          </tr>`
-    : `
-          <tr style="${headBg}">
-            <th class="ctr" style="width:28px; ${headBg}">No</th>
-            <th style="${headBg}">Nama Fasilitator</th>
-            <th style="${headBg}">Lokasi SNT</th>
-            <th class="ctr" style="${headBg}">JP Intra</th>
-            <th class="ctr" style="${headBg}">JP Ekstra</th>
-            <th class="ctr" style="${headBg}">Total JP</th>
-            <th class="num" style="${headBg}">Harga Satuan Real / JP</th>
-            <th class="num" style="${headBg}">Jumlah Honor (Rp)</th>
-            ${includeTransportColumn ? `<th class="num" style="${headBg}">Info Transport (Rp)</th>` : ""}
-            <th class="ctr" style="width:130px; ${headBg}">Tanda Tangan</th>
-          </tr>`;
+  const tandaTerimaPayer =
+    input.dibayarkanOleh?.trim() || DEFAULT_ROBOTIC_PREPARER_LABEL;
+  const tandaTerimaDate = tanggalCetak || monthMeta?.defaultDate || "2026-10-31";
 
-  const emptyColSpan = isRabSatuan
-    ? includeTransportColumn
-      ? 8
-      : 7
-    : includeTransportColumn
-      ? 10
-      : 9;
-
-  const totalRowHtml = isRabSatuan
-    ? `
-          <tr class="total-row">
-            <td colspan="5"><strong>TOTAL HONORARIUM FASILITATOR BULAN ${esc(sheet.monthLabel.toUpperCase())} (${sheet.rows.length} LOKASI)</strong></td>
-            <td class="num"><strong>${esc(formatCurrency(sheet.totalHonor))}</strong></td>
-            ${includeTransportColumn ? `<td class="num"><strong>${esc(formatCurrency(sheet.totalTransport))}</strong></td>` : ""}
-            <td></td>
-          </tr>`
-    : `
-          <tr class="total-row">
-            <td colspan="3"><strong>TOTAL REALISASI HONOR BULAN ${esc(sheet.monthLabel.toUpperCase())}</strong></td>
-            <td class="ctr"><strong>${sheet.totalJpIntra}</strong></td>
-            <td class="ctr"><strong>${sheet.totalJpEkstra}</strong></td>
-            <td class="ctr"><strong>${sheet.totalJP}</strong></td>
-            <td class="num">-</td>
-            <td class="num"><strong>${esc(formatCurrency(sheet.totalHonor))}</strong></td>
-            ${includeTransportColumn ? `<td class="num"><strong>${esc(formatCurrency(sheet.totalTransport))}</strong></td>` : ""}
-            <td></td>
-          </tr>`;
-
-  const tandaTerimaSection = includeTandaTerima
-    ? `
-      ${renderKop(activeKop, profile)}
-      <div class="doc-head">
-        <h1 style="color:${theme.primaryColor};">DAFTAR TANDA TERIMA HONORARIUM FASILITATOR KKA &amp; ROBOTIKA</h1>
-        <p class="subtitle">Periode: <strong>${esc(sheet.monthLabel)}</strong> · Wilayah 2 (6 Lokasi SNT)${
-          isRabSatuan ? "" : " · Berdasarkan Realisasi Harga Satuan Riil per JP"
-        }</p>
-      </div>
-
-      <table class="data-table">
-        <thead>
-          ${tableHead}
-        </thead>
-        <tbody>
-          ${
-            sheet.rows.length === 0
-              ? `<tr><td colspan="${emptyColSpan}" class="ctr">Belum ada data honorarium pada bulan ini.</td></tr>`
-              : bodyRows
-          }
-          ${totalRowHtml}
-        </tbody>
-      </table>
-
-      <p class="terbilang-bar">Terbilang: <em>${esc(sheet.totalHonor > 0 ? terbilangRupiah(sheet.totalHonor) : "-")}</em></p>
-
-      <div class="sign-date">${esc(profile.kotaPengesahan || "Jakarta")}, ${esc(formatDateId(tanggalCetak))}</div>
-      <table class="sign-table">
-        <tr>
-          <td style="width:50%">
-            <div class="sign-role">Dibayarkan oleh,<br/>Bagian Administrasi &amp; Keuangan</div>
-            <div class="sign-space"></div>
-            <div class="sign-name">${esc(input.dibayarkanOleh?.trim() || DEFAULT_ROBOTIC_PREPARER_LABEL)}</div>
-          </td>
-          <td style="width:50%">
-            <div class="sign-role">Mengetahui / Menyetujui,<br/>Ketua Tim Pelaksana — ${esc(profile.namaYayasan)}</div>
-            <div class="sign-space"></div>
-            <div class="sign-name">${esc(profile.ketuaTimPelaksana)}</div>
-          </td>
-        </tr>
-      </table>
-    `
-    : "";
+  const tandaTerimaPages: string[] = includeTandaTerima
+    ? sheet.rows.map((r) => {
+        const displayName = resolveRecipientDisplay(recipientMode, r.nama);
+        const frac = resolveRowBulanFraction(r);
+        const bulanLabel = formatBulanFractionLabel(frac);
+        const items: Array<{ deskripsi: string; total: number }> = [
+          {
+            deskripsi: isRabSatuan
+              ? `Honorarium Fasilitator KKA & Robotika — SNT 2026, Bulan ${sheet.monthLabel} (${bulanLabel} × ${formatCurrency(r.hargaSatuanReal)}) (${r.lokasi})`
+              : `Honorarium Fasilitator KKA & Robotika — SNT 2026, Bulan ${sheet.monthLabel} (${r.totalJP} JP × ${formatCurrency(r.hargaSatuanReal)}/JP) (${r.lokasi})`,
+            total: r.totalHonor,
+          },
+        ];
+        if (includeTransportColumn && r.totalTransport > 0) {
+          items.push({
+            deskripsi: `Tambahan Transport Mengajar — ${r.lokasi}`,
+            total: r.totalTransport,
+          });
+        }
+        return renderMaleoTandaTerimaHtml({
+          kopSurat: activeKop,
+          profile,
+          tanggal: tandaTerimaDate,
+          kepadaYth: displayName,
+          items,
+          dibayarkanOleh: tandaTerimaPayer,
+          diterimaOleh: displayName,
+          catatan: `Lokasi SNT: ${r.lokasi}`,
+        });
+      })
+    : [];
 
   const sections: string[] = [];
   if (invoiceSection) sections.push(invoiceSection);
-  if (tandaTerimaSection) sections.push(tandaTerimaSection);
+  sections.push(...tandaTerimaPages);
   sections.push(...slipPages);
   sections.push(...kwitansiPages);
 
@@ -485,7 +459,10 @@ export function renderSewaRumahPdfHtml(input: {
           ${renderKwitansiSlipHtml({
             kopSurat: profile.kopSurat,
             profile,
-            noKwitansi: formatKwitansiNumber(draft.tanggalKontrak || "2026-09-30", idx + 1),
+            noKwitansi: formatKwitansiNumber(
+              draft.tanggalKontrak || "2026-09-30",
+              DEFAULT_KWITANSI_BOOKING_RANGE.start + idx
+            ),
             sudahTerimaDari,
             amount: draft.tarifPerBulan,
             untukPembayaran: `Pembayaran Bantuan Sewa Rumah/Kost Fasilitator SNT (${draft.lokasiSnt}) — Periode ${bulanLabel}`,
@@ -494,6 +471,7 @@ export function renderSewaRumahPdfHtml(input: {
             tanggal: "",
             penerimaDisplay: pemilikDisplay,
             penerimaRole: "Pemilik / Pengelola Rumah (Penerima),",
+            dibuatOleh: pemilikDisplay,
           })}
         </div>`
         )
@@ -567,47 +545,135 @@ function buildGenericEvidencePages(
 
   const pages: string[] = [];
 
-  // 1. Halaman INVOICE Resmi (opsional — sesuai Mockup LPD & Robotic Explorer)
+  // 1. Halaman INVOICE Resmi (opsional — sesuai format Maleo, LPD & Robotic Explorer)
   if (includeInvoice) {
-    pages.push(
-      renderModernInvoiceHtml({
-        kopSurat: activeKop,
-        profile,
-        noInvoice:
-          draft.invoiceNo ||
-          `INV/${activeKop === "lpd" ? "LPD" : activeKop === "robotic" ? "RE" : "MTC"}/SNT-W2/001/XI/2026`,
-        tanggal: draft.tanggalDokumen,
-        jatuhTempo: draft.jatuhTempo,
-        ditagihkanKepada: draft.ditagihkanKepada || draft.sudahTerimaDari || "Yayasan Maleo Talenta Cendekia",
-        alamatTagihan: draft.alamatTagihan,
-        upTagihan: draft.upTagihan,
-        program: draft.programLabel || "Sekolah Nasional Terintegrasi (SNT) 2026 — Koordinator Wilayah 2",
-        rabCode: rabLabel,
-        showRabCode,
-        items: draft.items.map((it) => ({
-          uraian: it.uraian,
-          qty: Number(it.volume) || 1,
-          satuan: it.satuan || "paket",
-          hargaSatuan: Number(it.hargaSatuan) || 0,
-          jumlah: Number(it.nominal) || 0,
-        })),
-        ppnPct: Number(draft.ppnPct) || 0,
-        bankName: draft.bankName,
-        bankAccount: draft.bankAccount,
-        bankHolder: draft.bankHolder,
-        catatan: draft.catatanInvoice || draft.catatan || "Mohon cantumkan No. Invoice pada berita transfer.",
-        kota: profile.kotaPengesahan || "Jakarta",
-        signerName: draft.signerName || theme.defaultSignerName,
-        signerTitle: "Direktur",
-      })
-    );
+    const roboticPkgKey =
+      activeKop === "robotic" && draft.useRoboticPackageInvoice !== false
+        ? getRoboticPackageKeyForRabCode(draft.rabCode)
+        : null;
+
+    if (roboticPkgKey) {
+      const preset = RE_PACKAGE_INVOICE_PRESETS[roboticPkgKey];
+      const normalizedInvNo =
+        draft.invoiceNo?.trim() && !draft.invoiceNo.includes("/SNT-W2/")
+          ? draft.invoiceNo.trim()
+          : preset.defaultNoInvoice;
+      pages.push(
+        renderModernInvoiceHtml(
+          buildRoboticPackageInvoiceInput(roboticPkgKey, {
+            profile,
+            noInvoice: normalizedInvNo,
+            tanggal: draft.tanggalDokumen || preset.defaultTanggal,
+            ditagihkanKepada:
+              draft.ditagihkanKepada || draft.sudahTerimaDari || "Yayasan Maleo Talenta Cendekia",
+            alamatTagihan: draft.alamatTagihan,
+            program:
+              draft.programLabel && !draft.programLabel.includes("Koordinator Wilayah")
+                ? draft.programLabel
+                : preset.program,
+            ppnPct: Number(draft.ppnPct) || 0,
+            bankName: draft.bankName || "BCA",
+            bankAccount:
+              draft.bankAccount && draft.bankAccount !== "7040680009"
+                ? draft.bankAccount
+                : "704 082 7000",
+            bankHolder:
+              draft.bankHolder && draft.bankHolder !== "Jully Tjindrawan"
+                ? draft.bankHolder
+                : "PT Jully Tjindrawan Robotik",
+            catatan: draft.catatanInvoice,
+            kota: profile.kotaPengesahan || "Jakarta",
+            signerName: draft.signerName || theme.defaultSignerName,
+            signerTitle:
+              draft.signerTitle && draft.signerTitle !== "Direktur"
+                ? draft.signerTitle
+                : theme.defaultSignerTitle,
+          })
+        )
+      );
+    } else {
+      pages.push(
+        renderModernInvoiceHtml({
+          kopSurat: activeKop,
+          profile,
+          noInvoice:
+            draft.invoiceNo ||
+            `INV/${activeKop === "lpd" ? "LPD" : activeKop === "robotic" ? "RE" : "MTC"}/SNT-W2/001/XI/2026`,
+          tanggal: draft.tanggalDokumen,
+          jatuhTempo: draft.jatuhTempo,
+          ditagihkanKepada: draft.ditagihkanKepada || draft.sudahTerimaDari || "Yayasan Maleo Talenta Cendekia",
+          alamatTagihan: draft.alamatTagihan,
+          upTagihan: draft.upTagihan,
+          program:
+            draft.programLabel ||
+            (activeKop === "robotic"
+              ? "SNT Wilayah 2 (KKA & Robotika)"
+              : "Sekolah Nasional Terintegrasi (SNT) 2026 — Koordinator Wilayah 2"),
+          rabCode: rabLabel,
+          showRabCode,
+          items: draft.items.map((it) => ({
+            uraian: it.uraian,
+            qty: Number(it.volume) || 1,
+            satuan: it.satuan || "paket",
+            hargaSatuan: Number(it.hargaSatuan) || 0,
+            jumlah: Number(it.nominal) || 0,
+          })),
+          ppnPct: Number(draft.ppnPct) || 0,
+          bankName: draft.bankName,
+          bankAccount: draft.bankAccount,
+          bankHolder: draft.bankHolder,
+          catatan:
+            draft.catatanInvoice ||
+            draft.catatan ||
+            (activeKop === "robotic"
+              ? "Mohon cantumkan nomor invoice pada keterangan transfer."
+              : "Mohon cantumkan No. Invoice pada berita transfer."),
+          kota: profile.kotaPengesahan || "Jakarta",
+          signerName: draft.signerName || theme.defaultSignerName,
+          signerTitle:
+            activeKop === "robotic"
+              ? draft.signerTitle && draft.signerTitle !== "Direktur"
+                ? draft.signerTitle
+                : theme.defaultSignerTitle
+              : "Direktur",
+        })
+      );
+    }
   }
 
   // 2. Halaman DAFTAR TANDA TERIMA (Kop Maleo pakai Format Tanda Terima resmi Maleo; LPD/RE pakai modern PPh/tabel)
   const tandaTerimaPayer =
     draft.tandaTerimaDibayarkanOleh?.trim() ||
-    draft.slipDisiapkanOleh?.trim() ||
     DEFAULT_ROBOTIC_PREPARER_LABEL;
+  const isPerjadinKorwilPos = ["2a", "2b", "2c"].includes(
+    (draft.rabCode || "").trim().toLowerCase()
+  );
+  const isPerjadinTransportPos = (draft.rabCode || "").trim().toLowerCase() === "2a";
+
+  const groupItemsBySnt = (items: GenericEvidenceDraft["items"]) => {
+    const map = new Map<string, { label: string; items: GenericEvidenceDraft["items"] }>();
+    for (const it of items) {
+      const locId =
+        matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
+      const canonicalLoc = locId
+        ? SNT_WILAYAH_2_LOCATIONS.find((l) => l.id === locId)
+        : undefined;
+      const groupKey = canonicalLoc
+        ? canonicalLoc.id
+        : (it.lokasi || "Wilayah 2").trim().toLowerCase();
+      const groupLabel = canonicalLoc
+        ? canonicalLoc.label
+        : (it.lokasi || "Wilayah 2").trim();
+      const existing = map.get(groupKey);
+      if (existing) {
+        existing.items.push(it);
+      } else {
+        map.set(groupKey, { label: groupLabel, items: [it] });
+      }
+    }
+    return Array.from(map.values());
+  };
+
   if (includeDaftar && activeKop === "maleo" && !includePph) {
     const firstRecipient =
       draft.tandaTerimaPenerima !== undefined
@@ -616,21 +682,62 @@ function buildGenericEvidencePages(
             draft.recipientMode,
             draft.items[0]?.penerima || draft.slipNamaPenerima || draft.ditagihkanKepada || ""
           );
-    pages.push(
-      renderMaleoTandaTerimaHtml({
-        kopSurat: activeKop,
-        profile,
-        tanggal: draft.tanggalDokumen,
-        kepadaYth: firstRecipient,
-        items: draft.items.map((it) => ({
-          deskripsi: `${it.uraian}${it.lokasi ? ` (${it.lokasi})` : ""}`,
-          total: Number(it.nominal) || 0,
-        })),
-        dibayarkanOleh: tandaTerimaPayer,
-        diterimaOleh: firstRecipient,
-        catatan: draft.catatan,
-      })
-    );
+
+    if (isPerjadinKorwilPos && draft.items.length > 0) {
+      const sntGroups = groupItemsBySnt(draft.items);
+
+      for (const group of sntGroups) {
+        const groupDates = group.items
+          .map((it) => (it.tanggal || "").trim())
+          .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
+          .sort();
+        const groupTanggal =
+          groupDates.length > 0 ? groupDates[groupDates.length - 1] : draft.tanggalDokumen;
+        const groupCatatan = draft.catatan
+          ? `Lokasi SNT: ${group.label} · ${draft.catatan}`
+          : `Lokasi SNT: ${group.label}`;
+
+        pages.push(
+          renderMaleoTandaTerimaHtml({
+            kopSurat: activeKop,
+            profile,
+            tanggal: groupTanggal,
+            kepadaYth: firstRecipient,
+            items: group.items.map((it) => {
+              const cleanUraian = String(it.uraian || "")
+                .replace(/\s*\(\s*3\s*hari\s*[×x]\s*2\s*kunj(?:ungan)?\s*[×x]\s*Rp\s*400\.000\s*\)/gi, "")
+                .trim();
+              const hasLocAlready =
+                Boolean(it.lokasi) &&
+                cleanUraian.toLowerCase().includes(String(it.lokasi || "").trim().toLowerCase());
+              return {
+                deskripsi: `${cleanUraian}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`,
+                total: Number(it.nominal) || 0,
+              };
+            }),
+            dibayarkanOleh: tandaTerimaPayer,
+            diterimaOleh: firstRecipient,
+            catatan: groupCatatan,
+          })
+        );
+      }
+    } else {
+      pages.push(
+        renderMaleoTandaTerimaHtml({
+          kopSurat: activeKop,
+          profile,
+          tanggal: draft.tanggalDokumen,
+          kepadaYth: firstRecipient,
+          items: draft.items.map((it) => ({
+            deskripsi: `${it.uraian}${it.lokasi ? ` (${it.lokasi})` : ""}`,
+            total: Number(it.nominal) || 0,
+          })),
+          dibayarkanOleh: tandaTerimaPayer,
+          diterimaOleh: firstRecipient,
+          catatan: draft.catatan,
+        })
+      );
+    }
   } else if (includeDaftar) {
     const headBg = `background:${theme.primaryColor}; color:#fff;`;
     const rowsHtml = draft.items
@@ -854,17 +961,101 @@ function buildGenericEvidencePages(
             },
           ],
           catatan: draft.catatan || it.lokasi || "-",
-          disiapkanOleh: draft.slipDisiapkanOleh?.trim() || DEFAULT_ROBOTIC_PREPARER_LABEL,
+          disiapkanOleh:
+            draft.slipDisiapkanOleh?.trim() &&
+            draft.slipDisiapkanOleh.trim() !== DEFAULT_ROBOTIC_PREPARER_LABEL
+              ? draft.slipDisiapkanOleh.trim()
+              : DEFAULT_SLIP_ADMIN_NAME,
         })
       );
     });
   }
 
   if (emitKwitansi) {
-    if (includeInvoice && !includeDaftar && draft.items.length > 0) {
-      const ppnPct = Number(draft.ppnPct) || 0;
-      const grandTotal = totalNominal + Math.round((totalNominal * ppnPct) / 100);
-      const firstRec = resolveRecipientDisplay(draft.recipientMode, draft.signerName || draft.items[0]?.penerima);
+    const kwtPpnPct =
+      draft.kwitansiPpnPct ??
+      (draft.kwitansiTaxMode === "WITH_TAX" ? Number(draft.ppnPct) || 0 : 0);
+    const kwtPpnBasis: KwitansiPpnBasis = draft.kwitansiPpnBasis || "EXCLUSIVE";
+    const kwtPphType: KwitansiPphType = draft.kwitansiPphType || "NONE";
+    const kwtPphPct = kwtPphType !== "NONE" ? Number(draft.kwitansiPphPct) || 0 : 0;
+    const kwtTaxMode: KwitansiTaxMode =
+      draft.kwitansiTaxMode ||
+      (kwtPpnPct > 0 || (kwtPphType !== "NONE" && kwtPphPct > 0) ? "WITH_TAX" : "NON_TAX");
+
+    const isSewaRumahPos = draft.rabCode.trim().toLowerCase() === "3b";
+
+    if (isPerjadinTransportPos && draft.items.length > 0) {
+      // Pos B.2a (Transportasi Korwil): satukan tiket, transport lokal, dll menjadi 1 Kwitansi per SNT
+      // (Lampiran bukti dukung/nota tetap dicetak terpisah per transaksi di bagian lampiran)
+      const sntGroups = groupItemsBySnt(draft.items);
+      const invRef = includeInvoice && draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
+      sntGroups.forEach((group, groupIdx) => {
+        const groupTotal = group.items.reduce((sum, it) => sum + (Number(it.nominal) || 0), 0);
+        const groupDates = group.items
+          .map((it) => (it.tanggal || "").trim())
+          .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
+          .sort();
+        const groupDate =
+          groupDates.length > 0 ? groupDates[groupDates.length - 1] : draft.tanggalDokumen;
+        const firstExplicitNo = group.items
+          .map((it) => (it.noDokumen || "").trim())
+          .find((no) => no && !/^KWT?\//i.test(no));
+        const kwtNo = firstExplicitNo
+          ? resolveKwitansiNumberForRow(firstExplicitNo, groupDate, 0)
+          : resolveKwitansiNumberForRow(draft.kuitansiNoPrefix, groupDate, groupIdx);
+        const recDisplay =
+          draft.tandaTerimaPenerima !== undefined
+            ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+            : resolveRecipientDisplay(
+                draft.recipientMode,
+                group.items[0]?.penerima || draft.signerName || ""
+              );
+        const detailSummary =
+          group.items.length > 1
+            ? `Rincian (${group.items.length} item): ${group.items.map((it) => it.uraian).join(" · ")}`
+            : undefined;
+        const untukPembayaran =
+          group.items.length === 1
+            ? `${group.items[0].uraian} (${group.label})${invRef}`
+            : `Biaya Transportasi Perjalanan Dinas Korwil (Tiket & Transport) — ${group.label}${invRef}`;
+
+        pages.push(
+          renderKwitansiSlipHtml({
+            kopSurat: activeKop,
+            profile,
+            noKwitansi: kwtNo,
+            sudahTerimaDari: draft.sudahTerimaDari || profile.namaYayasan,
+            amount: groupTotal,
+            taxMode: kwtTaxMode,
+            ppnPct: kwtTaxMode === "WITH_TAX" ? kwtPpnPct : 0,
+            ppnBasis: kwtPpnBasis,
+            pphType: kwtTaxMode === "WITH_TAX" ? kwtPphType : "NONE",
+            pphPct: kwtTaxMode === "WITH_TAX" ? kwtPphPct : 0,
+            untukPembayaran,
+            subLabel: detailSummary,
+            rabCode: rabLabel,
+            showRabCode,
+            kota: profile.kotaPengesahan || "Jakarta",
+            tanggal: groupDate,
+            penerimaDisplay: recDisplay,
+            penerimaRole: "Yang menerima,",
+            ...(draft.kwitansiDibuatOleh !== undefined
+              ? { dibuatOleh: draft.kwitansiDibuatOleh }
+              : {}),
+          })
+        );
+      });
+    } else if (includeInvoice && !includeDaftar && draft.items.length > 0) {
+      const invPpnPct = Number(draft.ppnPct) || 0;
+      const baseAmount =
+        kwtTaxMode === "WITH_TAX"
+          ? totalNominal
+          : totalNominal + Math.round((totalNominal * invPpnPct) / 100);
+      const firstRec = isSewaRumahPos
+        ? draft.tandaTerimaPenerima !== undefined
+          ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+          : resolveRecipientDisplay(draft.recipientMode, draft.items[0]?.penerima || draft.signerName || "")
+        : resolveRecipientDisplay(draft.recipientMode, draft.signerName || draft.items[0]?.penerima);
       const invRef = draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
       const kwtUntuk =
         draft.items.length === 1
@@ -880,7 +1071,12 @@ function buildGenericEvidencePages(
             0
           ),
           sudahTerimaDari: draft.sudahTerimaDari || draft.ditagihkanKepada || "Yayasan Maleo Talenta Cendekia",
-          amount: grandTotal,
+          amount: baseAmount,
+          taxMode: kwtTaxMode,
+          ppnPct: kwtTaxMode === "WITH_TAX" ? kwtPpnPct : 0,
+          ppnBasis: kwtPpnBasis,
+          pphType: kwtTaxMode === "WITH_TAX" ? kwtPphType : "NONE",
+          pphPct: kwtTaxMode === "WITH_TAX" ? kwtPphPct : 0,
           untukPembayaran: kwtUntuk,
           rabCode: rabLabel,
           showRabCode,
@@ -888,14 +1084,26 @@ function buildGenericEvidencePages(
           tanggal: draft.tanggalDokumen,
           penerimaDisplay: firstRec,
           penerimaRole: "Yang menerima,",
+          ...(draft.kwitansiDibuatOleh !== undefined
+            ? { dibuatOleh: draft.kwitansiDibuatOleh }
+            : isSewaRumahPos
+              ? { dibuatOleh: firstRec }
+              : {}),
         })
       );
     } else {
       draft.items.forEach((it, idx) => {
-        const recDisplay = resolveRecipientDisplay(draft.recipientMode, it.penerima);
-        const amountItem = includePph
-          ? (Number(it.nominal) || 0) - Math.round(((Number(it.nominal) || 0) * pphPct) / 100)
-          : Number(it.nominal) || 0;
+        const recDisplay = isSewaRumahPos
+          ? draft.tandaTerimaPenerima !== undefined
+            ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+            : resolveRecipientDisplay(draft.recipientMode, it.penerima)
+          : resolveRecipientDisplay(draft.recipientMode, it.penerima);
+        const amountItem =
+          kwtTaxMode === "WITH_TAX"
+            ? Number(it.nominal) || 0
+            : includePph
+              ? (Number(it.nominal) || 0) - Math.round(((Number(it.nominal) || 0) * pphPct) / 100)
+              : Number(it.nominal) || 0;
         const invRef = includeInvoice && draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
         const itemDate = it.tanggal || draft.tanggalDokumen;
         const explicitItemNo = (it.noDokumen || "").trim();
@@ -910,6 +1118,11 @@ function buildGenericEvidencePages(
             noKwitansi: kwtNo,
             sudahTerimaDari: draft.sudahTerimaDari || profile.namaYayasan,
             amount: amountItem,
+            taxMode: kwtTaxMode,
+            ppnPct: kwtTaxMode === "WITH_TAX" ? kwtPpnPct : 0,
+            ppnBasis: kwtPpnBasis,
+            pphType: kwtTaxMode === "WITH_TAX" ? kwtPphType : "NONE",
+            pphPct: kwtTaxMode === "WITH_TAX" ? kwtPphPct : 0,
             untukPembayaran: `${it.uraian}${invRef}`,
             rabCode: rabLabel,
             showRabCode,
@@ -917,6 +1130,11 @@ function buildGenericEvidencePages(
             tanggal: itemDate,
             penerimaDisplay: recDisplay,
             penerimaRole: isBillHotel ? "Pengelola Hotel / Penginapan," : "Yang menerima,",
+            ...(draft.kwitansiDibuatOleh !== undefined
+              ? { dibuatOleh: draft.kwitansiDibuatOleh }
+              : isSewaRumahPos
+                ? { dibuatOleh: recDisplay }
+                : {}),
           })
         );
       });
@@ -1041,6 +1259,262 @@ export function renderMultiBundleGenericEvidencePdfHtml(
     .map((p, idx) => (idx === 0 ? p : `<div class="page-break">${p}</div>`))
     .join("\n");
   return wrapPrintableHtml(docTitle, combinedHtml);
+}
+
+export type RoboticPackageInvoiceKey = "B4_PELATIHAN" | "B6_KOMPETISI";
+
+export interface RoboticPackageInvoicePreset {
+  id: RoboticPackageInvoiceKey;
+  title: string;
+  shortLabel: string;
+  rabCodes: Array<"4a" | "4b" | "4c" | "6a" | "6b">;
+  rabDisplayRange: string;
+  defaultNoInvoice: string;
+  defaultTanggal: string;
+  program: string;
+  totalNominal: number;
+  items: ModernInvoiceLine[];
+  competitionTable?: ModernInvoiceCompetitionTable;
+}
+
+export const RE_PACKAGE_INVOICE_PRESETS: Record<
+  RoboticPackageInvoiceKey,
+  RoboticPackageInvoicePreset
+> = {
+  B4_PELATIHAN: {
+    id: "B4_PELATIHAN",
+    title: "Paket Pelatihan In (On Boarding) Calon Fasilitator",
+    shortLabel: "Invoice Paket B.4a + B.4b + B.4c",
+    rabCodes: ["4a", "4b", "4c"],
+    rabDisplayRange: "B.4a, B.4b & B.4c",
+    defaultNoInvoice: "INV/RE/2026/XII/001",
+    defaultTanggal: "2026-12-02",
+    program: "SNT Wilayah 2 (KKA & Robotika)",
+    totalNominal: 58640000,
+    items: [
+      {
+        rowKind: "group",
+        noLabel: "1",
+        uraian: "Paket Pelatihan In (On Boarding) Calon Fasilitator",
+        subtitle: "SNT Wilayah 2 — 1 paket",
+        qty: 1,
+        satuan: "paket",
+        volumeLabel: "1 paket",
+        hargaSatuan: 0,
+        jumlah: 0,
+      },
+      {
+        rowKind: "item",
+        noLabel: "",
+        uraian: "a. Pelatihan oleh Tim Program Koding, KA & Robotika",
+        subtitle: "1 trainer dari Robotic Explorer",
+        qty: 106,
+        satuan: "jam",
+        volumeLabel: "1 orang × 106 jam",
+        hargaSatuan: 200000,
+        jumlah: 21200000,
+      },
+      {
+        rowKind: "subheader",
+        uraian: "b. Pelatihan/ToT Sertifikasi KKA & Robotika",
+        qty: 0,
+        satuan: "",
+        hargaSatuan: 0,
+        jumlah: 0,
+      },
+      {
+        rowKind: "item",
+        noLabel: "",
+        uraian: "– Biaya Sertifikasi Internasional (Master of Trainer STEM.org)",
+        subtitle: "6 fasilitator SNT Wilayah 2 · USD 152,50/orang · kurs Rp 18.250",
+        qty: 6,
+        satuan: "paket",
+        volumeLabel: "6 orang × 1 paket",
+        hargaSatuan: 2783125,
+        jumlah: 16698750,
+      },
+      {
+        rowKind: "item",
+        noLabel: "",
+        uraian: "– Biaya persiapan sertifikasi (pelatihan pengerjaan sertifikasi STEM.org)",
+        subtitle: "Pendampingan 6 fasilitator dalam mengerjakan sertifikasi",
+        qty: 6,
+        satuan: "paket",
+        volumeLabel: "6 orang × 1 paket",
+        hargaSatuan: 1216875,
+        jumlah: 7301250,
+      },
+      {
+        rowKind: "item",
+        noLabel: "",
+        uraian: "– Biaya akomodasi pelatihan (sewa tempat tinggal)",
+        subtitle: "6 kamar × 14 hari",
+        qty: 84,
+        satuan: "hari",
+        volumeLabel: "6 orang × 14 hari",
+        hargaSatuan: 160000,
+        jumlah: 13440000,
+      },
+    ],
+  },
+  B6_KOMPETISI: {
+    id: "B6_KOMPETISI",
+    title: "Paket Pembinaan Kompetisi Coding, AI & Robotika",
+    shortLabel: "Invoice Paket B.6a + B.6b",
+    rabCodes: ["6a", "6b"],
+    rabDisplayRange: "B.6a & B.6b",
+    defaultNoInvoice: "INV/RE/2026/XII/002",
+    defaultTanggal: "2026-12-02",
+    program: "SNT Wilayah 2 (KKA & Robotika)",
+    totalNominal: 153000000,
+    items: [
+      {
+        rowKind: "group",
+        noLabel: "1",
+        uraian: "Paket Pembinaan Kompetisi Coding, AI & Robotika",
+        subtitle: "SNT Wilayah 2 (6 lokasi) — 1 paket",
+        qty: 1,
+        satuan: "paket",
+        volumeLabel: "1 paket",
+        hargaSatuan: 0,
+        jumlah: 0,
+      },
+      {
+        rowKind: "item",
+        noLabel: "",
+        uraian: "a. Pembinaan Kompetisi",
+        subtitle:
+          "SNT 4 Minahasa Utara, SNT 5 Tidore Kepulauan, SNT 10 Kupang, SNT 15 Buton Tengah, SNT 16 Tebo, SNT 17 Tanjung Jabung Timur\nRincian kompetisi: lihat tabel di bawah",
+        qty: 180,
+        satuan: "pertemuan",
+        volumeLabel: "6 lokasi × 15 pertemuan × 2 lomba",
+        hargaSatuan: 700000,
+        jumlah: 126000000,
+      },
+      {
+        rowKind: "item",
+        noLabel: "",
+        uraian: "b. Biaya transport lokal",
+        qty: 180,
+        satuan: "pertemuan",
+        volumeLabel: "6 lokasi × 15 pertemuan × 2 lomba",
+        hargaSatuan: 150000,
+        jumlah: 27000000,
+      },
+    ],
+    competitionTable: {
+      title: "RINCIAN KOMPETISI YANG DIIKUTI — SNT WILAYAH 2",
+      rows: [
+        {
+          no: 1,
+          kompetisi: "OTN Koding (Lomba Membuat Game)",
+          sntPeserta:
+            "SNT 4 Minahasa Utara, SNT 5 Tidore Kepulauan, SNT 15 Buton Tengah, SNT 17 Tanjung Jabung Timur",
+          hasil: "Juara 1 (SNT 5 & SNT 17), Harapan 1 (SNT 4)",
+        },
+        {
+          no: 2,
+          kompetisi: "Fun Robotic",
+          sntPeserta: "SNT 16 Tebo",
+          hasil: "Juara 2",
+        },
+        {
+          no: 3,
+          kompetisi: "Ideathon",
+          sntPeserta: "SNT 17 Tanjung Jabung Timur (3 siswa)",
+          hasil: "Peserta",
+        },
+        {
+          no: 4,
+          kompetisi: "NEXA Business Plan Competition",
+          sntPeserta: "SNT 4 Minahasa Utara, SNT 10 Kupang, SNT 16 Tebo (2 siswa per SNT)",
+          hasil: "Semifinalis nasional jenjang SMA (3 dari 6 semifinalis)",
+        },
+        {
+          no: 5,
+          kompetisi: "IYRC China 2026 (Shenzhen) — Creative Design",
+          sntPeserta:
+            "SNT 10 Kupang (Nusantara Bot); SNT 5 Tidore Kepulauan, SNT 15 Buton Tengah & SNT 17 Tanjung Jabung Timur (Karhutla Bot)",
+          hasil: "Delegasi internasional, Desember 2026",
+        },
+      ],
+    },
+  },
+};
+
+export function getRoboticPackageKeyForRabCode(
+  rabCode?: string | null
+): RoboticPackageInvoiceKey | null {
+  const c = String(rabCode || "").trim().toLowerCase().replace(/^b\.?/, "");
+  if (c === "4a" || c === "4b" || c === "4c") return "B4_PELATIHAN";
+  if (c === "6a" || c === "6b") return "B6_KOMPETISI";
+  return null;
+}
+
+export function buildRoboticPackageInvoiceInput(
+  packageKey: RoboticPackageInvoiceKey,
+  overrides?: {
+    profile?: Partial<SntReportProfile>;
+    noInvoice?: string;
+    tanggal?: string;
+    ditagihkanKepada?: string;
+    alamatTagihan?: string;
+    program?: string;
+    ppnPct?: number;
+    bankName?: string;
+    bankAccount?: string;
+    bankHolder?: string;
+    catatan?: string;
+    kota?: string;
+    signerName?: string;
+    signerTitle?: string;
+  }
+): ModernInvoiceInput {
+  const preset = RE_PACKAGE_INVOICE_PRESETS[packageKey];
+  const profile = overrides?.profile;
+  return {
+    kopSurat: "robotic",
+    profile,
+    noInvoice: overrides?.noInvoice?.trim() || preset.defaultNoInvoice,
+    tanggal: overrides?.tanggal?.trim() || preset.defaultTanggal,
+    ditagihkanKepada:
+      overrides?.ditagihkanKepada?.trim() ||
+      profile?.namaYayasan?.trim() ||
+      "Yayasan Maleo Talenta Cendekia",
+    alamatTagihan:
+      overrides?.alamatTagihan?.trim() ||
+      profile?.alamatYayasanMaleo?.trim() ||
+      "Intermark Indonesia, Ruko Alfresco Dining No.8, Jalan Lingkar Timur, BSD City, Rawa Mekarjaya, Kec. Serpong, Kota Tangerang Selatan, Banten 15310",
+    program: overrides?.program?.trim() || preset.program,
+    items: preset.items,
+    competitionTable: preset.competitionTable,
+    ppnPct: Number(overrides?.ppnPct) || 0,
+    bankName: overrides?.bankName?.trim() || profile?.reBankName?.trim() || "BCA",
+    bankAccount: overrides?.bankAccount?.trim() || profile?.reBankAccount?.trim() || "704 082 7000",
+    bankHolder:
+      overrides?.bankHolder?.trim() ||
+      profile?.reBankHolder?.trim() ||
+      "PT Jully Tjindrawan Robotik",
+    catatan:
+      overrides?.catatan?.trim() ||
+      "Mohon cantumkan nomor invoice pada keterangan transfer.",
+    kota: overrides?.kota?.trim() || profile?.kotaPengesahan?.trim() || "Jakarta",
+    signerName:
+      overrides?.signerName?.trim() ||
+      profile?.ketuaTimPelaksana?.trim() ||
+      "Jully Tjindrawan, MBA",
+    signerTitle: overrides?.signerTitle?.trim() || "CEO, PT Jully Tjindrawan Robotik",
+  };
+}
+
+export function renderRoboticPackageInvoicePdfHtml(
+  packageKey: RoboticPackageInvoiceKey,
+  overrides?: Parameters<typeof buildRoboticPackageInvoiceInput>[1]
+): string {
+  const preset = RE_PACKAGE_INVOICE_PRESETS[packageKey];
+  const input = buildRoboticPackageInvoiceInput(packageKey, overrides);
+  const innerHtml = renderModernInvoiceHtml(input);
+  return wrapPrintableHtml(`Invoice ${input.noInvoice} — ${preset.title}`, innerHtml);
 }
 
 function wrapPrintableHtml(title: string, innerHtml: string): string {

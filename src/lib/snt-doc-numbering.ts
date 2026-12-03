@@ -4,6 +4,47 @@ import { KopSuratOption } from "./snt-report-templates";
 export type SntEntityCode = "MTC" | "LPD" | "RE";
 export type SntDocKind = "KW" | "INV";
 
+export interface KwitansiBookingRange {
+  start: number;
+  end: number;
+}
+
+export interface KwitansiRangeUsage {
+  start: number;
+  end: number;
+  capacity: number;
+  usedCount: number;
+  remainingCount: number;
+  usedNumbers: number[];
+  nextSeq: number | null;
+  isExhausted: boolean;
+}
+
+export const DEFAULT_KWITANSI_BOOKING_RANGE: KwitansiBookingRange = {
+  start: 120,
+  end: 180,
+};
+
+export const KWITANSI_BOOKING_START_KEY = "kwitansi_booking_start";
+export const KWITANSI_BOOKING_END_KEY = "kwitansi_booking_end";
+
+export function normalizeKwitansiBookingRange(
+  startInput?: number | string | null,
+  endInput?: number | string | null
+): KwitansiBookingRange {
+  const parsedStart = Number.parseInt(String(startInput ?? ""), 10);
+  const parsedEnd = Number.parseInt(String(endInput ?? ""), 10);
+  const start =
+    Number.isFinite(parsedStart) && parsedStart >= 1 && parsedStart <= 99999
+      ? parsedStart
+      : DEFAULT_KWITANSI_BOOKING_RANGE.start;
+  const end =
+    Number.isFinite(parsedEnd) && parsedEnd >= start && parsedEnd <= 99999
+      ? parsedEnd
+      : Math.max(start, DEFAULT_KWITANSI_BOOKING_RANGE.end);
+  return { start, end };
+}
+
 export const SNT_ENTITY_OPTIONS: Array<{
   code: SntEntityCode;
   kopSurat: KopSuratOption;
@@ -144,35 +185,37 @@ export function formatKwitansiNumber(
 /**
  * Menyelesaikan nomor kwitansi per baris agar selalu mengikuti format `KWT.YYYY.MM.DD.NNN`:
  * - Jika `explicitOrPrefix` sudah berbentuk `KWT.YYYY.MM.DD.NNN`, baris berikutnya menaikkan nomor urut.
- * - Jika berbentuk `KWT.YYYY.MM.DD`, melengkapi `.NNN`.
- * - Jika kosong atau memakai format garis miring lama (`KW/...` / `KWT/...`), otomatis membentuk `KWT.YYYY.MM.DD.NNN` dari tanggal.
+ * - Jika berbentuk `KWT.YYYY.MM.DD`, melengkapi `.NNN` mulai dari `baseStartSeq` (default 120 sesuai rentang booking).
+ * - Jika kosong atau memakai format garis miring lama (`KW/...` / `KWT/...`), otomatis membentuk `KWT.YYYY.MM.DD.NNN` mulai dari `baseStartSeq`.
  */
 export function resolveKwitansiNumberForRow(
   explicitOrPrefix?: string | null,
   dateInput?: Date | string | null,
-  rowIndex = 0
+  rowIndex = 0,
+  baseStartSeq = DEFAULT_KWITANSI_BOOKING_RANGE.start
 ): string {
   const raw = String(explicitOrPrefix || "").trim();
   const safeIdx = Math.max(0, Math.floor(rowIndex));
+  const safeStart = Math.max(1, Math.floor(Number(baseStartSeq) || DEFAULT_KWITANSI_BOOKING_RANGE.start));
 
   if (!raw || /^KWT?\//i.test(raw)) {
-    return formatKwitansiNumber(dateInput, safeIdx + 1);
+    return formatKwitansiNumber(dateInput, safeStart + safeIdx);
   }
 
   const fullDotMatch = raw.match(/^KWT\.(\d{4})\.(\d{2})\.(\d{2})\.(\d{1,5})$/i);
   if (fullDotMatch) {
-    const baseSeq = Number.parseInt(fullDotMatch[4], 10) || 1;
+    const baseSeq = Number.parseInt(fullDotMatch[4], 10) || safeStart;
     const nextSeq = String(baseSeq + safeIdx).padStart(3, "0");
     return `KWT.${fullDotMatch[1]}.${fullDotMatch[2]}.${fullDotMatch[3]}.${nextSeq}`;
   }
 
   const dateOnlyDotMatch = raw.match(/^KWT\.(\d{4})\.(\d{2})\.(\d{2})$/i);
   if (dateOnlyDotMatch) {
-    const nextSeq = String(safeIdx + 1).padStart(3, "0");
+    const nextSeq = String(safeStart + safeIdx).padStart(3, "0");
     return `KWT.${dateOnlyDotMatch[1]}.${dateOnlyDotMatch[2]}.${dateOnlyDotMatch[3]}.${nextSeq}`;
   }
 
-  return safeIdx === 0 ? raw : `${raw}.${String(safeIdx + 1).padStart(3, "0")}`;
+  return safeIdx === 0 ? raw : `${raw}.${String(safeStart + safeIdx).padStart(3, "0")}`;
 }
 
 /**
@@ -243,14 +286,155 @@ export function extractSeqFromSntDocNumber(
 }
 
 /**
+ * Menghitung pemakaian dan nomor kosong terkecil pada rentang booking kwitansi (mis. 120–180).
+ * Nomor di luar rentang (mis. kwitansi lama 020–086) diabaikan agar tidak mengganggu kuota booking.
+ * Nomor dalam rentang yang dibatalkan/dihapus otomatis tersedia kembali agar tidak membuang slot.
+ */
+export function computeKwitansiRangeUsage(
+  existingNumbers: string[],
+  range: KwitansiBookingRange = DEFAULT_KWITANSI_BOOKING_RANGE
+): KwitansiRangeUsage {
+  const normalized = normalizeKwitansiBookingRange(range.start, range.end);
+  const usedSet = new Set<number>();
+
+  for (const no of existingNumbers) {
+    const parsed = extractSeqFromSntDocNumber(no, "KW", "MTC");
+    if (parsed >= normalized.start && parsed <= normalized.end) {
+      usedSet.add(parsed);
+    }
+  }
+
+  let nextSeq: number | null = null;
+  for (let n = normalized.start; n <= normalized.end; n++) {
+    if (!usedSet.has(n)) {
+      nextSeq = n;
+      break;
+    }
+  }
+
+  const capacity = normalized.end - normalized.start + 1;
+  const usedCount = usedSet.size;
+  return {
+    start: normalized.start,
+    end: normalized.end,
+    capacity,
+    usedCount,
+    remainingCount: Math.max(0, capacity - usedCount),
+    usedNumbers: Array.from(usedSet).sort((a, b) => a - b),
+    nextSeq,
+    isExhausted: nextSeq === null,
+  };
+}
+
+export interface KwitansiRenumberCandidate {
+  id: string;
+  noKwitansi: string;
+  tanggal: Date | string;
+  createdAt?: Date | string | null;
+  perihal?: string | null;
+}
+
+export interface KwitansiRenumberChange {
+  id: string;
+  oldNoKwitansi: string;
+  newNoKwitansi: string;
+  oldSeq: number;
+  newSeq: number;
+  tanggal: string;
+  perihal: string;
+}
+
+export interface KwitansiRenumberPlan {
+  range: KwitansiBookingRange;
+  totalInRange: number;
+  changes: KwitansiRenumberChange[];
+  alreadyOrdered: boolean;
+}
+
+function toIsoDateKey(dateInput?: Date | string | null): string {
+  const { yyyy, mm, dd } = parseDatePartsSafe(dateInput);
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function toTimestampSafe(dateInput?: Date | string | null): number {
+  if (!dateInput) return 0;
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+/**
+ * Menyusun rencana penomoran ulang kwitansi secara kronologis (tanggal transaksi terawal -> terakhir)
+ * KHUSUS untuk kwitansi berformat KWT.YYYY.MM.DD.NNN yang berada di dalam rentang booking aktif.
+ * Kwitansi lama di luar rentang (mis. 020–086 atau KWC/...) tidak pernah diubah.
+ */
+export function planChronologicalKwitansiRenumber(
+  records: KwitansiRenumberCandidate[],
+  range: KwitansiBookingRange = DEFAULT_KWITANSI_BOOKING_RANGE
+): KwitansiRenumberPlan {
+  const normalized = normalizeKwitansiBookingRange(range.start, range.end);
+
+  const inRange = records
+    .map((rec) => {
+      const oldSeq = extractSeqFromSntDocNumber(rec.noKwitansi, "KW", "MTC");
+      return {
+        ...rec,
+        oldSeq,
+        isoDate: toIsoDateKey(rec.tanggal),
+        createdTs: toTimestampSafe(rec.createdAt),
+      };
+    })
+    .filter((rec) => rec.oldSeq >= normalized.start && rec.oldSeq <= normalized.end);
+
+  inRange.sort((a, b) => {
+    const byDate = a.isoDate.localeCompare(b.isoDate);
+    if (byDate !== 0) return byDate;
+    if (a.createdTs !== b.createdTs) return a.createdTs - b.createdTs;
+    if (a.oldSeq !== b.oldSeq) return a.oldSeq - b.oldSeq;
+    return a.id.localeCompare(b.id);
+  });
+
+  const changes: KwitansiRenumberChange[] = [];
+  inRange.forEach((rec, idx) => {
+    const newSeq = normalized.start + idx;
+    const newNoKwitansi = formatKwitansiNumber(rec.isoDate, newSeq);
+    if (rec.noKwitansi !== newNoKwitansi) {
+      changes.push({
+        id: rec.id,
+        oldNoKwitansi: rec.noKwitansi,
+        newNoKwitansi,
+        oldSeq: rec.oldSeq,
+        newSeq,
+        tanggal: rec.isoDate,
+        perihal: String(rec.perihal || "-"),
+      });
+    }
+  });
+
+  return {
+    range: normalized,
+    totalInRange: inRange.length,
+    changes,
+    alreadyOrdered: changes.length === 0,
+  };
+}
+
+/**
  * Menghitung nomor urut berikutnya untuk pasangan (Jenis Dokumen × Entitas)
  * berdasarkan daftar nomor yang sudah tersimpan di database.
+ * Bila `kwRange` diberikan untuk jenis KW, akan menghitung nomor kosong berikutnya dalam rentang booking
+ * (mengembalikan `0` bila kuota rentang sudah penuh).
  */
 export function computeNextSeqForEntity(
   existingNumbers: string[],
   kind: SntDocKind,
-  entity: SntEntityCode
+  entity: SntEntityCode,
+  kwRange?: KwitansiBookingRange
 ): number {
+  if (kind === "KW" && kwRange) {
+    const usage = computeKwitansiRangeUsage(existingNumbers, kwRange);
+    return usage.nextSeq ?? 0;
+  }
+
   let maxSeq = 0;
   for (const no of existingNumbers) {
     const parsed = extractSeqFromSntDocNumber(no, kind, entity);

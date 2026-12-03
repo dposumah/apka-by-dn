@@ -3,6 +3,7 @@ import {
   buildSwakelolaBkuMonths,
   buildSwakelolaRealisasiBundle,
   buildSwakelolaRekapPajak,
+  buildSwakelolaTaxEntryFromKwitansi,
   extractSwakelolaExpenses,
   getDefaultSwakelolaConfig,
 } from "../lib/snt-swakelola-reports";
@@ -71,6 +72,7 @@ const sampleCategories: SntRabCategoryRecord[] = [
             date: "2026-10-15",
             status: "APPROVED",
             realizationType: "PELAPORAN",
+            receiptUrl: "https://example.com/spj-atk.pdf",
             kwitansiRecord: { id: "k3", noKwitansi: "KWT.2026.10.15.001" },
           },
           {
@@ -81,6 +83,7 @@ const sampleCategories: SntRabCategoryRecord[] = [
             date: "2026-10-10",
             status: "APPROVED",
             realizationType: "REAL",
+            receiptUrl: "https://example.com/real-atk.jpg",
           },
         ],
       },
@@ -142,13 +145,16 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     expect(bkuMonths[0].saldoAkhir).toBe(589740000);
     expect(bkuMonths[0].rows.some((r) => r.noBukti === "PJK P")).toBe(true);
     expect(bkuMonths[0].closing.pajakBelumDisetor).toBe(540000);
+    const sepBelanja = bkuMonths[0].rows.find((r) => r.rowKind === "BELANJA");
+    expect(sepBelanja?.uraian).toBe("Honorarium Korwil September 2026 (A.3)");
+    expect(sepBelanja?.uraian).not.toContain("Admin");
 
     // Oktober carries over 589.740.000, - 24.268.320 + 2.404.969 (PJK P) - 2.404.969 (PJK S) = 565.471.680
     expect(bkuMonths[1].saldoAwal).toBe(589740000);
     expect(bkuMonths[1].saldoAkhir).toBe(565471680);
     expect(bkuMonths[1].rows.some((r) => r.noBukti === "NTPN-001")).toBe(true);
 
-    // Realisasi Anggaran 3 sheets (Tahap 1 = Sep-Nov, Tahap 2 = Des, Total = Sep-Des)
+    // Realisasi Anggaran 3 sheets (Tahap 1 mencakup Sep-Des agar kolom Desember tampil, Tahap 2 = Des, Total = Sep-Des)
     const realisasi = buildSwakelolaRealisasiBundle(
       expenses,
       budgetByCode,
@@ -156,10 +162,38 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
       config
     );
     expect(realisasi.tahap1.rows).toHaveLength(23);
-    expect(realisasi.tahap1.totalRealisasi).toBe(10800000 + 24268320);
+    expect(realisasi.tahap1.months.map((m) => m.label)).toEqual([
+      "September",
+      "Oktober",
+      "November",
+      "Desember",
+    ]);
+    expect(realisasi.tahap1.totalRealisasi).toBe(10800000 + 24268320 + 5400000);
     expect(realisasi.tahap1.totalByMonthPph21["2026-09"]).toBe(540000);
     expect(realisasi.tahap2.totalRealisasi).toBe(5400000);
     expect(realisasi.total.totalRealisasi).toBe(10800000 + 24268320 + 5400000);
+
+    // Format Realisasi Tanpa Pajak menyembunyikan kolom PPh 21 pada PDF dan Excel
+    const configNoTaxRealisasi = { ...config, realisasiTaxMode: "NON_TAX" as const };
+    const realisasiNoTax = buildSwakelolaRealisasiBundle(
+      expenses,
+      budgetByCode,
+      officialPaguTotal,
+      configNoTaxRealisasi
+    );
+    const realNoTaxHtml = renderSwakelolaRealisasiPdfHtml(
+      [realisasiNoTax.tahap1],
+      configNoTaxRealisasi
+    );
+    expect(realNoTaxHtml).toContain("(TANPA PAJAK)");
+    expect(realNoTaxHtml).toContain("<th>Desember</th>");
+    expect(realNoTaxHtml).not.toContain("PPh 21 September");
+    expect(realNoTaxHtml).not.toContain("PPh 21 Desember");
+    const realNoTaxWb = buildRealisasiWorkbook(realisasiNoTax, configNoTaxRealisasi);
+    const t1NoTaxSheet = realNoTaxWb.Sheets["Tahap 1"];
+    expect(t1NoTaxSheet["E6"]?.v).toBe("Realisasi Per Bulan");
+    expect(t1NoTaxSheet["H7"]?.v).toBe("Desember");
+    expect(t1NoTaxSheet["I6"]?.v).toBe("Jumlah Realisasi");
 
     // Rekap Pajak
     const pajakAll = buildSwakelolaRekapPajak(expenses, config, "ALL", false);
@@ -194,5 +228,134 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     const pajakHtml = renderSwakelolaRekapPajakPdfHtml(pajakAll, config);
     expect(pajakHtml).toContain("REKAPITULASI PAJAK");
     expect(pajakHtml).toContain("TOTAL PAJAK");
+
+    // PELAPORAN_SMART menggabungkan PELAPORAN (SPJ) + REAL beserta daftar receiptUrls
+    const smart = extractSwakelolaExpenses(sampleCategories, "PELAPORAN_SMART");
+    expect(smart.expenses).toHaveLength(4);
+    expect(smart.expenses.filter((e) => e.realizationType === "PELAPORAN")).toHaveLength(3);
+    expect(smart.expenses.filter((e) => e.realizationType === "REAL")).toHaveLength(1);
+    const smartBku = buildSwakelolaBkuMonths(smart.expenses, config);
+    const oktRows = smartBku[1].rows;
+    expect(oktRows.some((r) => r.realizationType === "REAL" && r.receiptUrls?.includes("https://example.com/real-atk.jpg"))).toBe(true);
+    expect(oktRows.some((r) => r.realizationType === "PELAPORAN" && r.receiptUrls?.includes("https://example.com/spj-atk.pdf"))).toBe(true);
+
+    // Format BKU Tanpa Pajak menyembunyikan PJK P, PJK S, dan Setor Pajak manual tanpa menghapus data pajak
+    const configWithManualTaxSetor = {
+      ...config,
+      bkuTaxMode: "NON_TAX" as const,
+      manualBkuEntries: [
+        ...config.manualBkuEntries,
+        {
+          id: "m-setor-1",
+          monthKey: "2026-09",
+          kind: "SETOR_PAJAK" as const,
+          tanggal: "2026-09-30",
+          noBukti: "PJK S",
+          uraian: "Setor PPh 21 Manual",
+          debit: 0,
+          kredit: 540000,
+        },
+      ],
+    };
+    const bkuNoTax = buildSwakelolaBkuMonths(expenses, configWithManualTaxSetor);
+    expect(bkuNoTax[0].bkuTaxMode).toBe("NON_TAX");
+    // September tanpa pajak: +600.000.000 - 10.800.000 = 589.200.000 (tanpa PJK P +540.000 & tanpa Setor Pajak manual)
+    expect(bkuNoTax[0].saldoAkhir).toBe(589200000);
+    expect(bkuNoTax[0].rows.some((r) => r.rowKind === "PAJAK_POTONG" || r.rowKind === "PAJAK_SETOR")).toBe(false);
+    expect(bkuNoTax[0].rows.some((r) => r.noBukti === "PJK S")).toBe(false);
+    expect(bkuNoTax[0].closing.pajakBelumDisetor).toBe(0);
+    // Oktober tanpa pajak: carries 589.200.000 - 24.268.320 = 564.931.680
+    expect(bkuNoTax[1].saldoAwal).toBe(589200000);
+    expect(bkuNoTax[1].saldoAkhir).toBe(564931680);
+    expect(bkuNoTax[1].rows.some((r) => r.noBukti === "NTPN-001")).toBe(false);
+
+    // PDF & Excel BKU Tanpa Pajak menyembunyikan baris Pajak yang belum disetor
+    const bkuNoTaxHtml = renderSwakelolaBkuPdfHtml(bkuNoTax, configWithManualTaxSetor);
+    expect(bkuNoTaxHtml).toContain("(TANPA PAJAK)");
+    expect(bkuNoTaxHtml).not.toContain("Pajak yang belum disetor");
+    const bkuNoTaxWb = buildBkuWorkbook(bkuNoTax, configWithManualTaxSetor);
+    expect(bkuNoTaxWb.SheetNames).toEqual(["BKU Sept", "BKU Okt", "BKU Nov", "BKU Des"]);
+
+    // Auto-sinkron pajak Kwitansi (mis. PPN 11% Inklusif / Eksklusif & PPh 21) ke BKU (PJK P)
+    expect(buildSwakelolaTaxEntryFromKwitansi(10000000, { taxMode: "NON_TAX", ppnPct: 11 })).toBeNull();
+    const autoPpnIncl = buildSwakelolaTaxEntryFromKwitansi(11100000, {
+      taxMode: "WITH_TAX",
+      ppnPct: 11,
+      ppnBasis: "INCLUSIVE",
+    });
+    expect(autoPpnIncl?.ppn).toBe(1100000);
+    expect(autoPpnIncl?.pph21).toBe(0);
+
+    const autoPpnAndPph21 = buildSwakelolaTaxEntryFromKwitansi(10000000, {
+      taxMode: "WITH_TAX",
+      ppnPct: 11,
+      ppnBasis: "EXCLUSIVE",
+      pphType: "PPH21",
+      pphPct: 5,
+    });
+    expect(autoPpnAndPph21?.ppn).toBe(1100000);
+    expect(autoPpnAndPph21?.pph21).toBe(500000);
+  });
+
+  it("uses PELAPORAN only (never merges REAL) for Pos B.3b Bantuan Sewa Rumah in PELAPORAN_SMART", () => {
+    const categoriesWithB3b: SntRabCategoryRecord[] = [
+      ...sampleCategories,
+      {
+        id: "cat-b-sewa",
+        name: "B. BIAYA NONPERSONEL",
+        items: [
+          {
+            id: "item-b3b",
+            code: "3b",
+            name: "Bantuan Sewa Rumah Fasilitator",
+            totalBudget: 48000000,
+            expenses: [
+              {
+                id: "exp-3b-pel-1",
+                rabItemId: "item-b3b",
+                amount: 2000000,
+                description: "Bantuan Sewa Rumah Buton Tengah Sep 2026",
+                date: "2026-09-30",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+                kwitansiRecord: { id: "k-3b-1", noKwitansi: "KWT.2026.09.30.120" },
+              },
+              {
+                id: "exp-3b-real-1",
+                rabItemId: "item-b3b",
+                amount: 850000,
+                description: "Sewa Kost Riil Kas Buton Tengah",
+                date: "2026-09-15",
+                status: "APPROVED",
+                realizationType: "REAL",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const smart = extractSwakelolaExpenses(categoriesWithB3b, "PELAPORAN_SMART");
+    const b3bSmart = smart.expenses.filter((e) => e.rabCode.toLowerCase() === "3b");
+    expect(b3bSmart).toHaveLength(1);
+    expect(b3bSmart[0].id).toBe("exp-3b-pel-1");
+    expect(b3bSmart[0].realizationType).toBe("PELAPORAN");
+    expect(b3bSmart[0].amount).toBe(2000000);
+
+    const config = getDefaultSwakelolaConfig();
+    const realisasi = buildSwakelolaRealisasiBundle(
+      smart.expenses,
+      smart.budgetByCode,
+      smart.officialPaguTotal,
+      config
+    );
+    const b3bRow = realisasi.total.rows.find((r) => r.code.toLowerCase() === "3b");
+    expect(b3bRow?.jumlahRealisasi).toBe(2000000);
+
+    // Mode REAL kas tetap menampilkan data REAL untuk rekonsiliasi kas internal
+    const realOnly = extractSwakelolaExpenses(categoriesWithB3b, "REAL");
+    const b3bReal = realOnly.expenses.filter((e) => e.rabCode.toLowerCase() === "3b");
+    expect(b3bReal).toHaveLength(1);
+    expect(b3bReal[0].amount).toBe(850000);
   });
 });

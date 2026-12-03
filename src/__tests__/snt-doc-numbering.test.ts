@@ -1,10 +1,14 @@
 import { describe, it, expect } from "vitest";
 import {
   buildDocumentRegisterCsv,
+  computeKwitansiRangeUsage,
   computeNextSeqForEntity,
+  DEFAULT_KWITANSI_BOOKING_RANGE,
   extractSeqFromSntDocNumber,
   formatKwitansiNumber,
   formatSntDocumentNumber,
+  normalizeKwitansiBookingRange,
+  planChronologicalKwitansiRenumber,
   renderDocumentRegisterPdfHtml,
   resolveEntityCodeFromKop,
   resolveEntityCodeFromOwner,
@@ -37,8 +41,100 @@ describe("snt-doc-numbering centralized entity register", () => {
       "KWT.2026.11.27.007"
     );
     expect(resolveKwitansiNumberForRow("KW/LPD/SNT-W2/001/XI/2026", "2026-11-26", 1)).toBe(
-      "KWT.2026.11.26.002"
+      "KWT.2026.11.26.121"
     );
+    expect(resolveKwitansiNumberForRow("", "2026-12-03", 0)).toBe(
+      "KWT.2026.12.03.120"
+    );
+  });
+
+  it("enforces booked kwitansi range 120..180, ignores legacy numbers, reuses freed gaps, and detects exhaustion", () => {
+    const legacyOnly = [
+      "KWC/MTC/2026.09.28.001",
+      "KWT.2026.10.31.020",
+      "KWT.2026.12.20.086",
+    ];
+    const initialUsage = computeKwitansiRangeUsage(legacyOnly, DEFAULT_KWITANSI_BOOKING_RANGE);
+    expect(initialUsage.start).toBe(120);
+    expect(initialUsage.end).toBe(180);
+    expect(initialUsage.capacity).toBe(61);
+    expect(initialUsage.usedCount).toBe(0);
+    expect(initialUsage.remainingCount).toBe(61);
+    expect(initialUsage.nextSeq).toBe(120);
+    expect(initialUsage.isExhausted).toBe(false);
+    expect(computeNextSeqForEntity(legacyOnly, "KW", "MTC", DEFAULT_KWITANSI_BOOKING_RANGE)).toBe(120);
+
+    // Gap reuse when 121 is cancelled while 120 and 122 remain used
+    const withGap = [...legacyOnly, "KWT.2026.12.03.120", "KWT.2026.12.03.122"];
+    const gapUsage = computeKwitansiRangeUsage(withGap, DEFAULT_KWITANSI_BOOKING_RANGE);
+    expect(gapUsage.usedCount).toBe(2);
+    expect(gapUsage.remainingCount).toBe(59);
+    expect(gapUsage.nextSeq).toBe(121);
+
+    // Full exhaustion (all 61 numbers 120..180 used)
+    const full = Array.from({ length: 61 }, (_, i) => `KWT.2026.12.03.${120 + i}`);
+    const fullUsage = computeKwitansiRangeUsage(full, DEFAULT_KWITANSI_BOOKING_RANGE);
+    expect(fullUsage.usedCount).toBe(61);
+    expect(fullUsage.remainingCount).toBe(0);
+    expect(fullUsage.nextSeq).toBeNull();
+    expect(fullUsage.isExhausted).toBe(true);
+    expect(computeNextSeqForEntity(full, "KW", "LPD", DEFAULT_KWITANSI_BOOKING_RANGE)).toBe(0);
+
+    // Expanded range resumes smoothly at 181
+    const expanded = normalizeKwitansiBookingRange(120, 200);
+    const expandedUsage = computeKwitansiRangeUsage(full, expanded);
+    expect(expandedUsage.capacity).toBe(81);
+    expect(expandedUsage.nextSeq).toBe(181);
+    expect(expandedUsage.isExhausted).toBe(false);
+  });
+
+  it("plans chronological renumbering strictly inside booked range 120..180 without touching legacy kwitansi", () => {
+    const records = [
+      // Legacy records outside 120..180 must be ignored
+      { id: "leg-1", noKwitansi: "KWC/MTC/2026.09.28.001", tanggal: "2026-09-28", perihal: "Legacy 1" },
+      { id: "leg-2", noKwitansi: "KWT.2026.10.31.086", tanggal: "2026-10-31", perihal: "Legacy 2" },
+      // Booked records created out of chronological order
+      { id: "k-oct", noKwitansi: "KWT.2026.10.03.120", tanggal: "2026-10-03", createdAt: "2026-12-03T10:00:00Z", perihal: "Transaksi 3 Okt" },
+      { id: "k-sep", noKwitansi: "KWT.2026.09.30.121", tanggal: "2026-09-30", createdAt: "2026-12-04T08:00:00Z", perihal: "Transaksi 30 Sep" },
+      { id: "k-nov", noKwitansi: "KWT.2026.11.05.125", tanggal: "2026-11-05", createdAt: "2026-12-04T09:00:00Z", perihal: "Transaksi 5 Nov (ada celah)" },
+    ];
+
+    const plan = planChronologicalKwitansiRenumber(records, DEFAULT_KWITANSI_BOOKING_RANGE);
+    expect(plan.totalInRange).toBe(3);
+    expect(plan.alreadyOrdered).toBe(false);
+    expect(plan.changes).toHaveLength(3);
+
+    expect(plan.changes[0]).toMatchObject({
+      id: "k-sep",
+      oldNoKwitansi: "KWT.2026.09.30.121",
+      newNoKwitansi: "KWT.2026.09.30.120",
+      newSeq: 120,
+    });
+    expect(plan.changes[1]).toMatchObject({
+      id: "k-oct",
+      oldNoKwitansi: "KWT.2026.10.03.120",
+      newNoKwitansi: "KWT.2026.10.03.121",
+      newSeq: 121,
+    });
+    expect(plan.changes[2]).toMatchObject({
+      id: "k-nov",
+      oldNoKwitansi: "KWT.2026.11.05.125",
+      newNoKwitansi: "KWT.2026.11.05.122",
+      newSeq: 122,
+    });
+
+    // Running again on the already reordered records produces zero changes
+    const afterRecords = [
+      records[0],
+      records[1],
+      { ...records[3], noKwitansi: "KWT.2026.09.30.120" },
+      { ...records[2], noKwitansi: "KWT.2026.10.03.121" },
+      { ...records[4], noKwitansi: "KWT.2026.11.05.122" },
+    ];
+    const secondPlan = planChronologicalKwitansiRenumber(afterRecords, DEFAULT_KWITANSI_BOOKING_RANGE);
+    expect(secondPlan.totalInRange).toBe(3);
+    expect(secondPlan.alreadyOrdered).toBe(true);
+    expect(secondPlan.changes).toHaveLength(0);
   });
 
   it("keeps sequence counters monotonic for KWT.YYYY.MM.DD.NNN and independent per entity for Invoice", () => {

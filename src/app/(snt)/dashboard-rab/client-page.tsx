@@ -6,16 +6,20 @@ import { Badge } from '@/components/ui/badge'
 import { getExpenseReceiptUrls, renderReceiptAttachmentPagesHtml } from '@/lib/expense-receipts'
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
+  DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
   formatMonthPeriodId,
   isSlipHonorariumRabCode,
+  KwitansiTaxConfig,
   renderModernInvoiceHtml,
   renderModernKuitansiHtml,
   renderSlipHonorariumHtml,
   resolveBrandKopTheme,
   resolvePersonnelRoleFromRab,
 } from '@/lib/snt-brand-kop'
+import { KwitansiTaxControls } from '@/components/snt/KwitansiTaxControls'
 import { resolveEntityCodeFromKop } from '@/lib/snt-doc-numbering'
+import { isPrimaryRabCategory, isIotRabCategory, isUnbudgetedRabCategory } from '@/lib/snt-rab-scope'
 import type { KopSuratOption } from '@/lib/snt-report-templates'
 import { DeleteExpenseButton } from './DeleteExpenseButton'
 import Link from 'next/link'
@@ -52,6 +56,13 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
   const [printInvoice, setPrintInvoice] = useState(false)
   const [printKwitansi, setPrintKwitansi] = useState(false)
   const [selectedKop, setSelectedKop] = useState<KopSuratOption>('maleo')
+  const [kwitansiTax, setKwitansiTax] = useState<KwitansiTaxConfig>({
+    taxMode: 'NON_TAX',
+    ppnPct: 0,
+    ppnBasis: 'EXCLUSIVE',
+    pphType: 'NONE',
+    pphPct: 0,
+  })
   
   const [inputNoUrut, setInputNoUrut] = useState("")
   const [inputInvoiceNoUrut, setInputInvoiceNoUrut] = useState("")
@@ -106,6 +117,23 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
   const [newCatName, setNewCatName] = useState('')
   const [isSavingCat, setIsSavingCat] = useState(false)
   const [reportCategory, setReportCategory] = useState<any>(null)
+  const [showUnbudgetedSection, setShowUnbudgetedSection] = useState(false)
+
+  const primaryCategories = data?.primaryCategories || (data?.categories || []).filter((c: any) => isPrimaryRabCategory(c.name))
+  const iotCategories = data?.iotCategories || (data?.categories || []).filter((c: any) => isIotRabCategory(c.name))
+  const unbudgetedCategories = data?.unbudgetedCategories || (data?.categories || []).filter((c: any) => isUnbudgetedRabCategory(c.name))
+  const iotSummary = data?.iotSummary || {
+    categoryCount: iotCategories.length,
+    totalBudget: iotCategories.reduce((s: number, c: any) => s + (c.budget || 0), 0),
+    totalRealized: iotCategories.reduce((s: number, c: any) => s + (c.realized || 0), 0),
+    totalRemaining: iotCategories.reduce((s: number, c: any) => s + ((c.budget || 0) - (c.realized || 0)), 0),
+  }
+  const unbudgetedSummary = data?.unbudgetedSummary || {
+    categoryCount: unbudgetedCategories.length,
+    totalRealized: unbudgetedCategories.reduce((s: number, c: any) => s + (c.realized || 0), 0),
+    totalRealCount: unbudgetedCategories.reduce((s: number, c: any) => s + (c.items || []).reduce((acc: number, it: any) => acc + (it.realCount || 0), 0), 0),
+  }
+  const primaryExpenses = (expenses || []).filter((exp: any) => isPrimaryRabCategory(exp.rabItem?.category?.name))
 
   const openEditModal = (expense: any) => {
     setEditData({
@@ -151,7 +179,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
     setItemModalMode('create')
     setItemFormData({
       id: '',
-      categoryId: defaultCategoryId || (data?.categories?.[0]?.id || ''),
+      categoryId: defaultCategoryId || (primaryCategories?.[0]?.id || data?.categories?.[0]?.id || ''),
       code: '',
       name: '',
       volume: '',
@@ -326,7 +354,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
           { komponen: 'Pajak / potongan lainnya', qty: '-', pendapatan: 0, potongan: 0, keterangan: '-' },
         ],
         catatan: fasil?.lokasiSNT ? `Lokasi SNT: ${fasil.lokasiSNT}` : `${expense.rabItem?.code || ''} - ${expense.rabItem?.name || ''}`,
-        disiapkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+        disiapkanOleh: DEFAULT_SLIP_ADMIN_NAME,
       });
     }
     return renderModernKuitansiHtml({
@@ -334,6 +362,11 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
       noKwitansi: record.noKwitansi || '-',
       sudahTerimaDari: record.owner || theme.entityName || 'Yayasan Maleo Talenta Cendekia',
       amount: Number(expense.amount) || 0,
+      taxMode: kwitansiTax.taxMode,
+      ppnPct: kwitansiTax.ppnPct,
+      ppnBasis: kwitansiTax.ppnBasis,
+      pphType: kwitansiTax.pphType,
+      pphPct: kwitansiTax.pphPct,
       untukPembayaran: record.perihal || expense.description || '-',
       rabCode: expense.rabItem?.code || undefined,
       showRabCode: Boolean(expense.rabItem?.code),
@@ -749,8 +782,11 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
       {viewMode === 'COMPARE' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <Card className="border-slate-200 shadow-sm">
-            <CardHeader className="pb-2"><CardTitle className="text-xs text-slate-500 font-medium">Total Anggaran RAB</CardTitle></CardHeader>
-            <CardContent><p className="text-xl font-bold text-slate-900">{formatCurrency(data.totalBudget)}</p></CardContent>
+            <CardHeader className="pb-2"><CardTitle className="text-xs text-slate-500 font-medium">Total Anggaran RAB Utama</CardTitle></CardHeader>
+            <CardContent>
+              <p className="text-xl font-bold text-slate-900">{formatCurrency(data.totalBudget)}</p>
+              <p className="text-[11px] text-slate-500 mt-1">Khusus Kategori A &amp; B</p>
+            </CardContent>
           </Card>
           <Card className="border-emerald-200 bg-emerald-50/40 shadow-sm">
             <CardHeader className="pb-2"><CardTitle className="text-xs text-emerald-800 font-semibold">Realisasi Real (Kas Aktual)</CardTitle></CardHeader>
@@ -783,8 +819,11 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <Card className="border-slate-200 shadow-sm">
-            <CardHeader className="pb-2"><CardTitle className="text-sm text-slate-500 font-medium">Total Anggaran RAB</CardTitle></CardHeader>
-            <CardContent><p className="text-2xl font-bold text-slate-900">{formatCurrency(data.totalBudget)}</p></CardContent>
+            <CardHeader className="pb-2"><CardTitle className="text-sm text-slate-500 font-medium">Total Anggaran RAB Utama</CardTitle></CardHeader>
+            <CardContent>
+              <p className="text-2xl font-bold text-slate-900">{formatCurrency(data.totalBudget)}</p>
+              <p className="text-xs text-slate-500 mt-1">Khusus Kategori A &amp; B</p>
+            </CardContent>
           </Card>
           <Card className="border-slate-200 shadow-sm">
             <CardHeader className="pb-2">
@@ -814,13 +853,18 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
 
       {/* Category Breakdown & Item Management */}
       <div className="space-y-6">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xl font-bold text-slate-900">Rincian Anggaran Per Kategori & Item</h2>
-          <span className="text-xs text-slate-500">Klik "Lihat Rincian Item" untuk melihat, mengedit, atau menambah item anggaran</span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900">Rincian Anggaran RAB Utama (Kategori A &amp; B)</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Total anggaran dan pelaporan di dashboard ini khusus RAB Utama (Biaya Personel &amp; Biaya Nonpersonel).
+            </p>
+          </div>
+          <span className="text-xs text-slate-500">Klik &quot;Kelola Rincian Item&quot; untuk melihat, mengedit, atau menambah item anggaran</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
-          {data.categories.map((cat: any) => {
+          {primaryCategories.map((cat: any) => {
             const isExpanded = expandedCategories[cat.id]
             const activeCatRealized = viewMode === 'REAL' ? cat.realized : (cat.realizedTemplate ?? cat.realized)
             const activeCatRemaining = cat.budget - activeCatRealized
@@ -1110,12 +1154,123 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
             )
           })}
         </div>
+
+        {/* Dedicated IoT RAB Link Banner (D, E, F) */}
+        {iotCategories.length > 0 && (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
+                <Cpu className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm font-bold text-indigo-950">
+                    RAB &amp; Pengeluaran IoT Dikelola Terpisah ({iotSummary.categoryCount} Kategori: D, E, F)
+                  </h3>
+                  <Badge className="bg-indigo-100 text-indigo-800 border-indigo-200 text-[10px]">
+                    Di Luar RAB Utama
+                  </Badge>
+                </div>
+                <p className="text-xs text-indigo-900/80 mt-1">
+                  Pagu IoT: <span className="font-semibold">{formatCurrency(iotSummary.totalBudget)}</span> · Realisasi: <span className="font-semibold">{formatCurrency(iotSummary.totalRealized)}</span> · Sisa: <span className="font-semibold">{formatCurrency(iotSummary.totalRemaining)}</span>. Tidak dimasukkan ke total RAB Utama maupun laporan SPJ Swakelola.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/alat-bahan-iot?tab=rab-iot"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg text-xs font-semibold shadow-xs transition-colors shrink-0"
+            >
+              <Cpu className="w-4 h-4" />
+              <span>Buka RAB &amp; Pengeluaran IoT</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        )}
+
+        {/* Optional Collapsible Non-Report Box for Category C (Unbudgeted) */}
+        {unbudgetedCategories.length > 0 && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowUnbudgetedSection((prev) => !prev)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-100/80 transition-colors"
+            >
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-200 text-slate-700 font-bold text-xs">
+                  C
+                </span>
+                <span className="text-sm font-semibold text-slate-800">
+                  Catatan Pengeluaran Lain-lain (Unbudgeted)
+                </span>
+                <Badge variant="outline" className="text-[10px] bg-white text-slate-600 border-slate-300">
+                  Tidak Masuk Total RAB &amp; Laporan
+                </Badge>
+                <span className="text-xs text-slate-500">
+                  ({unbudgetedSummary.totalRealCount || 0} transaksi · {formatCurrency(unbudgetedSummary.totalRealized || 0)})
+                </span>
+              </div>
+              {showUnbudgetedSection ? (
+                <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+              )}
+            </button>
+
+            {showUnbudgetedSection && (
+              <div className="p-4 pt-2 border-t border-slate-200 space-y-3 bg-white">
+                <p className="text-xs text-slate-500">
+                  Kategori ini hanya disimpan sebagai catatan operasional internal dan dikecualikan dari total pagu, realisasi RAB Utama, Laporan Pengeluaran, maupun Pelaporan Swakelola.
+                </p>
+                {unbudgetedCategories.map((cat: any) => (
+                  <div key={cat.id} className="border border-slate-200 rounded-lg overflow-hidden">
+                    <div className="bg-slate-50 px-3 py-2 flex items-center justify-between gap-2 border-b">
+                      <span className="text-xs font-bold text-slate-800">{cat.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setReportCategory(cat)}
+                        className="inline-flex items-center gap-1 text-[11px] text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-medium px-2 py-1 rounded"
+                      >
+                        <FileText className="w-3 h-3" />
+                        <span>Lihat Rekap</span>
+                      </button>
+                    </div>
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50/50 text-slate-500 uppercase border-b text-[10px]">
+                        <tr>
+                          <th className="px-3 py-2">Kode</th>
+                          <th className="px-3 py-2">Uraian Item</th>
+                          <th className="px-3 py-2 text-right">Realisasi Tercatat</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {(cat.items || []).map((item: any) => (
+                          <tr key={item.id}>
+                            <td className="px-3 py-2 font-mono text-slate-500">{item.code}</td>
+                            <td className="px-3 py-2 font-medium text-slate-800">{item.name}</td>
+                            <td className="px-3 py-2 text-right font-semibold text-slate-700">
+                              {formatCurrency(item.realized || 0)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Recent Expenses Table */}
       <Card className="border-slate-200 shadow-sm">
         <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <CardTitle>Riwayat Pengeluaran Terbaru</CardTitle>
+          <div>
+            <CardTitle>Riwayat Pengeluaran Terbaru (RAB Utama)</CardTitle>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Menampilkan transaksi kategori A &amp; B. Pengeluaran IoT dapat dikelola pada menu Alat &amp; Bahan IoT.
+            </p>
+          </div>
           <div className="flex gap-1.5">
             {(['ALL', 'REAL', 'PELAPORAN'] as const).map((t) => (
               <button
@@ -1152,7 +1307,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
                 </tr>
               </thead>
               <tbody>
-                {expenses
+                {primaryExpenses
                   .filter((exp: any) =>
                     recentTypeFilter === 'ALL'
                       ? true
@@ -1551,6 +1706,14 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
                 </div>
 
                 {/* Status / Form Kwitansi */}
+                {printKwitansi && (
+                  <KwitansiTaxControls
+                    title="Mode Pajak Kwitansi"
+                    value={kwitansiTax}
+                    onChange={setKwitansiTax}
+                    compact
+                  />
+                )}
                 {printKwitansi && (
                   hasExistingKw && !isUnlockedKwitansi ? (
                     <div className="p-3.5 border border-emerald-200 bg-emerald-50/60 rounded-lg space-y-2.5">

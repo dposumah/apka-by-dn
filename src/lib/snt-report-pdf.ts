@@ -2,9 +2,11 @@ import { formatCurrency, terbilangRupiah } from "./format";
 import { getExpenseReceiptUrls, renderReceiptAttachmentPagesHtml } from "./expense-receipts";
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
+  DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
   formatMonthPeriodId,
   isSlipHonorariumRabCode,
+  KwitansiTaxConfig,
   renderBrandKopHtml,
   renderModernKuitansiHtml,
   renderSlipHonorariumHtml,
@@ -1176,6 +1178,7 @@ export function renderStandaloneKwitansiPdfHtml(input: {
   kotaPengesahan: string;
   includeReceipts: boolean;
   profile?: Partial<SntReportProfile>;
+  kwitansiTax?: KwitansiTaxConfig;
 }): string {
   const pagesHtml = input.items
     .map((item, idx) => {
@@ -1223,7 +1226,7 @@ export function renderStandaloneKwitansiPdfHtml(input: {
               },
             ],
             catatan: item.fasilitator?.lokasiSNT ? `Lokasi SNT: ${item.fasilitator.lokasiSNT}` : item.rabLabel,
-            disiapkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+            disiapkanOleh: DEFAULT_SLIP_ADMIN_NAME,
           })
         : renderModernKuitansiHtml({
             kopSurat: input.kopSurat,
@@ -1231,6 +1234,11 @@ export function renderStandaloneKwitansiPdfHtml(input: {
             noKwitansi: item.noKwitansi,
             sudahTerimaDari: item.sudahTerimaDari,
             amount: item.amount,
+            taxMode: input.kwitansiTax?.taxMode,
+            ppnPct: input.kwitansiTax?.ppnPct,
+            ppnBasis: input.kwitansiTax?.ppnBasis,
+            pphType: input.kwitansiTax?.pphType,
+            pphPct: input.kwitansiTax?.pphPct,
             untukPembayaran: item.perihal,
             rabCode: item.rabLabel || undefined,
             showRabCode: Boolean(item.rabLabel),
@@ -1238,7 +1246,14 @@ export function renderStandaloneKwitansiPdfHtml(input: {
             tanggal: item.tanggal,
             penerimaDisplay: item.penerima,
             penerimaRole: "Yang menerima,",
-            dibuatOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
+            dibuatOleh:
+              (item.rabCode || "").trim().toLowerCase() === "3b" ||
+              (item.rabLabel || "").toLowerCase().includes("3b") ||
+              (item.perihal || "").toLowerCase().includes("sewa rumah")
+                ? item.penerima?.trim() && item.penerima.trim() !== "-"
+                  ? item.penerima.trim()
+                  : "........................................"
+                : DEFAULT_ROBOTIC_PREPARER_LABEL,
           });
 
       return `
