@@ -152,6 +152,7 @@ export function EvidenceDocsTab({
   const [a4IncludeTandaTerima, setA4IncludeTandaTerima] = useState<boolean>(true);
   const [a4IncludeSlipGaji, setA4IncludeSlipGaji] = useState<boolean>(true);
   const [a4IncludeKwitansi, setA4IncludeKwitansi] = useState<boolean>(false);
+  const [a4IncludeSignatures, setA4IncludeSignatures] = useState<boolean>(true);
   const [a4KwitansiTax, setA4KwitansiTax] = useState<KwitansiTaxConfig>({
     taxMode: "NON_TAX",
     ppnPct: 0,
@@ -777,6 +778,7 @@ export function EvidenceDocsTab({
           tanggalCetak: a4TanggalCetak,
           kwitansiTax: a4KwitansiTax,
           slipDisiapkanOleh: a4SlipDisiapkanOleh,
+          includeSignatures: a4IncludeSignatures,
         };
         const res = await saveSntReportDraft({
           templateCode,
@@ -923,6 +925,7 @@ export function EvidenceDocsTab({
           includeSlipGaji: a4IncludeSlipGaji,
           slipDisiapkanOleh: a4SlipDisiapkanOleh,
           includeKwitansi: a4IncludeKwitansi,
+          includeSignatures: a4IncludeSignatures,
           kwitansiTax: a4KwitansiTax,
           kwitansiStartSeq: nextBookedSeq,
           kwitansiNumbersByRow,
@@ -979,6 +982,7 @@ export function EvidenceDocsTab({
             includeSlipGaji: a4IncludeSlipGaji,
             slipDisiapkanOleh: a4SlipDisiapkanOleh,
             includeKwitansi: a4IncludeKwitansi,
+            includeSignatures: a4IncludeSignatures,
             kwitansiTax: a4KwitansiTax,
             kwitansiStartSeq: monthStartSeq,
             kwitansiNumbersByRow,
@@ -1038,6 +1042,7 @@ export function EvidenceDocsTab({
           includeSlipGaji: a4IncludeSlipGaji,
           slipDisiapkanOleh: a4SlipDisiapkanOleh,
           includeKwitansi: a4IncludeKwitansi,
+          includeSignatures: a4IncludeSignatures,
           kwitansiTax: a4KwitansiTax,
           kwitansiStartSeq: nextBookedSeq,
           kwitansiNumbersByRow: combinedKwitansiNumbersByRow,
@@ -1123,7 +1128,16 @@ export function EvidenceDocsTab({
           },
           includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
           prependPagesHtml: sewaIncludeKontrak
-            ? [buildSewaRumahContractPageHtml({ ...locSewa, recipientMode: currentDraft.recipientMode }, profile)]
+            ? [
+                buildSewaRumahContractPageHtml(
+                  { ...locSewa, recipientMode: currentDraft.recipientMode },
+                  profile,
+                  {
+                    fasilitators,
+                    includeSignatures: currentDraft.includeSignatures !== false,
+                  }
+                ),
+              ]
             : undefined,
         };
       });
@@ -1132,13 +1146,24 @@ export function EvidenceDocsTab({
         targetLocs.length === 1
           ? `Bantuan Sewa Rumah Fasilitator — ${targetLocs[0].label}`
           : "Bantuan Sewa Rumah Fasilitator — Per Lokasi SNT (6 Lokasi)";
-      openHtmlWindow(renderMultiBundleGenericEvidencePdfHtml(bundles, profile, title));
+      openHtmlWindow(
+        renderMultiBundleGenericEvidencePdfHtml(bundles, profile, title, fasilitators)
+      );
       return;
     }
 
     const prependPagesHtml =
       activeRabCode === "3b" && sewaIncludeKontrak
-        ? [buildSewaRumahContractPageHtml({ ...activeSewaDraft, recipientMode: currentDraft.recipientMode }, profile)]
+        ? [
+            buildSewaRumahContractPageHtml(
+              { ...activeSewaDraft, recipientMode: currentDraft.recipientMode },
+              profile,
+              {
+                fasilitators,
+                includeSignatures: currentDraft.includeSignatures !== false,
+              }
+            ),
+          ]
         : undefined;
 
     const html = renderGenericEvidencePdfHtml({
@@ -1147,6 +1172,7 @@ export function EvidenceDocsTab({
       profile,
       includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
       prependPagesHtml,
+      fasilitators,
     });
     openHtmlWindow(html);
   };
@@ -1595,6 +1621,57 @@ export function EvidenceDocsTab({
                 )}
               </div>
 
+              {/* Opsi Tanda Tangan Digital (aktif default; Slip Gaji tetap elektronik tanpa TTD) */}
+              {(() => {
+                const isSigChecked =
+                  activeRabCode === "4"
+                    ? a4IncludeSignatures
+                    : currentDraft.includeSignatures !== false;
+                const fasilSigCount = fasilitators.filter((f) => Boolean(f.ttdUrl)).length;
+                const profileSigCount = [
+                  profile.ttdKetuaYayasanUrl,
+                  profile.ttdKorwilUrl,
+                  profile.ttdAdminUrl,
+                ].filter(Boolean).length;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-teal-200/70">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-teal-950 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={isSigChecked}
+                        onChange={(e) => {
+                          if (activeRabCode === "4") {
+                            setA4IncludeSignatures(e.target.checked);
+                          } else {
+                            updateCurrentDraft((p) => ({
+                              ...p,
+                              includeSignatures: e.target.checked,
+                            }));
+                          }
+                        }}
+                        className="accent-teal-700 w-3.5 h-3.5"
+                      />
+                      <span>Sertakan TTD Digital</span>
+                      <span className="text-[11px] font-normal text-teal-800/80">
+                        (Kwitansi, Tanda Terima &amp; Kontrak Sewa; Slip Gaji tetap elektronik)
+                      </span>
+                    </label>
+                    <div className="flex items-center gap-1.5 text-[10px]">
+                      {fasilSigCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold border border-emerald-200">
+                          {fasilSigCount} TTD Fasil siap
+                        </span>
+                      )}
+                      {profileSigCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-semibold border border-sky-200">
+                          {profileSigCount} TTD Profil siap
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* ==================== KOTAK 2: PILIHAN MODE PERIODE CETAK (PER BULAN / SEMUA PISAH / SEMUA GABUNGAN) ==================== */}
               <div className="pt-2.5 border-t border-teal-200/70 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1795,7 +1872,12 @@ export function EvidenceDocsTab({
                         const nextMonth = e.target.value;
                         setA4Month(nextMonth);
                         const saved = evidenceDrafts[`EVIDENCE_HONOR_FASIL_${a4PricingMode}_${nextMonth}`] as
-                          | { tanggalCetak?: string; kwitansiTax?: KwitansiTaxConfig; slipDisiapkanOleh?: string }
+                          | {
+                              tanggalCetak?: string;
+                              kwitansiTax?: KwitansiTaxConfig;
+                              slipDisiapkanOleh?: string;
+                              includeSignatures?: boolean;
+                            }
                           | undefined;
                         if (saved?.tanggalCetak) {
                           setA4TanggalCetak(saved.tanggalCetak);
@@ -1808,6 +1890,9 @@ export function EvidenceDocsTab({
                         }
                         if (saved?.slipDisiapkanOleh !== undefined) {
                           setA4SlipDisiapkanOleh(saved.slipDisiapkanOleh);
+                        }
+                        if (typeof saved?.includeSignatures === "boolean") {
+                          setA4IncludeSignatures(saved.includeSignatures);
                         }
                       }}
                       className="w-full h-9 px-2.5 rounded-md border border-slate-200 bg-white text-xs font-semibold"
@@ -2513,6 +2598,7 @@ export function EvidenceDocsTab({
                                 currentDraft.signerTitle && currentDraft.signerTitle !== "Direktur"
                                   ? currentDraft.signerTitle
                                   : "CEO, PT Jully Tjindrawan Robotik",
+                              includeSignatures: currentDraft.includeSignatures !== false,
                             });
                             openHtmlWindow(html);
                           }}

@@ -26,12 +26,14 @@ import {
   renderSlipHonorariumPdfDocumentHtml,
 } from "../lib/snt-brand-kop";
 import {
+  buildSewaRumahContractPageHtml,
   getRoboticPackageKeyForRabCode,
   RE_PACKAGE_INVOICE_PRESETS,
   renderGenericEvidencePdfHtml,
   renderMonthlyFacilitatorHonorPdfHtml,
   renderRoboticPackageInvoicePdfHtml,
   renderSewaRumahPdfHtml,
+  resolveDigitalSignatureUrl,
 } from "../lib/snt-evidence-pdf";
 import {
   buildDefaultRabPosDraft,
@@ -1140,5 +1142,243 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     );
     expect(b6bRes.matches).toHaveLength(1);
     expect(b6bRes.coveredByFullPosSpj).toBe(true);
+  });
+
+  it("integrates digital signatures into Pos A.4 (Kwitansi & Tanda Terima only), Pos B.3b, and profile signers while keeping Slip Honorarium unsigned", () => {
+    const baseProfile = getDefaultSntReportProfile();
+    const profileWithSigs = {
+      ...baseProfile,
+      ttdKetuaYayasanUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/ketua.png",
+      ttdKorwilUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/korwil.png",
+      ttdAdminUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/admin.png",
+    };
+
+    const fasilitators: SntFasilitatorRecord[] = [
+      {
+        id: "f-agung",
+        namaLengkap: "Agung Ramadhan",
+        lokasiSNT: "Kab. Buton Tengah",
+        bankName: "BRI",
+        bankAccount: "111",
+        npwpNik: "111",
+        ttdUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/agung.png",
+      },
+      {
+        id: "f-hanif",
+        namaLengkap: "Muh. Hanifudin H, S.Pd",
+        lokasiSNT: "Kab. Buton Tengah",
+        bankName: "BRI",
+        bankAccount: "222",
+        npwpNik: "222",
+        ttdUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/hanif.png",
+      },
+      {
+        id: "f-chindra",
+        namaLengkap: "Chindra Saputra, S.Kom., M.S.I.",
+        lokasiSNT: "Kab. Tebo",
+        bankName: "BRI",
+        bankAccount: "333",
+        npwpNik: "333",
+        ttdUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/chindra.png",
+      },
+    ];
+
+    // 1. Resolver checks
+    expect(
+      resolveDigitalSignatureUrl("Agung Ramadhan", { fasilitators, profile: profileWithSigs })
+    ).toBe(fasilitators[0].ttdUrl);
+    expect(
+      resolveDigitalSignatureUrl("Chindra Saputra", { fasilitators, profile: profileWithSigs })
+    ).toBe(fasilitators[2].ttdUrl);
+    expect(
+      resolveDigitalSignatureUrl(BLANK_SIGNATURE_LINE, { fasilitators, profile: profileWithSigs })
+    ).toBeUndefined();
+    expect(
+      resolveDigitalSignatureUrl("Agung Ramadhan", {
+        fasilitators,
+        profile: profileWithSigs,
+        includeSignatures: false,
+      })
+    ).toBeUndefined();
+
+    // 2. Pos A.4: Kwitansi & Tanda Terima render facilitator signatures, Slip Honorarium stays unsigned
+    const a4Sheet = {
+      monthKey: "2026-10",
+      monthLabel: "Oktober 2026",
+      pricingMode: "RAB_SATUAN" as const,
+      rows: [
+        {
+          id: "r1",
+          nama: "Agung Ramadhan",
+          lokasi: "Kab. Buton Tengah",
+          locationId: "buton-tengah",
+          jpIntra: 0,
+          jpEkstra: 0,
+          totalJP: 0,
+          hargaSatuanReal: SNT_RAB_HONOR_FASIL_UNIT_PRICE,
+          totalHonor: SNT_RAB_HONOR_FASIL_UNIT_PRICE,
+          totalTransport: 0,
+          status: "RAB_SATUAN",
+        },
+        {
+          id: "r2",
+          nama: "Muh. Hanifudin H, S.Pd",
+          lokasi: "Kab. Buton Tengah",
+          locationId: "buton-tengah",
+          jpIntra: 0,
+          jpEkstra: 0,
+          totalJP: 0,
+          hargaSatuanReal: SNT_RAB_HONOR_FASIL_UNIT_PRICE,
+          totalHonor: SNT_RAB_HONOR_FASIL_UNIT_PRICE,
+          totalTransport: 0,
+          status: "RAB_SATUAN",
+        },
+      ],
+      totalJpIntra: 0,
+      totalJpEkstra: 0,
+      totalJP: 0,
+      totalHonor: SNT_RAB_HONOR_FASIL_UNIT_PRICE * 2,
+      totalTransport: 0,
+    };
+
+    const a4SignedHtml = renderMonthlyFacilitatorHonorPdfHtml({
+      sheet: a4Sheet,
+      profile: baseProfile,
+      fasilitators,
+      kopSuratOverride: "maleo",
+      includeTransportColumn: false,
+      recipientMode: "MANUAL",
+      tanggalCetak: "2026-10-31",
+      includeTandaTerima: true,
+      includeSlipGaji: false,
+      includeKwitansi: true,
+      includeSignatures: true,
+    });
+    expect(a4SignedHtml).toContain(fasilitators[0].ttdUrl!);
+    expect(a4SignedHtml).toContain(fasilitators[1].ttdUrl!);
+    expect(a4SignedHtml).toContain('data-signature-img="true"');
+
+    // Slip Honorarium alone MUST NOT contain any signature image
+    const a4SlipOnlyHtml = renderMonthlyFacilitatorHonorPdfHtml({
+      sheet: a4Sheet,
+      profile: profileWithSigs,
+      fasilitators,
+      kopSuratOverride: "maleo",
+      includeTransportColumn: false,
+      recipientMode: "MANUAL",
+      tanggalCetak: "2026-10-31",
+      includeTandaTerima: false,
+      includeSlipGaji: true,
+      includeKwitansi: false,
+      includeSignatures: true,
+    });
+    expect(a4SlipOnlyHtml).not.toContain('data-signature-img="true"');
+    expect(a4SlipOnlyHtml).not.toContain(fasilitators[0].ttdUrl!);
+
+    // Toggle OFF or BLANK mode omits all signature images
+    const a4UnsignedHtml = renderMonthlyFacilitatorHonorPdfHtml({
+      sheet: a4Sheet,
+      profile: profileWithSigs,
+      fasilitators,
+      kopSuratOverride: "maleo",
+      includeTransportColumn: false,
+      recipientMode: "MANUAL",
+      tanggalCetak: "2026-10-31",
+      includeTandaTerima: true,
+      includeSlipGaji: false,
+      includeKwitansi: true,
+      includeSignatures: false,
+    });
+    expect(a4UnsignedHtml).not.toContain('data-signature-img="true"');
+
+    const a4BlankHtml = renderMonthlyFacilitatorHonorPdfHtml({
+      sheet: a4Sheet,
+      profile: baseProfile,
+      fasilitators,
+      kopSuratOverride: "maleo",
+      includeTransportColumn: false,
+      recipientMode: "BLANK",
+      tanggalCetak: "2026-10-31",
+      includeTandaTerima: true,
+      includeSlipGaji: false,
+      includeKwitansi: true,
+      includeSignatures: true,
+    });
+    expect(a4BlankHtml).not.toContain('data-signature-img="true"');
+
+    // 3. Pos B.3b: Kontrak Sewa PIHAK KEDUA + Tanda Terima + Kwitansi render facilitator signature
+    const sewaDraft = {
+      ...getDefaultSewaRumahDraft(),
+      recipientMode: "MANUAL" as const,
+      namaPemilik: "Bapak Pemilik Rumah",
+      namaFasilitator: "Chindra Saputra, S.Kom., M.S.I.",
+      lokasiSnt: "Kab. Tebo",
+    };
+    const kontrakSigned = buildSewaRumahContractPageHtml(sewaDraft, baseProfile, {
+      fasilitators,
+      includeSignatures: true,
+    });
+    expect(kontrakSigned).toContain(fasilitators[2].ttdUrl!);
+
+    const kontrakUnsigned = buildSewaRumahContractPageHtml(sewaDraft, baseProfile, {
+      fasilitators,
+      includeSignatures: false,
+    });
+    expect(kontrakUnsigned).not.toContain('data-signature-img="true"');
+
+    const b3bGenericDraft = {
+      ...buildDefaultRabPosDraft("3b", baseProfile),
+      recipientMode: "MANUAL" as const,
+      tandaTerimaPenerima: "Chindra Saputra, S.Kom., M.S.I.",
+      includeDaftarTandaTerima: true,
+      includeKwitansi: true,
+      includeSignatures: true,
+      items: [
+        {
+          id: "sewa-tebo-1",
+          tanggal: "2026-10-31",
+          lokasi: "Kab. Tebo",
+          uraian: "Bantuan Sewa Rumah Fasilitator SNT Kab. Tebo — Oktober 2026",
+          penerima: "Chindra Saputra, S.Kom., M.S.I.",
+          volume: 1,
+          satuan: "bulan",
+          hargaSatuan: 1200000,
+          nominal: 1200000,
+        },
+      ],
+    };
+    const b3bHtml = renderGenericEvidencePdfHtml({
+      type: "SEWA_RUMAH",
+      draft: b3bGenericDraft,
+      profile: profileWithSigs,
+      includeKwitansiSlips: true,
+      fasilitators,
+    });
+    expect(b3bHtml).toContain(fasilitators[2].ttdUrl!);
+    expect(b3bHtml).toContain(profileWithSigs.ttdKetuaYayasanUrl);
+
+    // 4. Optional profile signatures on Robotic Package Invoice & Pos A.5 Admin
+    const reInvoiceSigned = renderRoboticPackageInvoicePdfHtml("B4_PELATIHAN", {
+      profile: profileWithSigs,
+      includeSignatures: true,
+    });
+    expect(reInvoiceSigned).toContain(profileWithSigs.ttdKorwilUrl);
+
+    const a5Draft = {
+      ...buildDefaultRabPosDraft("5", profileWithSigs),
+      includeDaftarTandaTerima: true,
+      includeKwitansi: true,
+      includeSlipGaji: false,
+      includeSignatures: true,
+    };
+    const a5SignedHtml = renderGenericEvidencePdfHtml({
+      type: "SLIP_HONORARIUM",
+      draft: a5Draft,
+      profile: profileWithSigs,
+      includeKwitansiSlips: true,
+      fasilitators,
+    });
+    expect(a5SignedHtml).toContain(profileWithSigs.ttdAdminUrl);
+    expect(a5SignedHtml).toContain(profileWithSigs.ttdKetuaYayasanUrl);
   });
 });

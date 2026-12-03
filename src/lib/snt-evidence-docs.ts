@@ -427,6 +427,7 @@ export interface GenericEvidenceDraft {
   includeSlipGaji?: boolean;
   includeKwitansi?: boolean;
   includeReceiptAttachments?: boolean;
+  includeSignatures?: boolean;
   tandaTerimaDibayarkanOleh?: string;
   tandaTerimaPenerima?: string;
   slipNamaPenerima?: string;

@@ -633,6 +633,7 @@ model Fasilitator {
   pangkatGolongan   String?
   lokasiSNT         String?
   ktpUrl            String?
+  ttdUrl            String?
 
   userId String? @unique
   user   User?   @relation(fields: [userId], references: [id])

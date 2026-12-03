@@ -201,6 +201,7 @@ export async function getSntReportWorkspaceData() {
           pendidikan: true,
           jenisTugas: true,
           ktpUrl: true,
+          ttdUrl: true,
           bankName: true,
           bankAccount: true,
           npwpNik: true,

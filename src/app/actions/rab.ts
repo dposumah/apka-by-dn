@@ -484,6 +484,7 @@ export async function createFasilitator(data: any) {
         pangkatGolongan: data.pangkatGolongan || null,
         lokasiSNT: data.lokasiSNT || null,
       ktpUrl: data.ktpUrl || null,
+      ttdUrl: data.ttdUrl || null,
         besaranTransport: data.besaranTransport !== undefined ? parseFloat(data.besaranTransport) : 120000,
       jarakPPKm: data.jarakPPKm !== undefined ? parseFloat(data.jarakPPKm) : 0,
       userId: userId,
@@ -566,6 +567,7 @@ export async function createFasilitator(data: any) {
       pangkatGolongan: data.pangkatGolongan || null,
         lokasiSNT: data.lokasiSNT || null,
       ktpUrl: data.ktpUrl !== undefined ? data.ktpUrl : undefined,
+      ttdUrl: data.ttdUrl !== undefined ? data.ttdUrl : undefined,
       jenisTugas: data.jenisTugas || currentFasil?.jenisTugas || 'INTRAKURIKULER',
         besaranTransport: data.besaranTransport !== undefined ? parseFloat(data.besaranTransport) : currentFasil?.besaranTransport ?? 120000,
         jarakPPKm: data.jarakPPKm !== undefined ? parseFloat(data.jarakPPKm) : currentFasil?.jarakPPKm ?? 0,
@@ -575,6 +577,7 @@ export async function createFasilitator(data: any) {
   revalidatePath('/fasilitator')
   revalidatePath('/fasilitator/' + id)
   revalidatePath('/portal')
+  revalidatePath('/laporan-paket')
   return updated
 }
 

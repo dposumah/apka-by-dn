@@ -26,6 +26,8 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
   const [nip, setNip] = useState(initialData?.nipNuptk || '')
   const [ktpUrl, setKtpUrl] = useState(initialData?.ktpUrl || '')
   const [uploadingKtp, setUploadingKtp] = useState(false)
+  const [ttdUrl, setTtdUrl] = useState(initialData?.ttdUrl || '')
+  const [uploadingTtd, setUploadingTtd] = useState(false)
 
   const [statusKepegawaian, setStatusKepegawaian] = useState(initialData?.statusKepegawaian || 'Non-ASN')
 
@@ -53,6 +55,25 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
       await alert(err.message || 'Terjadi kesalahan saat unggah KTP')
     } finally {
       setUploadingKtp(false)
+    }
+  }
+
+  const handleTtdUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Ukuran file tanda tangan maksimal 5 MB')
+      return
+    }
+    setUploadingTtd(true)
+    try {
+      const url = await uploadFileClient(file, 'signatures')
+      setTtdUrl(url)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Terjadi kesalahan saat unggah TTD'
+      await alert(msg)
+    } finally {
+      setUploadingTtd(false)
     }
   }
 
@@ -89,6 +110,7 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
       defaultJPEkstra: fd.get('defaultJPEkstra') ? parseInt(fd.get('defaultJPEkstra') as string) : 4,
       jenisTugas: fd.get('jenisTugas') as string || 'INTRAKURIKULER',
       ktpUrl: ktpUrl,
+      ttdUrl: ttdUrl || null,
     }
 
     try {
@@ -304,6 +326,57 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
               <div className="flex items-center gap-2">
                 <Input type="file" accept="image/*" disabled={uploadingKtp} onChange={handleKtpUpload} className="max-w-xs" />
                 {uploadingKtp && <span className="text-sm text-slate-500">Mengunggah...</span>}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 md:col-span-2 border p-4 rounded-md bg-teal-50/40 border-teal-200 mt-4">
+            <Label>Tanda Tangan Digital (TTD Fasilitator)</Label>
+            <p className="text-xs text-slate-600 mb-2">
+              Unggah gambar TTD berlatar transparan (PNG direkomendasikan, maks 5MB). Otomatis digunakan saat cetak Kwitansi &amp; Tanda Terima Pos A.4 serta Pos B.3b.
+            </p>
+            {ttdUrl ? (
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="bg-white border border-slate-200 rounded-md p-2 flex items-center justify-center min-w-[140px] h-[72px]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={ttdUrl}
+                    alt="Pratinjau TTD Fasilitator"
+                    className="max-h-[58px] max-w-[180px] object-contain"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <label className="inline-flex items-center px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold cursor-pointer">
+                    {uploadingTtd ? 'Mengunggah...' : 'Ganti TTD'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={uploadingTtd}
+                      onChange={handleTtdUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="text-rose-700 border-rose-200 hover:bg-rose-50"
+                    onClick={() => setTtdUrl('')}
+                  >
+                    Hapus TTD
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  disabled={uploadingTtd}
+                  onChange={handleTtdUpload}
+                  className="max-w-xs bg-white"
+                />
+                {uploadingTtd && <span className="text-sm text-slate-500">Mengunggah TTD...</span>}
               </div>
             )}
           </div>

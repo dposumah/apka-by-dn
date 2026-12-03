@@ -149,6 +149,10 @@ export interface SntReportProfile {
   maleoBankName?: string;
   maleoBankAccount?: string;
   maleoBankHolder?: string;
+  // Tanda Tangan Digital Opsional (PNG transparan) untuk penandatangan selain Fasilitator
+  ttdKetuaYayasanUrl?: string;
+  ttdKorwilUrl?: string;
+  ttdAdminUrl?: string;
 }
 
 export function getDefaultSntReportProfile(): SntReportProfile {
@@ -190,6 +194,9 @@ export function getDefaultSntReportProfile(): SntReportProfile {
     maleoBankName: "BANK MANDIRI",
     maleoBankAccount: "",
     maleoBankHolder: "MALEO TALENTA CENDEKIA",
+    ttdKetuaYayasanUrl: "",
+    ttdKorwilUrl: "",
+    ttdAdminUrl: "",
   };
 }
 
@@ -294,6 +301,7 @@ export interface SntFasilitatorRecord {
   pendidikan?: string | null;
   jenisTugas?: string | null;
   ktpUrl?: string | null;
+  ttdUrl?: string | null;
   bankName?: string | null;
   bankAccount?: string | null;
   npwpNik?: string | null;

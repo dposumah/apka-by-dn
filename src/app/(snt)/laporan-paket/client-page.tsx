@@ -17,6 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatCurrency } from "@/lib/format";
+import { uploadFileClient } from "@/lib/upload-client";
 import { saveSntReportDraft } from "@/app/actions/snt-reports";
 import {
   computeKwitansiAuditSummary,
@@ -80,6 +81,9 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
   const [profile, setProfile] = useState<SntReportProfile>(initialData.profile);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
+  const [uploadingSigKey, setUploadingSigKey] = useState<
+    "ttdKetuaYayasanUrl" | "ttdKorwilUrl" | "ttdAdminUrl" | null
+  >(null);
 
   const [draftRecords, setDraftRecords] = useState<DraftRecordItem[]>(initialData.drafts || []);
 
@@ -203,7 +207,8 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
     );
   };
 
-  const handleSaveProfile = async () => {
+  const handleSaveProfile = async (overrideProfile?: SntReportProfile) => {
+    const nextProfile = overrideProfile || profile;
     setIsSavingProfile(true);
     setProfileMsg(null);
     try {
@@ -211,7 +216,7 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
         templateCode: "PROFILE",
         periodKey: "GLOBAL",
         title: "Profil Global Paket Laporan SNT Wilayah 2",
-        content: profile as unknown as Record<string, unknown>,
+        content: nextProfile as unknown as Record<string, unknown>,
       });
       if (!res.success) {
         setProfileMsg(`Gagal menyimpan profil: ${res.error}`);
@@ -641,7 +646,7 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
                   type="button"
                   size="sm"
                   disabled={isSavingProfile}
-                  onClick={handleSaveProfile}
+                  onClick={() => handleSaveProfile()}
                   className="bg-blue-600 hover:bg-blue-700 text-white text-xs gap-1.5"
                 >
                   {isSavingProfile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
@@ -934,6 +939,103 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
                         placeholder="MALEO TALENTA CENDEKIA"
                         className="h-8 text-xs"
                       />
+                    </div>
+                  </div>
+
+                  {/* Slot Unggah TTD Digital Opsional (Ketua Yayasan, Korwil, Tenaga Administrasi) */}
+                  <div className="pt-3 mt-2 border-t border-slate-200 space-y-2.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-900">
+                      Tanda Tangan Digital Opsional (Ketua Yayasan, Korwil &amp; Admin)
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Unggah PNG transparan (opsional). Otomatis ditempelkan pada Kwitansi, Tanda Terima, dan Invoice sesuai penandatangan saat opsi Sertakan TTD Digital aktif. TTD Fasilitator dikelola di menu Data Fasilitator.
+                    </p>
+                    <div className="space-y-2">
+                      {(
+                        [
+                          {
+                            key: "ttdKetuaYayasanUrl" as const,
+                            label: `Ketua Yayasan (${profile.ketuaYayasanMaleo || "Mutiara Hikma Mahendradatta, BBA., MBA."})`,
+                          },
+                          {
+                            key: "ttdKorwilUrl" as const,
+                            label: `Koordinator Wilayah / Ketua Tim (${profile.koordinatorWilayah || "Jully Tjindrawan, MBA"})`,
+                          },
+                          {
+                            key: "ttdAdminUrl" as const,
+                            label: "Tenaga Administrasi (Galvin Amaris Limbrawan)",
+                          },
+                        ] as const
+                      ).map((slot) => {
+                        const url = profile[slot.key] || "";
+                        const isUploading = uploadingSigKey === slot.key;
+                        return (
+                          <div
+                            key={slot.key}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-semibold text-slate-800 truncate">
+                                {slot.label}
+                              </div>
+                              {url ? (
+                                <div className="mt-1 bg-white border border-slate-200 rounded px-2 py-1 inline-flex items-center justify-center h-[48px] min-w-[110px]">
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={url}
+                                    alt={slot.label}
+                                    className="max-h-[40px] max-w-[140px] object-contain"
+                                  />
+                                </div>
+                              ) : (
+                                <div className="text-[10px] text-slate-400">Belum ada TTD terunggah</div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <label className="inline-flex items-center px-2.5 py-1 rounded-md border border-teal-300 bg-white hover:bg-teal-50 text-[11px] font-semibold text-teal-900 cursor-pointer">
+                                {isUploading ? "Mengunggah..." : url ? "Ganti" : "Unggah TTD"}
+                                <input
+                                  type="file"
+                                  accept="image/png,image/jpeg,image/webp"
+                                  disabled={isUploading}
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const file = e.target.files?.[0];
+                                    e.target.value = "";
+                                    if (!file) return;
+                                    setUploadingSigKey(slot.key);
+                                    try {
+                                      const uploadedUrl = await uploadFileClient(file, "signatures");
+                                      const updated = { ...profile, [slot.key]: uploadedUrl };
+                                      setProfile(updated);
+                                      await handleSaveProfile(updated);
+                                    } catch (err: unknown) {
+                                      setProfileMsg(
+                                        err instanceof Error ? err.message : "Gagal mengunggah TTD."
+                                      );
+                                    } finally {
+                                      setUploadingSigKey(null);
+                                    }
+                                  }}
+                                />
+                              </label>
+                              {url && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const updated = { ...profile, [slot.key]: "" };
+                                    setProfile(updated);
+                                    await handleSaveProfile(updated);
+                                  }}
+                                  className="px-2 py-1 rounded-md border border-rose-200 bg-white hover:bg-rose-50 text-[11px] font-semibold text-rose-700"
+                                >
+                                  Hapus
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>

@@ -21,6 +21,7 @@ import {
   renderMaleoTandaTerimaHtml,
   renderModernInvoiceHtml,
   renderModernKuitansiHtml,
+  renderSignatureBoxHtml,
   renderSlipHonorariumHtml,
   resolveBrandKopTheme,
   resolvePersonnelRoleFromRab,
@@ -68,6 +69,108 @@ function renderKop(kop: KopSuratOption, profile?: Partial<SntReportProfile>): st
   return renderBrandKopHtml(kop, profile);
 }
 
+function normalizeSignerName(name?: string | null): string {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+function stripSignerTitles(normalizedName: string): string {
+  return normalizedName
+    .split(",")[0]
+    .replace(/\b(dr|ir|h|hj|prof|drs|dra)\.?\s+/gi, "")
+    .trim();
+}
+
+export function resolveDigitalSignatureUrl(
+  signerName: string | null | undefined,
+  options?: {
+    fasilitators?: SntFasilitatorRecord[];
+    profile?: Partial<SntReportProfile>;
+    includeSignatures?: boolean;
+  }
+): string | undefined {
+  if (options?.includeSignatures === false) return undefined;
+  const raw = String(signerName || "").trim();
+  if (!raw || raw.includes("....") || raw === "-") return undefined;
+
+  const normalized = normalizeSignerName(raw);
+  const fasils = options?.fasilitators || [];
+
+  // 1. Exact match against Fasilitator
+  const exactFasil = fasils.find(
+    (f) => f.ttdUrl && normalizeSignerName(f.namaLengkap) === normalized
+  );
+  if (exactFasil?.ttdUrl) return exactFasil.ttdUrl;
+
+  // 2. Unambiguous match without academic titles
+  const strippedTarget = stripSignerTitles(normalized);
+  if (strippedTarget.length >= 4) {
+    const partialMatches = fasils.filter((f) => {
+      if (!f.ttdUrl) return false;
+      const fNorm = normalizeSignerName(f.namaLengkap);
+      const fStripped = stripSignerTitles(fNorm);
+      return (
+        fStripped.length >= 4 &&
+        (fStripped === strippedTarget ||
+          fNorm.includes(strippedTarget) ||
+          normalized.includes(fStripped))
+      );
+    });
+    if (partialMatches.length === 1 && partialMatches[0].ttdUrl) {
+      return partialMatches[0].ttdUrl;
+    }
+  }
+
+  const profile = options?.profile;
+
+  // 3. Ketua Yayasan (Maleo)
+  if (profile?.ttdKetuaYayasanUrl) {
+    const ketuaNorm = normalizeSignerName(profile.ketuaYayasanMaleo);
+    const ketuaStripped = stripSignerTitles(ketuaNorm);
+    if (
+      (ketuaNorm && normalized === ketuaNorm) ||
+      (ketuaStripped.length >= 4 && normalized.includes(ketuaStripped)) ||
+      normalized.includes("mutiara hikma")
+    ) {
+      return profile.ttdKetuaYayasanUrl;
+    }
+  }
+
+  // 4. Koordinator Wilayah / Ketua Tim / Robotic Explorer
+  if (profile?.ttdKorwilUrl) {
+    const korwilCandidates = [
+      normalizeSignerName(profile.koordinatorWilayah),
+      normalizeSignerName(profile.ketuaTimPelaksana),
+    ].filter(Boolean);
+    const matchesKorwil = korwilCandidates.some((k) => {
+      const ks = stripSignerTitles(k);
+      return normalized === k || (ks.length >= 4 && normalized.includes(ks));
+    });
+    if (matchesKorwil || normalized.includes("jully tjindrawan")) {
+      return profile.ttdKorwilUrl;
+    }
+  }
+
+  // 5. Tenaga Administrasi
+  if (profile?.ttdAdminUrl) {
+    const adminCandidates = [
+      normalizeSignerName(profile.bagianAdministrasi),
+      normalizeSignerName(DEFAULT_SLIP_ADMIN_NAME),
+    ].filter(Boolean);
+    const matchesAdmin = adminCandidates.some((a) => {
+      const as = stripSignerTitles(a);
+      return normalized === a || (as.length >= 4 && normalized.includes(as));
+    });
+    if (matchesAdmin || normalized.includes("galvin amaris")) {
+      return profile.ttdAdminUrl;
+    }
+  }
+
+  return undefined;
+}
+
 function renderKwitansiSlipHtml(params: {
   kopSurat: KopSuratOption;
   profile?: Partial<SntReportProfile>;
@@ -89,6 +192,9 @@ function renderKwitansiSlipHtml(params: {
   penerimaRole: string;
   penerimaJabatan?: string;
   dibuatOleh?: string;
+  dibuatOlehSignatureUrl?: string | null;
+  disetujuiOlehSignatureUrl?: string | null;
+  penerimaSignatureUrl?: string | null;
 }): string {
   return renderModernKuitansiHtml({
     kopSurat: params.kopSurat,
@@ -111,6 +217,9 @@ function renderKwitansiSlipHtml(params: {
     penerimaRole: params.penerimaRole,
     penerimaJabatan: params.penerimaJabatan,
     dibuatOleh: params.dibuatOleh,
+    dibuatOlehSignatureUrl: params.dibuatOlehSignatureUrl,
+    disetujuiOlehSignatureUrl: params.disetujuiOlehSignatureUrl,
+    penerimaSignatureUrl: params.penerimaSignatureUrl,
   });
 }
 
@@ -127,6 +236,7 @@ export interface MonthlyFacilitatorHonorPdfInput {
   includeSlipGaji?: boolean;
   slipDisiapkanOleh?: string;
   includeKwitansi?: boolean;
+  includeSignatures?: boolean;
   kwitansiTax?: KwitansiTaxConfig;
   kwitansiStartSeq?: number;
   kwitansiNumbersByRow?: Record<number, string>;
@@ -155,6 +265,13 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
   const includeTandaTerima = input.includeTandaTerima ?? true;
   const emitSlipGaji = input.includeSlipGaji ?? Boolean(input.includeIndividualKwitansi);
   const emitKwitansi = Boolean(input.includeKwitansi);
+  const includeSignatures = input.includeSignatures ?? true;
+  const fasilList = input.fasilitators || [];
+  const sigOpts = { fasilitators: fasilList, profile, includeSignatures };
+  const activeKopTheme = resolveBrandKopTheme(activeKop, profile);
+  const ketuaYayasanName =
+    profile.ketuaYayasanMaleo?.trim() || "Mutiara Hikma Mahendradatta, BBA., MBA.";
+  const ketuaSignatureUrl = resolveDigitalSignatureUrl(ketuaYayasanName, sigOpts);
 
   const resolveRowBulanFraction = (r: MonthlyHonorReceiptSheet["rows"][number]) => {
     if (typeof r.bulanFraction === "number" && r.bulanFraction > 0) return r.bulanFraction;
@@ -194,6 +311,9 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
         bankAccount: input.bankAccount,
         bankHolder: input.bankHolder,
         kota: profile.kotaPengesahan || "Jakarta",
+        dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(profile.bagianAdministrasi, sigOpts),
+        disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+        signerSignatureUrl: resolveDigitalSignatureUrl(activeKopTheme.defaultSignerName, sigOpts),
       })
     : "";
 
@@ -215,7 +335,6 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
   const slipDisiapkanOleh =
     input.slipDisiapkanOleh !== undefined ? input.slipDisiapkanOleh : "";
 
-  const fasilList = input.fasilitators || [];
   const slipPages: string[] = emitSlipGaji
     ? sheet.rows.map((r, idx) => {
         const matchedFasil =
@@ -284,6 +403,7 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
   const kwitansiPages: string[] = emitKwitansi
     ? sheet.rows.map((r, idx) => {
         const displayName = resolveRecipientDisplay(recipientMode, r.nama);
+        const fasilSigUrl = resolveDigitalSignatureUrl(displayName, sigOpts);
         const frac = resolveRowBulanFraction(r);
         const blnNote = isRabSatuan && frac !== 1 ? ` (${formatBulanFractionLabel(frac)})` : "";
         const kwtNo = resolveRowKwitansiNo(idx);
@@ -306,17 +426,22 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           penerimaDisplay: displayName,
           penerimaRole: "Yang menerima,",
           dibuatOleh: displayName,
+          dibuatOlehSignatureUrl: fasilSigUrl,
+          disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+          penerimaSignatureUrl: fasilSigUrl,
         });
       })
     : [];
 
   const tandaTerimaPayer =
     input.dibayarkanOleh?.trim() || DEFAULT_ROBOTIC_PREPARER_LABEL;
+  const tandaTerimaPayerSigUrl = resolveDigitalSignatureUrl(tandaTerimaPayer, sigOpts);
   const tandaTerimaDate = tanggalCetak || monthMeta?.defaultDate || "2026-10-31";
 
   const tandaTerimaPages: string[] = includeTandaTerima
     ? sheet.rows.map((r) => {
         const displayName = resolveRecipientDisplay(recipientMode, r.nama);
+        const fasilSigUrl = resolveDigitalSignatureUrl(displayName, sigOpts);
         const frac = resolveRowBulanFraction(r);
         const bulanLabel = formatBulanFractionLabel(frac);
         const items: Array<{ deskripsi: string; total: number }> = [
@@ -341,6 +466,8 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           items,
           dibayarkanOleh: tandaTerimaPayer,
           diterimaOleh: displayName,
+          dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
+          diterimaOlehSignatureUrl: fasilSigUrl,
           catatan: `Lokasi SNT: ${r.lokasi}`,
         });
       })
@@ -384,10 +511,19 @@ export function renderMultiMonthFacilitatorHonorPdfHtml(
 
 export function buildSewaRumahContractPageHtml(
   draft: SewaRumahContractDraft,
-  profile: SntReportProfile
+  profile: SntReportProfile,
+  options?: {
+    fasilitators?: SntFasilitatorRecord[];
+    includeSignatures?: boolean;
+  }
 ): string {
   const pemilikDisplay = resolveRecipientDisplay(draft.recipientMode, draft.namaPemilik);
   const fasilDisplay = resolveRecipientDisplay(draft.recipientMode, draft.namaFasilitator);
+  const fasilSigUrl = resolveDigitalSignatureUrl(fasilDisplay, {
+    fasilitators: options?.fasilitators,
+    profile,
+    includeSignatures: options?.includeSignatures ?? true,
+  });
   const totalKontrak = (Number(draft.jumlahBulan) || 0) * (Number(draft.tarifPerBulan) || 0);
   const months =
     draft.daftarBulan && draft.daftarBulan.length > 0
@@ -426,7 +562,11 @@ export function buildSewaRumahContractPageHtml(
           </td>
           <td style="width:50%">
             <div class="sign-role">PIHAK KEDUA,<br/>${esc(profile.namaYayasan)} / Fasilitator</div>
-            <div class="sign-space"></div>
+            ${
+              fasilSigUrl
+                ? renderSignatureBoxHtml(fasilSigUrl, 54)
+                : `<div class="sign-space"></div>`
+            }
             <div class="sign-name">${esc(fasilDisplay)}</div>
           </td>
         </tr>
@@ -438,13 +578,21 @@ export function renderSewaRumahPdfHtml(input: {
   draft: SewaRumahContractDraft;
   profile: SntReportProfile;
   includeMonthlyKwitansi: boolean;
+  fasilitators?: SntFasilitatorRecord[];
+  includeSignatures?: boolean;
 }): string {
-  const { draft, profile, includeMonthlyKwitansi } = input;
+  const { draft, profile, includeMonthlyKwitansi, fasilitators } = input;
+  const includeSignatures = input.includeSignatures ?? true;
+  const sigOpts = { fasilitators, profile, includeSignatures };
   const sudahTerimaDari =
     profile.kopSurat === "maleo" ? "Yayasan Maleo Talenta Cendekia" : profile.namaYayasan;
   const pemilikDisplay = resolveRecipientDisplay(draft.recipientMode, draft.namaPemilik);
   const fasilDisplay = resolveRecipientDisplay(draft.recipientMode, draft.namaFasilitator);
-  const totalKontrak = (Number(draft.jumlahBulan) || 0) * (Number(draft.tarifPerBulan) || 0);
+  const pemilikSigUrl = resolveDigitalSignatureUrl(pemilikDisplay, sigOpts);
+  const ketuaSigUrl = resolveDigitalSignatureUrl(
+    profile.ketuaYayasanMaleo || "Mutiara Hikma Mahendradatta, BBA., MBA.",
+    sigOpts
+  );
 
   const months =
     draft.daftarBulan && draft.daftarBulan.length > 0
@@ -472,52 +620,24 @@ export function renderSewaRumahPdfHtml(input: {
             penerimaDisplay: pemilikDisplay,
             penerimaRole: "Pemilik / Pengelola Rumah (Penerima),",
             dibuatOleh: pemilikDisplay,
+            dibuatOlehSignatureUrl: pemilikSigUrl,
+            disetujuiOlehSignatureUrl: ketuaSigUrl,
+            penerimaSignatureUrl: pemilikSigUrl,
           })}
         </div>`
         )
         .join("")
     : "";
 
+  const contractPageHtml = buildSewaRumahContractPageHtml(draft, profile, {
+    fasilitators,
+    includeSignatures,
+  });
+
   return wrapPrintableHtml(
     `Kontrak Sewa & Kwitansi Bulanan — ${draft.lokasiSnt}`,
     `
-      ${renderKop(profile.kopSurat, profile)}
-      <div class="doc-head">
-        <div class="badge">POS RAB B.3b · TEMPLATE 13 BUKTI WAJIB</div>
-        <h1>SURAT PERJANJIAN SEWA MENYEWA RUMAH / KOST</h1>
-        <p class="subtitle">Nomor: ${esc(draft.nomorKontrak || "................................")}</p>
-      </div>
-
-      <p>Pada hari ini, tanggal ${esc(formatDateId(draft.tanggalKontrak))}, kami yang bertanda tangan di bawah ini:</p>
-      <table class="meta-table">
-        <tr><td class="meta-k"><strong>PIHAK PERTAMA (Pemilik/Pengelola)</strong></td><td>Nama: <strong>${esc(pemilikDisplay)}</strong><br/>NIK: ${esc(draft.nikPemilik || "................................")}<br/>Alamat: ${esc(draft.alamatPemilik || "................................................................")}</td></tr>
-        <tr><td class="meta-k"><strong>PIHAK KEDUA (Penyewa / Pelaksana)</strong></td><td>Instansi: <strong>${esc(profile.namaYayasan)}</strong><br/>Diwakili oleh / Fasilitator: ${esc(fasilDisplay)}<br/>Lokasi Penugasan: ${esc(draft.lokasiSnt)}</td></tr>
-      </table>
-
-      <p>Kedua belah pihak sepakat mengadakan perjanjian sewa menyewa tempat tinggal (rumah/kost) untuk menunjang pelaksanaan tugas Fasilitator Program KKA &amp; Robotika SNT Tahun 2026 dengan ketentuan sebagai berikut:</p>
-      <ol class="clause-list">
-        <li><strong>Objek Sewa:</strong> Rumah / kamar kost berlokasi di ${esc(draft.alamatRumahSewa || "................................................................")} (${esc(draft.lokasiSnt)}).</li>
-        <li><strong>Jangka Waktu:</strong> Selama <strong>${draft.jumlahBulan} (${draft.jumlahBulan}) bulan</strong>, mulai ${esc(draft.periodeMulai || "September 2026")} (${esc(months.join(", "))}).</li>
-        <li><strong>Nilai Sewa &amp; Pembayaran:</strong> Biaya sewa disepakati sebesar <strong>${esc(formatCurrency(draft.tarifPerBulan))} / bulan</strong> (Total: <strong>${esc(formatCurrency(totalKontrak))}</strong> — <em>${esc(totalKontrak > 0 ? terbilangRupiah(totalKontrak) : "-")}</em>), dibayarkan secara bulanan disertai tanda bukti kwitansi resmi.</li>
-        <li><strong>Kewajiban &amp; Pemeliharaan:</strong> Pihak Kedua menjaga kebersihan dan ketertiban objek sewa, serta Pihak Pertama menjamin ketersediaan hunian layak selama masa sewa.</li>
-      </ol>
-
-      <div class="sign-date">${esc(draft.lokasiSnt || profile.kotaPengesahan)}, ${esc(formatDateId(draft.tanggalKontrak))}</div>
-      <table class="sign-table">
-        <tr>
-          <td style="width:50%">
-            <div class="sign-role">PIHAK PERTAMA,<br/>Pemilik / Pengelola Rumah</div>
-            <div class="sign-space"><em>(Meterai Rp10.000)</em></div>
-            <div class="sign-name">${esc(pemilikDisplay)}</div>
-          </td>
-          <td style="width:50%">
-            <div class="sign-role">PIHAK KEDUA,<br/>${esc(profile.namaYayasan)} / Fasilitator</div>
-            <div class="sign-space"></div>
-            <div class="sign-name">${esc(fasilDisplay)}</div>
-          </td>
-        </tr>
-      </table>
-
+      ${contractPageHtml}
       ${monthlySlips}
     `
   );
@@ -527,7 +647,8 @@ function buildGenericEvidencePages(
   type: EvidenceDocType,
   draft: GenericEvidenceDraft,
   profile: SntReportProfile,
-  includeKwitansiSlips: boolean
+  includeKwitansiSlips: boolean,
+  fasilitators?: SntFasilitatorRecord[]
 ): string[] {
   const activeKop: KopSuratOption = draft.kopSurat || profile.kopSurat;
   const theme = resolveBrandKopTheme(activeKop, profile);
@@ -537,6 +658,11 @@ function buildGenericEvidencePages(
   const includeDaftar = draft.includeDaftarTandaTerima ?? !includeInvoice;
   const includePph = Boolean(draft.includePphColumn);
   const pphPct = Number(draft.pphPct) || 0;
+  const includeSignatures = draft.includeSignatures ?? true;
+  const sigOpts = { fasilitators, profile, includeSignatures };
+  const ketuaYayasanName =
+    profile.ketuaYayasanMaleo?.trim() || "Mutiara Hikma Mahendradatta, BBA., MBA.";
+  const ketuaSignatureUrl = resolveDigitalSignatureUrl(ketuaYayasanName, sigOpts);
 
   const totalNominal = draft.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
   const totalPph = includePph ? Math.round((totalNominal * pphPct) / 100) : 0;
@@ -588,10 +714,12 @@ function buildGenericEvidencePages(
               draft.signerTitle && draft.signerTitle !== "Direktur"
                 ? draft.signerTitle
                 : theme.defaultSignerTitle,
+            includeSignatures,
           })
         )
       );
     } else {
+      const invSignerName = draft.signerName || theme.defaultSignerName;
       pages.push(
         renderModernInvoiceHtml({
           kopSurat: activeKop,
@@ -629,7 +757,10 @@ function buildGenericEvidencePages(
               ? "Mohon cantumkan nomor invoice pada keterangan transfer."
               : "Mohon cantumkan No. Invoice pada berita transfer."),
           kota: profile.kotaPengesahan || "Jakarta",
-          signerName: draft.signerName || theme.defaultSignerName,
+          dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(profile.bagianAdministrasi, sigOpts),
+          disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+          signerName: invSignerName,
+          signerSignatureUrl: resolveDigitalSignatureUrl(invSignerName, sigOpts),
           signerTitle:
             activeKop === "robotic"
               ? draft.signerTitle && draft.signerTitle !== "Direktur"
@@ -645,6 +776,7 @@ function buildGenericEvidencePages(
   const tandaTerimaPayer =
     draft.tandaTerimaDibayarkanOleh?.trim() ||
     DEFAULT_ROBOTIC_PREPARER_LABEL;
+  const tandaTerimaPayerSigUrl = resolveDigitalSignatureUrl(tandaTerimaPayer, sigOpts);
   const isPerjadinKorwilPos = ["2a", "2b", "2c"].includes(
     (draft.rabCode || "").trim().toLowerCase()
   );
@@ -682,6 +814,7 @@ function buildGenericEvidencePages(
             draft.recipientMode,
             draft.items[0]?.penerima || draft.slipNamaPenerima || draft.ditagihkanKepada || ""
           );
+    const firstRecipientSigUrl = resolveDigitalSignatureUrl(firstRecipient, sigOpts);
 
     if (isPerjadinKorwilPos && draft.items.length > 0) {
       const sntGroups = groupItemsBySnt(draft.items);
@@ -717,6 +850,8 @@ function buildGenericEvidencePages(
             }),
             dibayarkanOleh: tandaTerimaPayer,
             diterimaOleh: firstRecipient,
+            dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
+            diterimaOlehSignatureUrl: firstRecipientSigUrl,
             catatan: groupCatatan,
           })
         );
@@ -734,6 +869,8 @@ function buildGenericEvidencePages(
           })),
           dibayarkanOleh: tandaTerimaPayer,
           diterimaOleh: firstRecipient,
+          dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
+          diterimaOlehSignatureUrl: firstRecipientSigUrl,
           catatan: draft.catatan,
         })
       );
@@ -880,12 +1017,30 @@ function buildGenericEvidencePages(
         <tr>
           <td style="width:50%">
             <div class="sign-role">Mengetahui,</div>
-            <div class="sign-space"></div>
+            ${
+              (() => {
+                const adminSig = resolveDigitalSignatureUrl(profile.bagianAdministrasi, sigOpts);
+                return adminSig
+                  ? renderSignatureBoxHtml(adminSig, 54)
+                  : `<div class="sign-space"></div>`;
+              })()
+            }
             <div class="sign-name">${esc(profile.bagianAdministrasi)}</div>
           </td>
           <td style="width:50%">
             <div class="sign-role">Dibayarkan oleh,</div>
-            <div class="sign-space"></div>
+            ${
+              (() => {
+                const payerName =
+                  draft.tandaTerimaDibayarkanOleh?.trim() ||
+                  draft.signerName ||
+                  theme.defaultSignerName;
+                const payerSig = resolveDigitalSignatureUrl(payerName, sigOpts);
+                return payerSig
+                  ? renderSignatureBoxHtml(payerSig, 54)
+                  : `<div class="sign-space"></div>`;
+              })()
+            }
             <div class="sign-name">${esc(draft.tandaTerimaDibayarkanOleh?.trim() || draft.signerName || theme.defaultSignerName)}</div>
             <div style="font-size:10px; color:#1d4ed8; margin-top:2px;">${esc(draft.signerTitle || "Direktur")}</div>
           </td>
@@ -1019,6 +1174,11 @@ function buildGenericEvidencePages(
             ? `${group.items[0].uraian} (${group.label})${invRef}`
             : `Biaya Transportasi Perjalanan Dinas Korwil (Tiket & Transport) — ${group.label}${invRef}`;
 
+        const effectiveDibuatOleh =
+          draft.kwitansiDibuatOleh !== undefined
+            ? draft.kwitansiDibuatOleh
+            : DEFAULT_ROBOTIC_PREPARER_LABEL;
+
         pages.push(
           renderKwitansiSlipHtml({
             kopSurat: activeKop,
@@ -1042,6 +1202,9 @@ function buildGenericEvidencePages(
             ...(draft.kwitansiDibuatOleh !== undefined
               ? { dibuatOleh: draft.kwitansiDibuatOleh }
               : {}),
+            dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(effectiveDibuatOleh, sigOpts),
+            disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+            penerimaSignatureUrl: resolveDigitalSignatureUrl(recDisplay, sigOpts),
           })
         );
       });
@@ -1061,6 +1224,12 @@ function buildGenericEvidencePages(
         draft.items.length === 1
           ? `${draft.items[0].uraian}${showRabCode ? ` (Kode RAB ${rabLabel})` : ""}${invRef}`
           : `${draft.judulDokumen}${showRabCode ? ` (Kode RAB ${rabLabel})` : ""}${invRef}`;
+      const effectiveDibuatOleh =
+        draft.kwitansiDibuatOleh !== undefined
+          ? draft.kwitansiDibuatOleh
+          : isSewaRumahPos
+            ? firstRec
+            : DEFAULT_ROBOTIC_PREPARER_LABEL;
       pages.push(
         renderKwitansiSlipHtml({
           kopSurat: activeKop,
@@ -1089,6 +1258,9 @@ function buildGenericEvidencePages(
             : isSewaRumahPos
               ? { dibuatOleh: firstRec }
               : {}),
+          dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(effectiveDibuatOleh, sigOpts),
+          disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+          penerimaSignatureUrl: resolveDigitalSignatureUrl(firstRec, sigOpts),
         })
       );
     } else {
@@ -1111,6 +1283,12 @@ function buildGenericEvidencePages(
           explicitItemNo && !/^KWT?\//i.test(explicitItemNo)
             ? resolveKwitansiNumberForRow(explicitItemNo, itemDate, 0)
             : resolveKwitansiNumberForRow(draft.kuitansiNoPrefix, itemDate, idx);
+        const effectiveDibuatOleh =
+          draft.kwitansiDibuatOleh !== undefined
+            ? draft.kwitansiDibuatOleh
+            : isSewaRumahPos
+              ? recDisplay
+              : DEFAULT_ROBOTIC_PREPARER_LABEL;
         pages.push(
           renderKwitansiSlipHtml({
             kopSurat: activeKop,
@@ -1135,6 +1313,9 @@ function buildGenericEvidencePages(
               : isSewaRumahPos
                 ? { dibuatOleh: recDisplay }
                 : {}),
+            dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(effectiveDibuatOleh, sigOpts),
+            disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+            penerimaSignatureUrl: resolveDigitalSignatureUrl(recDisplay, sigOpts),
           })
         );
       });
@@ -1213,12 +1394,15 @@ export function renderGenericEvidencePdfHtml(input: {
   profile: SntReportProfile;
   includeKwitansiSlips: boolean;
   prependPagesHtml?: string[];
+  fasilitators?: SntFasilitatorRecord[];
 }): string {
-  const { type, draft, profile, includeKwitansiSlips, prependPagesHtml } = input;
+  const { type, draft, profile, includeKwitansiSlips, prependPagesHtml, fasilitators } = input;
   const slices = expandDraftIntoMonthlySlices(draft, draft.monthlyPrintFilter || "ALL");
   const allPages: string[] = [...(prependPagesHtml || [])];
   for (const slice of slices) {
-    allPages.push(...buildGenericEvidencePages(type, slice, profile, includeKwitansiSlips));
+    allPages.push(
+      ...buildGenericEvidencePages(type, slice, profile, includeKwitansiSlips, fasilitators)
+    );
   }
 
   const combinedHtml = allPages
@@ -1243,7 +1427,8 @@ export function renderMultiBundleGenericEvidencePdfHtml(
     prependPagesHtml?: string[];
   }>,
   profile: SntReportProfile,
-  docTitle: string
+  docTitle: string,
+  fasilitators?: SntFasilitatorRecord[]
 ): string {
   const allPages: string[] = [];
   for (const b of bundles) {
@@ -1252,7 +1437,9 @@ export function renderMultiBundleGenericEvidencePdfHtml(
     }
     const slices = expandDraftIntoMonthlySlices(b.draft, b.draft.monthlyPrintFilter || "ALL");
     for (const slice of slices) {
-      allPages.push(...buildGenericEvidencePages(b.type, slice, profile, b.includeKwitansiSlips));
+      allPages.push(
+        ...buildGenericEvidencePages(b.type, slice, profile, b.includeKwitansiSlips, fasilitators)
+      );
     }
   }
   const combinedHtml = allPages
@@ -1468,10 +1655,15 @@ export function buildRoboticPackageInvoiceInput(
     kota?: string;
     signerName?: string;
     signerTitle?: string;
+    includeSignatures?: boolean;
   }
 ): ModernInvoiceInput {
   const preset = RE_PACKAGE_INVOICE_PRESETS[packageKey];
   const profile = overrides?.profile;
+  const resolvedSignerName =
+    overrides?.signerName?.trim() ||
+    profile?.ketuaTimPelaksana?.trim() ||
+    "Jully Tjindrawan, MBA";
   return {
     kopSurat: "robotic",
     profile,
@@ -1499,11 +1691,12 @@ export function buildRoboticPackageInvoiceInput(
       overrides?.catatan?.trim() ||
       "Mohon cantumkan nomor invoice pada keterangan transfer.",
     kota: overrides?.kota?.trim() || profile?.kotaPengesahan?.trim() || "Jakarta",
-    signerName:
-      overrides?.signerName?.trim() ||
-      profile?.ketuaTimPelaksana?.trim() ||
-      "Jully Tjindrawan, MBA",
+    signerName: resolvedSignerName,
     signerTitle: overrides?.signerTitle?.trim() || "CEO, PT Jully Tjindrawan Robotik",
+    signerSignatureUrl: resolveDigitalSignatureUrl(resolvedSignerName, {
+      profile,
+      includeSignatures: overrides?.includeSignatures ?? true,
+    }),
   };
 }
 

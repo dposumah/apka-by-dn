@@ -119,8 +119,11 @@ export async function uploadFileClient(file: File, folder = 'receipts'): Promise
     throw new Error(`Ukuran file "${file.name}" terlalu besar (${sizeMB} MB). Maksimal ukuran file adalah 25 MB.`)
   }
 
-  // 1. Kompres gambar jika berupa foto/gambar
-  const processedFile = await compressImageIfNeeded(file)
+  // 1. Kompres gambar jika berupa foto/gambar (kecuali PNG tanda tangan agar transparansi tetap utuh)
+  const processedFile =
+    folder === 'signatures' && file.type === 'image/png'
+      ? file
+      : await compressImageIfNeeded(file)
 
   // Buat nama file unik yang bersih
   const fileExt = processedFile.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '') || 'file'

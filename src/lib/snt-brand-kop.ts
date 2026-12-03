@@ -375,6 +375,18 @@ export function computeKwitansiTaxBreakdown(
   };
 }
 
+export function renderSignatureBoxHtml(
+  signatureUrl?: string | null,
+  heightPx = 58
+): string {
+  const cleanUrl = (signatureUrl || "").trim();
+  if (!cleanUrl) {
+    return `<div style="height:${heightPx}px;"></div>`;
+  }
+  const maxImgHeight = heightPx + 8;
+  return `<div style="height:${heightPx}px; display:flex; align-items:center; justify-content:center; margin:2px 0;"><img src="${esc(cleanUrl)}" alt="Tanda Tangan" data-signature-img="true" style="max-height:${maxImgHeight}px; max-width:170px; width:auto; object-fit:contain; display:block;" /></div>`;
+}
+
 export interface ModernKuitansiInput {
   kopSurat: KopSuratOption;
   profile?: Partial<SntReportProfile>;
@@ -397,6 +409,9 @@ export interface ModernKuitansiInput {
   penerimaRole: string;
   penerimaJabatan?: string;
   dibuatOleh?: string;
+  dibuatOlehSignatureUrl?: string | null;
+  disetujuiOlehSignatureUrl?: string | null;
+  penerimaSignatureUrl?: string | null;
   showMateraiHint?: boolean;
 }
 
@@ -529,12 +544,12 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
           <tr>
             <td style="width:50%; text-align:center; vertical-align:top; border:none;">
               <div style="color:#334155;">Dibuat oleh,</div>
-              <div style="height:58px;"></div>
+              ${renderSignatureBoxHtml(params.dibuatOlehSignatureUrl, 58)}
               <div style="font-weight:700; color:#0f172a; text-decoration:underline;">${esc(dibuatOleh)}</div>
             </td>
             <td style="width:50%; text-align:center; vertical-align:top; border:none;">
               <div style="color:#334155;">Disetujui Oleh,</div>
-              <div style="height:58px;"></div>
+              ${renderSignatureBoxHtml(params.disetujuiOlehSignatureUrl, 58)}
               <div style="font-weight:800; color:#0f172a; text-decoration:underline;">${esc(ketuaYayasan)}</div>
               <div style="font-size:10.5px; color:#009999; font-weight:700; margin-top:2px;">Ketua Yayasan</div>
             </td>
@@ -623,7 +638,7 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
           <td style="width:52%; text-align:center; vertical-align:top; border:none; font-size:11.5px;">
             <div>${esc(params.kota || "Jakarta")}, ${esc(formatDateSlashOrId(params.tanggal, "long"))}</div>
             <div style="margin-top:4px; color:#334155;">${esc(params.penerimaRole)}</div>
-            <div style="height:56px;"></div>
+            ${renderSignatureBoxHtml(params.penerimaSignatureUrl, 56)}
             <div style="font-weight:800; color:${theme.primaryColor}; text-decoration:underline; font-size:12px;">
               ${esc(params.penerimaDisplay)}
             </div>
@@ -648,6 +663,8 @@ export interface MaleoTandaTerimaInput {
   items: MaleoTandaTerimaLine[];
   dibayarkanOleh?: string;
   diterimaOleh?: string;
+  dibayarkanOlehSignatureUrl?: string | null;
+  diterimaOlehSignatureUrl?: string | null;
   catatan?: string;
 }
 
@@ -720,12 +737,12 @@ export function renderMaleoTandaTerimaHtml(params: MaleoTandaTerimaInput): strin
         <tr>
           <td style="width:50%; text-align:center; vertical-align:top; border:none;">
             <div>Dibayarkan oleh,</div>
-            <div style="height:64px;"></div>
+            ${renderSignatureBoxHtml(params.dibayarkanOlehSignatureUrl, 64)}
             <div style="font-weight:700; text-decoration:underline;">${esc(params.dibayarkanOleh || "........................................")}</div>
           </td>
           <td style="width:50%; text-align:center; vertical-align:top; border:none;">
             <div>Diterima Oleh,</div>
-            <div style="height:64px;"></div>
+            ${renderSignatureBoxHtml(params.diterimaOlehSignatureUrl, 64)}
             <div style="font-weight:700; text-decoration:underline;">${esc(params.diterimaOleh || "........................................")}</div>
           </td>
         </tr>
@@ -1068,8 +1085,11 @@ export interface ModernInvoiceInput {
   catatan?: string;
   kota?: string;
   dibuatOleh?: string;
+  dibuatOlehSignatureUrl?: string | null;
+  disetujuiOlehSignatureUrl?: string | null;
   signerName?: string;
   signerTitle?: string;
+  signerSignatureUrl?: string | null;
 }
 
 /**
@@ -1399,7 +1419,7 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
             <td style="border:none; padding:0; vertical-align:top; text-align:center; width:44%;">
               <div>${esc(params.kota || "Jakarta")}, ${esc(tanggalLabel)}</div>
               <div style="margin-top:3px;">Hormat kami,</div>
-              <div style="height:54px;"></div>
+              ${renderSignatureBoxHtml(params.signerSignatureUrl, 54)}
               <div style="font-weight:800; color:${navy}; font-size:11.5px;">${esc(signerName)}</div>
               <div style="font-size:10px; color:#64748b; margin-top:2px;">${esc(reSignerTitle)}</div>
             </td>
@@ -1547,12 +1567,12 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
           <tr>
             <td style="width:50%; text-align:center; vertical-align:top; border:none;">
               <div>Dibuat oleh,</div>
-              <div style="height:60px;"></div>
+              ${renderSignatureBoxHtml(params.dibuatOlehSignatureUrl, 60)}
               <div style="font-weight:700; text-decoration:underline;">${esc(dibuatOleh)}</div>
             </td>
             <td style="width:50%; text-align:center; vertical-align:top; border:none;">
               <div>Disetujui Oleh,</div>
-              <div style="height:60px;"></div>
+              ${renderSignatureBoxHtml(params.disetujuiOlehSignatureUrl, 60)}
               <div style="font-weight:800; text-decoration:underline;">${esc(ketuaYayasan)}</div>
               <div style="font-size:10.5px; color:#009999; font-weight:700; margin-top:2px;">Ketua Yayasan</div>
             </td>
@@ -1706,7 +1726,7 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
             <div>${esc(params.kota || "Jakarta")}, ${esc(formatDateSlashOrId(params.tanggal, "slash"))}</div>
             <div style="margin-top:4px;">Hormat kami,</div>
             <div style="font-weight:700; margin-top:2px;">${esc(theme.entityName)}</div>
-            <div style="height:58px;"></div>
+            ${renderSignatureBoxHtml(params.signerSignatureUrl, 58)}
             <div style="font-weight:800; color:${theme.primaryColor}; text-decoration:underline;">${esc(signerName)}</div>
             <div style="font-size:10.5px; color:#1d4ed8; margin-top:2px;">${esc(signerTitle)}</div>
           </td>
