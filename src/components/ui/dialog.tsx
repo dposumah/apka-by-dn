@@ -17,14 +17,13 @@ export function Dialog({ children, open, onOpenChange }: { children: React.React
 
 export function DialogTrigger({ children, asChild }: { children: React.ReactNode, asChild?: boolean }) {
   const { onOpenChange } = React.useContext(DialogContext)
-  if (asChild && React.isValidElement(children)) {
-    const child = children as React.ReactElement<any>
-    return React.cloneElement(child, {
-      onClick: (e: any) => {
-        child.props?.onClick?.(e)
+  if (asChild && React.isValidElement<{ onClick?: (e: React.MouseEvent) => void }>(children)) {
+    return React.cloneElement(children, {
+      onClick: (e: React.MouseEvent) => {
+        children.props?.onClick?.(e)
         onOpenChange(true)
       },
-    } as any)
+    })
   }
   return <button onClick={() => onOpenChange(true)}>{children}</button>
 }
@@ -33,15 +32,22 @@ export function DialogContent({ children, className }: { children: React.ReactNo
   const { open, onOpenChange } = React.useContext(DialogContext)
 
   React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onOpenChange(false)
+      }
+    }
     if (open) {
       document.body.style.overflow = "hidden"
+      document.addEventListener("keydown", handleKeyDown)
     } else {
       document.body.style.overflow = ""
     }
     return () => {
       document.body.style.overflow = ""
+      document.removeEventListener("keydown", handleKeyDown)
     }
-  }, [open])
+  }, [open, onOpenChange])
 
   if (!open) return null
 
@@ -89,14 +95,13 @@ export function DialogDescription({ className, ...props }: React.HTMLAttributes<
 
 export function DialogClose({ children, asChild }: { children: React.ReactNode, asChild?: boolean }) {
   const { onOpenChange } = React.useContext(DialogContext)
-  if (asChild && React.isValidElement(children)) {
-    const child = children as React.ReactElement<any>
-    return React.cloneElement(child, {
-      onClick: (e: any) => {
-        child.props?.onClick?.(e)
+  if (asChild && React.isValidElement<{ onClick?: (e: React.MouseEvent) => void }>(children)) {
+    return React.cloneElement(children, {
+      onClick: (e: React.MouseEvent) => {
+        children.props?.onClick?.(e)
         onOpenChange(false)
       },
-    } as any)
+    })
   }
   return <button onClick={() => onOpenChange(false)}>{children}</button>
 }

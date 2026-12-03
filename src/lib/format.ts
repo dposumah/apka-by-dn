@@ -15,6 +15,24 @@ export function formatRupiah(amount: number): string {
   }).format(amount).replace('Rp', 'Rp ');
 }
 
+export function formatCompactRupiah(amount: number): string {
+  const abs = Math.abs(amount);
+  const sign = amount < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) {
+    const val = (abs / 1_000_000_000).toFixed(abs >= 10_000_000_000 ? 0 : 1).replace(/\.0$/, '').replace('.', ',');
+    return `${sign}Rp ${val} M`;
+  }
+  if (abs >= 1_000_000) {
+    const val = (abs / 1_000_000).toFixed(abs >= 100_000_000 ? 0 : 1).replace(/\.0$/, '').replace('.', ',');
+    return `${sign}Rp ${val} Jt`;
+  }
+  if (abs >= 1_000) {
+    const val = Math.round(abs / 1_000);
+    return `${sign}Rp ${val} Rb`;
+  }
+  return `${sign}Rp ${Math.round(abs)}`;
+}
+
 export function formatNumber(num: number): string {
   return new Intl.NumberFormat('id-ID').format(num);
 }

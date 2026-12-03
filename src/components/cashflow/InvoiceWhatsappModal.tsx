@@ -1,4 +1,5 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
 
 import { useState, useEffect } from "react";
 import {
@@ -31,6 +32,7 @@ export default function InvoiceWhatsappModal({
   onClose,
   onMarkPaid,
 }: InvoiceWhatsappModalProps) {
+  const { notify } = useToast();
   const [waText, setWaText] = useState("");
   const [copiedWa, setCopiedWa] = useState(false);
   const [copiedRek, setCopiedRek] = useState(false);
@@ -91,7 +93,7 @@ export default function InvoiceWhatsappModal({
       setCopiedWa(true);
       setTimeout(() => setCopiedWa(false), 2500);
     } catch {
-      alert("Gagal menyalin teks ke clipboard.");
+      notify("Gagal menyalin teks ke clipboard.");
     }
   };
 
@@ -102,7 +104,7 @@ export default function InvoiceWhatsappModal({
       setCopiedRek(true);
       setTimeout(() => setCopiedRek(false), 2000);
     } catch {
-      alert("Gagal menyalin nomor rekening.");
+      notify("Gagal menyalin nomor rekening.");
     }
   };
 

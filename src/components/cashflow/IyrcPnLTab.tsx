@@ -1,4 +1,6 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
+import { useModal } from '@/components/modal-provider';
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
@@ -70,6 +72,8 @@ export default function IyrcPnLTab({
   initialTransactions,
   coaAccounts,
 }: IyrcPnLTabProps) {
+  const { notify } = useToast();
+  const { confirm } = useModal();
   const router = useRouter();
   const [txFilter, setTxFilter] = useState<"ALL" | "EXPENSE" | "INCOME">("EXPENSE");
   const [posFilter, setPosFilter] = useState<string>("ALL");
@@ -286,15 +290,15 @@ export default function IyrcPnLTab({
 
   const handleDelete = async (tx: CashflowTxRecord) => {
     if (
-      !confirm(
+      !(await confirm(
         `Hapus transaksi "${tx.description}"? Jika sudah masuk Jurnal Umum, jurnal terkait juga otomatis dihapus.`
-      )
+      ))
     ) {
       return;
     }
     const res = await deleteCashflowTransaction(tx.id);
     if (!res.success) {
-      alert("Gagal menghapus transaksi: " + res.error);
+      notify("Gagal menghapus transaksi: " + res.error);
       return;
     }
     router.refresh();
@@ -305,7 +309,7 @@ export default function IyrcPnLTab({
     try {
       const res = await resyncIyrcCashflowAndJournals();
       if (!res.success) {
-        alert("Sinkronisasi gagal: " + res.error);
+        notify("Sinkronisasi gagal: " + res.error);
         return;
       }
       router.refresh();

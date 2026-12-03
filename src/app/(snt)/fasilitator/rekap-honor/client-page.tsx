@@ -43,6 +43,7 @@ import {
   renderSlipHonorariumHtml,
   resolvePersonnelRoleFromRab,
 } from '@/lib/snt-brand-kop'
+import { resolveSntPersonnelSlipNumber } from '@/lib/snt-doc-numbering'
 import { useRouter } from 'next/navigation'
 import { useModal } from '@/components/modal-provider';
 
@@ -1277,12 +1278,17 @@ Atas Nama: ${namaLengkap}`;
       if (printCheckSlipHonor) {
         const totalTrans = hitungTotalTransportRekap(selectedRekap);
         const fasil = selectedRekap.fasilitator || {};
-        const kwRec = getKwHonor(selectedRekap);
+        const slipNo = resolveSntPersonnelSlipNumber({
+          rabCode: '4',
+          monthKey: selectedRekap.bulan,
+          locationIdOrLabel: fasil.lokasiSNT || '',
+          tanggal: inputTanggal || undefined,
+        });
         const slipHtml = renderSlipHonorariumHtml({
           kopSurat: printKopType === 'robotic' ? 'robotic' : 'maleo',
           periode: selectedRekap.bulan || '-',
           namaPenerima: fasil.namaLengkap || '-',
-          nomorDokumen: kwRec?.noKwitansi || `SLIP/${selectedRekap.bulan || '2026'}/${selectedRekap.id.slice(-4).toUpperCase()}`,
+          nomorDokumen: slipNo,
           peranJabatan: resolvePersonnelRoleFromRab('4', undefined, fasil.lokasiSNT || 'Wilayah 2'),
           kegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
           tanggalKegiatan: `Bulan ${selectedRekap.bulan || '-'}`,

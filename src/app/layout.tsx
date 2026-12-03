@@ -19,7 +19,7 @@ export default function RootLayout({
   return (
     <html lang="id">
       <body className={inter.className}>
-        <NextTopLoader color="#10b981" showSpinner={false} />
+        <NextTopLoader color="#1d4ed8" height={2.5} showSpinner={false} />
         <Providers>
           {children}
         </Providers>

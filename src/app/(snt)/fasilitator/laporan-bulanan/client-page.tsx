@@ -1,4 +1,5 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
 
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -7,6 +8,7 @@ import { hitungTotalTransportRekap } from '@/lib/transport';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 
 export default function LaporanBulananClient({ rekaps }: { rekaps: any[] }) {
+  const { notify } = useToast();
   // Aggregate data
   const aggregatedData = rekaps.reduce((acc, curr) => {
     const bulan = curr.bulan;
@@ -28,7 +30,7 @@ export default function LaporanBulananClient({ rekaps }: { rekaps: any[] }) {
   const chartData = Object.values(aggregatedData).sort((a: any, b: any) => a.bulan.localeCompare(b.bulan));
 
   const exportCSV = () => {
-    if (chartData.length === 0) return alert('Tidak ada data untuk diexport');
+    if (chartData.length === 0) return notify('Tidak ada data untuk diexport');
     
     const headers = ['Bulan', 'Jumlah Fasilitator', 'Total Honor', 'Total Transport', 'Total Keseluruhan'];
     
@@ -48,7 +50,7 @@ export default function LaporanBulananClient({ rekaps }: { rekaps: any[] }) {
   };
 
   const copyToWA = async () => {
-    if (chartData.length === 0) return alert('Tidak ada data untuk disalin');
+    if (chartData.length === 0) return notify('Tidak ada data untuk disalin');
     
     let text = `*LAPORAN PENGELUARAN BULANAN (HONOR & TRANSPORT)*\n\n`;
     
@@ -63,9 +65,9 @@ export default function LaporanBulananClient({ rekaps }: { rekaps: any[] }) {
 
     try {
       await navigator.clipboard.writeText(text);
-      alert('Teks berhasil disalin! Silakan paste di WhatsApp.');
+      notify('Teks berhasil disalin! Silakan paste di WhatsApp.');
     } catch (err) {
-      alert('Gagal menyalin teks. Silakan coba lagi.');
+      notify('Gagal menyalin teks. Silakan coba lagi.');
     }
   };
 

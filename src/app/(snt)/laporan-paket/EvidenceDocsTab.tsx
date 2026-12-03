@@ -1,4 +1,6 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
+import { useModal } from '@/components/modal-provider';
 
 import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -128,6 +130,8 @@ export function EvidenceDocsTab({
   kwitansiRangeUsage,
   onDraftSaved,
 }: EvidenceDocsTabProps) {
+  const { notify } = useToast();
+  const { confirm } = useModal();
   const router = useRouter();
   const nextBookedSeq = kwitansiRangeUsage?.nextSeq ?? DEFAULT_KWITANSI_BOOKING_RANGE.start;
 
@@ -438,7 +442,7 @@ export function EvidenceDocsTab({
   const openHtmlWindow = (html: string) => {
     const w = window.open("", "_blank");
     if (!w) {
-      alert("Popup diblokir browser. Izinkan popup untuk mencetak / menyimpan PDF.");
+      notify("Popup diblokir browser. Izinkan popup untuk mencetak / menyimpan PDF.");
       return;
     }
     w.document.open();
@@ -581,9 +585,9 @@ export function EvidenceDocsTab({
       return;
     }
     if (
-      !confirm(
+      !(await confirm(
         `Catat transaksi sebesar ${formatCurrency(amount)} ("${description}") ke Pos RAB ${activeMeta.displayCode} sebagai PELAPORAN (tidak mengubah transaksi Real Kas)?`
-      )
+      ))
     ) {
       return;
     }
@@ -655,9 +659,9 @@ export function EvidenceDocsTab({
     }
     const totalAmt = valid.reduce((s, e) => s + e.amount, 0);
     if (
-      !confirm(
+      !(await confirm(
         `Catat ${valid.length} baris sekaligus (${formatCurrency(totalAmt)}) untuk ${label} ke Pos RAB ${activeMeta.displayCode} sebagai PELAPORAN (tidak mengubah transaksi Real Kas)?`
-      )
+      ))
     ) {
       return;
     }
@@ -725,9 +729,9 @@ export function EvidenceDocsTab({
       return;
     }
     if (
-      !confirm(
+      !(await confirm(
         `Batalkan status Masuk SPJ (PELAPORAN) untuk ${label}?\n\nTransaksi PELAPORAN dan nomor kwitansi SPJ terkait akan dihapus agar Anda bisa memperbaiki data atau mengubah tanggal, lalu klik "+ SPJ" kembali.\nTransaksi Real Kas tidak terpengaruh.`
-      )
+      ))
     ) {
       return;
     }
@@ -2063,7 +2067,7 @@ export function EvidenceDocsTab({
                   <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-3 space-y-2 text-xs">
                     <div className="font-bold text-teal-950">Pengaturan Slip Honorarium (Pos A.4)</div>
                     <p className="text-[11px] text-teal-900/80">
-                      Nomor Dokumen Slip otomatis mengikuti Nomor Kwitansi masing-masing fasilitator.
+                      Nomor Dokumen Slip memakai format resmi <span className="font-mono font-semibold">NNN/SH-SNT/MTC/ROMAWI/2026</span> (rentang 47–71 untuk Korwil, Fasilitator &amp; Admin; Romawi mengikuti bulan slip).
                     </p>
                     <div>
                       <label className="block text-[11px] font-semibold text-teal-950 mb-1">
@@ -2966,6 +2970,13 @@ export function EvidenceDocsTab({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-bold text-teal-950">
                         Profil Penerima Slip Gaji / Honorarium ({activeMeta.displayCode})
+                        {(activeRabCode === "3" || activeRabCode === "5") && (
+                          <span className="block text-[11px] font-normal text-teal-900/80 mt-0.5">
+                            Nomor Dokumen Slip otomatis menggunakan format{" "}
+                            <span className="font-mono font-semibold">NNN/SH-SNT/MTC/ROMAWI/2026</span>{" "}
+                            (rentang 47–71, Romawi mengikuti bulan slip).
+                          </span>
+                        )}
                       </div>
                       <select
                         value=""

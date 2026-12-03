@@ -16,7 +16,7 @@ import {
   Pie,
   Cell,
 } from 'recharts';
-import { formatCurrency } from '@/lib/format';
+import { formatCurrency, formatCompactRupiah } from '@/lib/format';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -176,7 +176,7 @@ interface DashboardData {
   };
 }
 
-const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8'];
+const COLORS = ['#1d4ed8', '#059669', '#0d9488', '#d97706', '#64748b', '#e11d48'];
 
 const MONTHS = [
   { value: 1, label: 'Januari' },
@@ -341,28 +341,35 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="flex-1 space-y-4 p-4 md:p-8 pt-6">
+    <div className="flex-1 space-y-6 max-w-7xl mx-auto">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-3xl font-bold tracking-tight text-slate-900">Dashboard</h2>
-          <p className="text-xs sm:text-sm text-slate-500">
-            Klik pada setiap kartu ringkasan untuk melihat rincian akun dan riwayat transaksi.
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Ringkasan Keuangan</h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Pilih kartu ringkasan untuk menelusuri rincian akun dan riwayat transaksi periode {currentLabel}.
           </p>
         </div>
-        <Link href="/analisis-ai">
-          <Button className="bg-gradient-to-r from-indigo-600 via-indigo-700 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-semibold shadow-md gap-2">
-            <Sparkles size={16} className="text-amber-300" />
-            <span>✨ Buka Analisis AI Keuangan</span>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/kas-cepat">
+              <span>Catat Kas Cepat</span>
+            </Link>
           </Button>
-        </Link>
+          <Button size="sm" asChild>
+            <Link href="/analisis-ai">
+              <Sparkles className="h-4 w-4" />
+              <span>Analisis AI</span>
+            </Link>
+          </Button>
+        </div>
       </div>
 
       {/* Dynamic Period Filter Toolbar */}
-      <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200/90 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-700 mr-1">
-            <SlidersHorizontal className="w-4 h-4 text-indigo-600" />
-            <span>Filter Periode:</span>
+      <div className="bg-white p-3.5 sm:p-4 rounded-lg border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 mr-1">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+            <span>Periode</span>
           </div>
 
           {/* Mode Selector */}
@@ -370,14 +377,14 @@ export default function DashboardPage() {
             value={periodType}
             onValueChange={(val: 'MONTH' | 'QUARTER' | 'SEMESTER' | 'YEAR') => setPeriodType(val)}
           >
-            <SelectTrigger className="w-[130px] sm:w-[145px] h-9 text-xs sm:text-sm font-medium bg-slate-50 border-slate-200">
+            <SelectTrigger className="w-[130px] sm:w-[140px] h-9 text-xs sm:text-sm font-medium bg-slate-50 border-slate-200">
               <SelectValue placeholder="Pilih Jenis" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="MONTH">📅 Bulanan</SelectItem>
-              <SelectItem value="QUARTER">📊 Triwulan</SelectItem>
-              <SelectItem value="SEMESTER">🗓️ Semester</SelectItem>
-              <SelectItem value="YEAR">📈 1 Tahun</SelectItem>
+              <SelectItem value="MONTH">Bulanan</SelectItem>
+              <SelectItem value="QUARTER">Triwulan</SelectItem>
+              <SelectItem value="SEMESTER">Semester</SelectItem>
+              <SelectItem value="YEAR">Tahunan</SelectItem>
             </SelectContent>
           </Select>
 
@@ -387,7 +394,7 @@ export default function DashboardPage() {
               value={selectedMonth.toString()}
               onValueChange={(val) => setSelectedMonth(parseInt(val))}
             >
-              <SelectTrigger className="w-[140px] sm:w-[160px] h-9 text-xs sm:text-sm font-medium bg-slate-50 border-slate-200">
+              <SelectTrigger className="w-[145px] sm:w-[165px] h-9 text-xs sm:text-sm font-medium bg-slate-50 border-slate-200">
                 <SelectValue placeholder="Pilih Bulan" />
               </SelectTrigger>
               <SelectContent>
@@ -443,7 +450,7 @@ export default function DashboardPage() {
             value={selectedYear.toString()}
             onValueChange={(val) => setSelectedYear(parseInt(val))}
           >
-            <SelectTrigger className="w-[95px] sm:w-[105px] h-9 text-xs sm:text-sm font-medium bg-slate-50 border-slate-200">
+            <SelectTrigger className="w-[95px] sm:w-[105px] h-9 text-xs sm:text-sm font-medium bg-slate-50 border-slate-200 tabular-nums">
               <SelectValue placeholder="Tahun" />
             </SelectTrigger>
             <SelectContent>
@@ -456,26 +463,38 @@ export default function DashboardPage() {
           </Select>
         </div>
 
-        {/* Active Period Badge + Quick Reset Button */}
-        <div className="flex items-center gap-2 self-start md:self-auto">
+        {/* Active Period Badge + Margin Status + Quick Reset Button */}
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
           <Badge
             variant="outline"
-            className="bg-indigo-50/70 border-indigo-200 text-indigo-700 font-medium px-3 py-1.5 text-xs flex items-center gap-1.5"
+            className="bg-slate-50 border-slate-200 text-slate-700 font-medium px-2.5 py-1 text-xs flex items-center gap-1.5"
           >
             {refreshing ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-700" />
             ) : (
-              <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+              <Calendar className="w-3.5 h-3.5 text-slate-400" />
             )}
             <span>{currentLabel}</span>
           </Badge>
+
+          {!loading && (
+            <span
+              className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold tabular-nums ${
+                isSurplus
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-rose-200 bg-rose-50 text-rose-700'
+              }`}
+            >
+              {isSurplus ? `Margin +${profitMarginVal}%` : `Defisit ${profitMarginVal}%`}
+            </span>
+          )}
 
           {(periodType !== 'MONTH' || selectedMonth !== currentMonth || selectedYear !== currentYear) && (
             <Button
               variant="outline"
               size="sm"
               onClick={handleResetToCurrentMonth}
-              className="h-8 text-xs text-indigo-700 border-indigo-200 hover:bg-indigo-50 gap-1 px-2.5 font-medium"
+              className="h-8 text-xs px-2.5"
               title="Kembali ke Bulan Berjalan"
             >
               <RefreshCw className="w-3 h-3" />
@@ -490,27 +509,29 @@ export default function DashboardPage() {
         {/* 1. Total Pendapatan */}
         <Card
           onClick={() => setActiveModal('REVENUE')}
-          className="cursor-pointer transition-all duration-200 hover:shadow-lg hover:border-emerald-400 hover:-translate-y-0.5 active:scale-[0.99] group relative overflow-hidden"
+          className="cursor-pointer transition-all duration-150 hover:shadow-md hover:border-slate-300 hover:-translate-y-0.5 active:scale-[0.99] group bg-white"
         >
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Pendapatan ({currentLabel})</CardTitle>
-            <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white transition-colors shadow-sm">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Total Pendapatan
+            </CardTitle>
+            <div className="p-1.5 rounded-md bg-emerald-50 text-emerald-700">
               <ArrowUpRight className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
             {loading ? (
-              <Skeleton className="h-8 w-[120px]" />
+              <Skeleton className="h-8 w-[140px]" />
             ) : (
               <>
-                <div className="text-2xl font-bold text-emerald-600">
+                <div className="text-2xl font-bold text-emerald-700 tabular-nums tracking-tight">
                   {formatCurrency(data?.summary.totalRevenue || 0)}
                 </div>
-                <div className="mt-2.5 flex items-center justify-between text-xs text-slate-500 pt-1.5 border-t border-slate-100">
-                  <span className="font-medium text-emerald-600 group-hover:underline flex items-center gap-1">
-                    Lihat Rincian Akun & Transaksi
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                  <span className="font-medium text-slate-600 group-hover:text-blue-700 transition-colors">
+                    Rincian akun &amp; transaksi
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-emerald-500 group-hover:translate-x-1 transition-transform" />
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-700 group-hover:translate-x-0.5 transition-all" />
                 </div>
               </>
             )}
@@ -520,27 +541,29 @@ export default function DashboardPage() {
         {/* 2. Total Beban */}
         <Card
           onClick={() => setActiveModal('EXPENSE')}
-          className="cursor-pointer transition-all duration-200 hover:shadow-lg hover:border-rose-400 hover:-translate-y-0.5 active:scale-[0.99] group relative overflow-hidden"
+          className="cursor-pointer transition-all duration-150 hover:shadow-md hover:border-slate-300 hover:-translate-y-0.5 active:scale-[0.99] group bg-white"
         >
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Beban ({currentLabel})</CardTitle>
-            <div className="p-1.5 rounded-lg bg-rose-50 text-rose-600 group-hover:bg-rose-600 group-hover:text-white transition-colors shadow-sm">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Total Beban
+            </CardTitle>
+            <div className="p-1.5 rounded-md bg-rose-50 text-rose-700">
               <ArrowDownRight className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
             {loading ? (
-              <Skeleton className="h-8 w-[120px]" />
+              <Skeleton className="h-8 w-[140px]" />
             ) : (
               <>
-                <div className="text-2xl font-bold text-rose-600">
+                <div className="text-2xl font-bold text-rose-600 tabular-nums tracking-tight">
                   {formatCurrency(data?.summary.totalExpense || 0)}
                 </div>
-                <div className="mt-2.5 flex items-center justify-between text-xs text-slate-500 pt-1.5 border-t border-slate-100">
-                  <span className="font-medium text-rose-600 group-hover:underline flex items-center gap-1">
-                    Lihat Rincian Akun & Transaksi
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                  <span className="font-medium text-slate-600 group-hover:text-blue-700 transition-colors">
+                    Rincian akun &amp; transaksi
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-rose-500 group-hover:translate-x-1 transition-transform" />
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-700 group-hover:translate-x-0.5 transition-all" />
                 </div>
               </>
             )}
@@ -550,31 +573,33 @@ export default function DashboardPage() {
         {/* 3. Laba/Rugi Bersih */}
         <Card
           onClick={() => setActiveModal('PROFIT')}
-          className="cursor-pointer transition-all duration-200 hover:shadow-lg hover:border-blue-400 hover:-translate-y-0.5 active:scale-[0.99] group relative overflow-hidden"
+          className="cursor-pointer transition-all duration-150 hover:shadow-md hover:border-slate-300 hover:-translate-y-0.5 active:scale-[0.99] group bg-white"
         >
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Laba/Rugi Bersih ({currentLabel})</CardTitle>
-            <div className="p-1.5 rounded-lg bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-colors shadow-sm">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Laba / Rugi Bersih
+            </CardTitle>
+            <div className="p-1.5 rounded-md bg-blue-50 text-blue-700">
               <Landmark className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
             {loading ? (
-              <Skeleton className="h-8 w-[120px]" />
+              <Skeleton className="h-8 w-[140px]" />
             ) : (
               <>
                 <div
-                  className={`text-2xl font-bold ${
-                    (data?.summary.netProfit || 0) >= 0 ? 'text-blue-600' : 'text-red-600'
+                  className={`text-2xl font-bold tabular-nums tracking-tight ${
+                    (data?.summary.netProfit || 0) >= 0 ? 'text-slate-900' : 'text-rose-600'
                   }`}
                 >
                   {formatCurrency(data?.summary.netProfit || 0)}
                 </div>
-                <div className="mt-2.5 flex items-center justify-between text-xs text-slate-500 pt-1.5 border-t border-slate-100">
-                  <span className="font-medium text-blue-600 group-hover:underline flex items-center gap-1">
-                    Analisis Surplus & Margin
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                  <span className="font-medium text-slate-600 group-hover:text-blue-700 transition-colors">
+                    Analisis surplus &amp; margin
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-blue-500 group-hover:translate-x-1 transition-transform" />
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-700 group-hover:translate-x-0.5 transition-all" />
                 </div>
               </>
             )}
@@ -584,27 +609,29 @@ export default function DashboardPage() {
         {/* 4. Total Piutang */}
         <Card
           onClick={() => setActiveModal('RECEIVABLE')}
-          className="cursor-pointer transition-all duration-200 hover:shadow-lg hover:border-orange-400 hover:-translate-y-0.5 active:scale-[0.99] group relative overflow-hidden"
+          className="cursor-pointer transition-all duration-150 hover:shadow-md hover:border-slate-300 hover:-translate-y-0.5 active:scale-[0.99] group bg-white"
         >
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Piutang</CardTitle>
-            <div className="p-1.5 rounded-lg bg-orange-50 text-orange-600 group-hover:bg-orange-600 group-hover:text-white transition-colors shadow-sm">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Total Piutang
+            </CardTitle>
+            <div className="p-1.5 rounded-md bg-amber-50 text-amber-700">
               <Clock className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
             {loading ? (
-              <Skeleton className="h-8 w-[120px]" />
+              <Skeleton className="h-8 w-[140px]" />
             ) : (
               <>
-                <div className="text-2xl font-bold text-orange-600">
+                <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">
                   {formatCurrency(data?.summary.totalAccountsReceivable || 0)}
                 </div>
-                <div className="mt-2.5 flex items-center justify-between text-xs text-slate-500 pt-1.5 border-t border-slate-100">
-                  <span className="font-medium text-orange-600 group-hover:underline flex items-center gap-1">
-                    Status Invoice & Pelanggan
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                  <span className="font-medium text-slate-600 group-hover:text-blue-700 transition-colors">
+                    Status invoice &amp; pelanggan
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-orange-500 group-hover:translate-x-1 transition-transform" />
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-700 group-hover:translate-x-0.5 transition-all" />
                 </div>
               </>
             )}
@@ -614,27 +641,29 @@ export default function DashboardPage() {
         {/* 5. Total Hutang */}
         <Card
           onClick={() => setActiveModal('PAYABLE')}
-          className="cursor-pointer transition-all duration-200 hover:shadow-lg hover:border-purple-400 hover:-translate-y-0.5 active:scale-[0.99] group relative overflow-hidden"
+          className="cursor-pointer transition-all duration-150 hover:shadow-md hover:border-slate-300 hover:-translate-y-0.5 active:scale-[0.99] group bg-white"
         >
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Hutang</CardTitle>
-            <div className="p-1.5 rounded-lg bg-purple-50 text-purple-600 group-hover:bg-purple-600 group-hover:text-white transition-colors shadow-sm">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Total Hutang
+            </CardTitle>
+            <div className="p-1.5 rounded-md bg-slate-100 text-slate-700">
               <CreditCard className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
             {loading ? (
-              <Skeleton className="h-8 w-[120px]" />
+              <Skeleton className="h-8 w-[140px]" />
             ) : (
               <>
-                <div className="text-2xl font-bold text-purple-600">
+                <div className="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">
                   {formatCurrency(data?.summary.totalAccountsPayable || 0)}
                 </div>
-                <div className="mt-2.5 flex items-center justify-between text-xs text-slate-500 pt-1.5 border-t border-slate-100">
-                  <span className="font-medium text-purple-600 group-hover:underline flex items-center gap-1">
-                    Tagihan Hutang Supplier
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                  <span className="font-medium text-slate-600 group-hover:text-blue-700 transition-colors">
+                    Tagihan hutang supplier
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-purple-500 group-hover:translate-x-1 transition-transform" />
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-700 group-hover:translate-x-0.5 transition-all" />
                 </div>
               </>
             )}
@@ -644,27 +673,29 @@ export default function DashboardPage() {
         {/* 6. Saldo Kas & Bank */}
         <Card
           onClick={() => setActiveModal('CASH')}
-          className="cursor-pointer transition-all duration-200 hover:shadow-lg hover:border-teal-400 hover:-translate-y-0.5 active:scale-[0.99] group relative overflow-hidden"
+          className="cursor-pointer transition-all duration-150 hover:shadow-md hover:border-slate-300 hover:-translate-y-0.5 active:scale-[0.99] group bg-white"
         >
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Saldo Kas & Bank</CardTitle>
-            <div className="p-1.5 rounded-lg bg-teal-50 text-teal-600 group-hover:bg-teal-600 group-hover:text-white transition-colors shadow-sm">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Saldo Kas &amp; Bank
+            </CardTitle>
+            <div className="p-1.5 rounded-md bg-teal-50 text-teal-700">
               <Wallet className="h-4 w-4" />
             </div>
           </CardHeader>
           <CardContent>
             {loading ? (
-              <Skeleton className="h-8 w-[120px]" />
+              <Skeleton className="h-8 w-[140px]" />
             ) : (
               <>
-                <div className="text-2xl font-bold text-teal-600">
+                <div className="text-2xl font-bold text-teal-700 tabular-nums tracking-tight">
                   {formatCurrency(data?.summary.cashAndBank || 0)}
                 </div>
-                <div className="mt-2.5 flex items-center justify-between text-xs text-slate-500 pt-1.5 border-t border-slate-100">
-                  <span className="font-medium text-teal-600 group-hover:underline flex items-center gap-1">
-                    Rincian Kas & Rekening Bank
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                  <span className="font-medium text-slate-600 group-hover:text-blue-700 transition-colors">
+                    Rincian kas &amp; rekening bank
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-teal-500 group-hover:translate-x-1 transition-transform" />
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-700 group-hover:translate-x-0.5 transition-all" />
                 </div>
               </>
             )}
@@ -672,52 +703,31 @@ export default function DashboardPage() {
         </Card>
       </div>
 
-      {/* AI Advisory Quick Bar */}
-      <div className="p-4 rounded-xl bg-gradient-to-r from-indigo-950 via-indigo-900 to-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md border border-indigo-800/60">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-indigo-500/20 text-amber-300 border border-indigo-400/20 shrink-0">
-            <Sparkles size={22} />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h4 className="font-bold text-sm text-white">Konsultan Finansial AI (Google Gemini)</h4>
-              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isSurplus ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'}`}>
-                {isSurplus ? `Surplus Bersih ${profitMarginVal}%` : `Defisit Bersih ${profitMarginVal}%`}
-              </span>
-            </div>
-            <p className="text-xs text-indigo-200 mt-0.5">
-              Dapatkan rekomendasi strategis pemangkasan beban operasional, pengelolaan kas, dan optimalisasi profit periode {currentLabel}.
-            </p>
-          </div>
-        </div>
-        <Link href="/analisis-ai" className="shrink-0">
-          <Button size="sm" className="bg-amber-400 hover:bg-amber-500 text-slate-950 font-bold gap-1.5 w-full sm:w-auto shadow">
-            <span>Buka Rekomendasi AI</span>
-            <ChevronRight size={14} />
-          </Button>
-        </Link>
-      </div>
-
       {/* Main Charts */}
       <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-7">
         {/* Chart Pendapatan vs Beban */}
-        <Card className="col-span-1 md:col-span-2 lg:col-span-4">
-          <CardHeader>
-            <CardTitle>{periodType === 'MONTH' ? `Pendapatan vs Beban (Tren 6 Bulan s/d ${currentLabel})` : `Pendapatan vs Beban (${currentLabel})`}</CardTitle>
+        <Card className="col-span-1 md:col-span-2 lg:col-span-4 bg-white">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base font-semibold text-slate-900">
+              {periodType === 'MONTH' ? `Pendapatan vs Beban (Tren 6 Bulan s/d ${currentLabel})` : `Pendapatan vs Beban (${currentLabel})`}
+            </CardTitle>
           </CardHeader>
-          <CardContent className="pl-2">
+          <CardContent className="pl-2 pt-2">
             {loading ? (
-              <Skeleton className="h-[350px] w-full" />
+              <Skeleton className="h-[340px] w-full" />
             ) : (
-              <ResponsiveContainer width="100%" height={350}>
-                <BarChart data={data?.monthlyData}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                  <XAxis dataKey="name" />
-                  <YAxis tickFormatter={(value) => `Rp ${value / 1000000}M`} />
-                  <RechartsTooltip formatter={(value) => formatCurrency(Number(value ?? 0))} />
-                  <Legend />
-                  <Bar dataKey="pendapatan" name="Pendapatan" fill="#10b981" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="beban" name="Beban" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+              <ResponsiveContainer width="100%" height={340}>
+                <BarChart data={data?.monthlyData} margin={{ top: 8, right: 12, left: 4, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#64748b' }} axisLine={{ stroke: '#e2e8f0' }} tickLine={false} />
+                  <YAxis tickFormatter={(value) => formatCompactRupiah(Number(value ?? 0))} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} width={76} />
+                  <RechartsTooltip
+                    formatter={(value) => formatCurrency(Number(value ?? 0))}
+                    contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(15,23,42,0.08)', fontSize: '12px' }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Bar dataKey="pendapatan" name="Pendapatan" fill="#059669" radius={[4, 4, 0, 0]} maxBarSize={36} />
+                  <Bar dataKey="beban" name="Beban" fill="#e11d48" radius={[4, 4, 0, 0]} maxBarSize={36} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -725,37 +735,40 @@ export default function DashboardPage() {
         </Card>
 
         {/* Chart Kategori Beban */}
-        <Card className="col-span-1 md:col-span-2 lg:col-span-3">
-          <CardHeader>
-            <CardTitle>Rincian Beban ({currentLabel})</CardTitle>
+        <Card className="col-span-1 md:col-span-2 lg:col-span-3 bg-white">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base font-semibold text-slate-900">Rincian Beban ({currentLabel})</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="pt-2">
             {loading ? (
-              <Skeleton className="h-[350px] w-full" />
+              <Skeleton className="h-[340px] w-full" />
             ) : (
-              <div className="h-[350px] flex items-center justify-center">
+              <div className="h-[340px] flex items-center justify-center">
                 {data?.expenseCategories && data.expenseCategories.length > 0 ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
                         data={data.expenseCategories}
                         cx="50%"
-                        cy="50%"
-                        innerRadius={60}
-                        outerRadius={80}
-                        paddingAngle={5}
+                        cy="46%"
+                        innerRadius={58}
+                        outerRadius={86}
+                        paddingAngle={3}
                         dataKey="value"
                       >
                         {data.expenseCategories.map((entry, index) => (
                           <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                         ))}
                       </Pie>
-                      <RechartsTooltip formatter={(value) => formatCurrency(Number(value ?? 0))} />
-                      <Legend />
+                      <RechartsTooltip
+                        formatter={(value) => formatCurrency(Number(value ?? 0))}
+                        contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(15,23,42,0.08)', fontSize: '12px' }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
                     </PieChart>
                   </ResponsiveContainer>
                 ) : (
-                  <div className="text-muted-foreground">Tidak ada data beban</div>
+                  <div className="text-sm text-slate-500">Tidak ada data beban pada periode ini.</div>
                 )}
               </div>
             )}
@@ -765,9 +778,12 @@ export default function DashboardPage() {
 
       <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
         {/* Transaksi Terakhir */}
-        <Card className="col-span-1 lg:col-span-2">
-          <CardHeader>
-            <CardTitle>Transaksi Terakhir</CardTitle>
+        <Card className="col-span-1 lg:col-span-2 bg-white">
+          <CardHeader className="pb-3 flex flex-row items-center justify-between">
+            <CardTitle className="text-base font-semibold text-slate-900">Transaksi Terakhir</CardTitle>
+            <Link href="/jurnal" className="text-xs font-medium text-blue-700 hover:underline">
+              Lihat Semua Jurnal
+            </Link>
           </CardHeader>
           <CardContent>
             {loading ? (
@@ -786,12 +802,12 @@ export default function DashboardPage() {
                   {data?.recentJournals && data.recentJournals.length > 0 ? (
                     data.recentJournals.map((journal) => (
                       <TableRow key={journal.id}>
-                        <TableCell>{journal.date}</TableCell>
-                        <TableCell>{journal.description}</TableCell>
+                        <TableCell className="tabular-nums text-slate-600 whitespace-nowrap">{journal.date}</TableCell>
+                        <TableCell className="font-medium text-slate-900">{journal.description}</TableCell>
                         <TableCell>
                           <Badge variant="outline">{journal.type}</Badge>
                         </TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                           {formatCurrency(journal.amount)}
                         </TableCell>
                       </TableRow>
@@ -1403,7 +1419,7 @@ export default function DashboardPage() {
             <div className="space-y-4">
               <DialogHeader>
                 <div className="flex items-center gap-2">
-                  <div className="p-2 rounded-lg bg-purple-50 text-purple-600">
+                  <div className="p-2 rounded-md bg-slate-100 text-slate-700">
                     <CreditCard className="w-5 h-5" />
                   </div>
                   <div>
@@ -1415,12 +1431,12 @@ export default function DashboardPage() {
                 </div>
               </DialogHeader>
 
-              <div className="p-4 rounded-xl bg-purple-50/60 border border-purple-200 flex justify-between items-center">
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex justify-between items-center">
                 <div>
-                  <p className="text-xs font-semibold text-purple-800 uppercase tracking-wider">
+                  <p className="text-xs font-semibold text-slate-600 uppercase tracking-wider">
                     Total Hutang Berjalan
                   </p>
-                  <p className="text-2xl font-extrabold text-purple-700">
+                  <p className="text-2xl font-bold text-slate-900 tabular-nums">
                     {formatCurrency(data?.summary.totalAccountsPayable || 0)}
                   </p>
                 </div>
@@ -1440,14 +1456,14 @@ export default function DashboardPage() {
                     <TableBody>
                       {data.details.payable.bills.map((bill) => (
                         <TableRow key={bill.id}>
-                          <TableCell className="font-mono text-xs font-semibold text-blue-600">
+                          <TableCell className="font-mono text-xs font-semibold text-blue-700">
                             {bill.number}
                           </TableCell>
                           <TableCell className="text-xs font-medium text-slate-800">
                             {bill.supplier}
                           </TableCell>
-                          <TableCell className="text-xs text-slate-500">{bill.dueDate}</TableCell>
-                          <TableCell className="text-right text-xs font-bold text-purple-600">
+                          <TableCell className="text-xs text-slate-500 tabular-nums">{bill.dueDate}</TableCell>
+                          <TableCell className="text-right text-xs font-bold text-slate-900 tabular-nums">
                             {formatCurrency(bill.remaining)}
                           </TableCell>
                         </TableRow>
@@ -1457,7 +1473,7 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <div className="p-8 text-center border rounded-lg bg-slate-50 space-y-2">
-                  <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
+                  <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" />
                   <p className="font-semibold text-slate-800">Tidak Ada Hutang Tertunggak</p>
                   <p className="text-xs text-slate-500 max-w-sm mx-auto">
                     Seluruh kewajiban hutang operasional dan tagihan supplier saat ini berstatus lunas.
@@ -1466,21 +1482,15 @@ export default function DashboardPage() {
               )}
 
               <DialogFooter className="flex flex-wrap gap-2 pt-3 border-t">
-                <Link href="/hutang/aging">
-                  <Button variant="outline" size="sm">
-                    Laporan Aging Hutang
-                  </Button>
-                </Link>
-                <Link href="/hutang/tagihan/baru">
-                  <Button variant="outline" size="sm">
-                    Input Tagihan Baru
-                  </Button>
-                </Link>
-                <Link href="/hutang">
-                  <Button size="sm" className="bg-purple-600 hover:bg-purple-700 text-white">
-                    Kelola Hutang Usaha
-                  </Button>
-                </Link>
+                <Button variant="outline" size="sm" asChild>
+                  <Link href="/hutang/aging">Laporan Aging Hutang</Link>
+                </Button>
+                <Button variant="outline" size="sm" asChild>
+                  <Link href="/hutang/tagihan/baru">Input Tagihan Baru</Link>
+                </Button>
+                <Button size="sm" asChild>
+                  <Link href="/hutang">Kelola Hutang Usaha</Link>
+                </Button>
               </DialogFooter>
             </div>
           )}

@@ -3,6 +3,8 @@
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { useToast } from '@/components/ui/toast'
+import { useModal } from '@/components/modal-provider'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { formatCurrency } from '@/lib/format'
@@ -100,6 +102,8 @@ function escapeHtml(text: string): string {
 
 export function IotRabTab({ iotCategories, iotSummary, fasilitators }: IotRabTabProps) {
   const router = useRouter()
+  const { notify } = useToast()
+  const { confirm } = useModal()
 
   const [selectedCatId, setSelectedCatId] = useState<string>('ALL')
   const [showExpenseForm, setShowExpenseForm] = useState(false)
@@ -290,8 +294,8 @@ export function IotRabTab({ iotCategories, iotSummary, fasilitators }: IotRabTab
   const handleSaveEditExpense = async () => {
     if (!editExpData) return
     const amt = Number(editExpData.amount)
-    if (!amt || amt <= 0) return alert('Nominal harus lebih dari 0.')
-    if (!editExpData.description.trim()) return alert('Uraian tidak boleh kosong.')
+    if (!amt || amt <= 0) return notify('Nominal harus lebih dari 0.')
+    if (!editExpData.description.trim()) return notify('Uraian tidak boleh kosong.')
 
     setIsUpdatingExp(true)
     try {
@@ -309,14 +313,14 @@ export function IotRabTab({ iotCategories, iotSummary, fasilitators }: IotRabTab
       setDetailItem(null)
       router.refresh()
     } catch (err) {
-      alert('Gagal mengubah pengeluaran: ' + (err instanceof Error ? err.message : String(err)))
+      notify('Gagal mengubah pengeluaran: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       setIsUpdatingExp(false)
     }
   }
 
   const handleDeleteExpense = async (exp: IotRabExpense) => {
-    if (!confirm(`Hapus transaksi "${exp.description || '-'}" senilai ${formatCurrency(exp.amount)}?`)) return
+    if (!(await confirm(`Hapus transaksi "${exp.description || '-'}" senilai ${formatCurrency(exp.amount)}?`, 'Hapus Transaksi', 'Hapus'))) return
     setDeletingExpId(exp.id)
     try {
       const res = await deleteExpense(exp.id)
@@ -324,7 +328,7 @@ export function IotRabTab({ iotCategories, iotSummary, fasilitators }: IotRabTab
       setDeletedExpenseIds((prev) => ({ ...prev, [exp.id]: true }))
       router.refresh()
     } catch (err) {
-      alert('Gagal menghapus transaksi: ' + (err instanceof Error ? err.message : String(err)))
+      notify('Gagal menghapus transaksi: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       setDeletingExpId(null)
     }
@@ -358,8 +362,8 @@ export function IotRabTab({ iotCategories, iotSummary, fasilitators }: IotRabTab
 
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!itemForm.name.trim()) return alert('Nama item RAB IoT wajib diisi.')
-    if (!itemForm.code.trim()) return alert('Kode item wajib diisi.')
+    if (!itemForm.name.trim()) return notify('Nama item RAB IoT wajib diisi.')
+    if (!itemForm.code.trim()) return notify('Kode item wajib diisi.')
 
     setIsSavingItem(true)
     try {
@@ -387,21 +391,21 @@ export function IotRabTab({ iotCategories, iotSummary, fasilitators }: IotRabTab
       setItemModalMode(null)
       router.refresh()
     } catch (err) {
-      alert('Gagal menyimpan item RAB IoT: ' + (err instanceof Error ? err.message : String(err)))
+      notify('Gagal menyimpan item RAB IoT: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       setIsSavingItem(false)
     }
   }
 
   const handleDeleteItem = async (item: IotRabItem) => {
-    if (!confirm(`Hapus item RAB "${item.code} - ${item.name}"?`)) return
+    if (!(await confirm(`Hapus item RAB "${item.code} - ${item.name}"?`, 'Hapus Item RAB', 'Hapus'))) return
     setDeletingItemId(item.id)
     try {
       const res = await deleteRabItem(item.id)
       if (res?.error) throw new Error(res.error)
       router.refresh()
     } catch (err) {
-      alert('Gagal menghapus item: ' + (err instanceof Error ? err.message : String(err)))
+      notify('Gagal menghapus item: ' + (err instanceof Error ? err.message : String(err)))
     } finally {
       setDeletingItemId(null)
     }

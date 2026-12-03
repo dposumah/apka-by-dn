@@ -1,10 +1,11 @@
 ﻿'use client'
 
 import { useState } from 'react'
-import { Eye, EyeOff, ArrowLeft } from 'lucide-react'
+import { Eye, EyeOff, AlertCircle, Building2, Presentation, Layers, ShieldCheck } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { signIn } from 'next-auth/react'
 import { FullPageLoading } from '@/components/ui/LoadingSpinner'
+import { Button } from '@/components/ui/button'
 
 export default function LoginPage() {
   const router = useRouter()
@@ -12,17 +13,16 @@ export default function LoginPage() {
   const [formData, setFormData] = useState({
     email: '',
     password: '',
-    rememberMe: false
   })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [isSuccess, setIsSuccess] = useState(false)
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { name, value, type, checked } = e.target
-    setFormData(prev => ({
+    const { name, value } = e.target
+    setFormData((prev) => ({
       ...prev,
-      [name]: type === 'checkbox' ? checked : value
+      [name]: value,
     }))
   }
 
@@ -39,15 +39,15 @@ export default function LoginPage() {
       })
 
       if (result?.error) {
-        setError('Email atau kata sandi salah')
+        setError('Email atau kata sandi tidak sesuai. Periksa kembali kredensial Anda.')
         setLoading(false)
       } else {
         setIsSuccess(true)
         router.push('/')
         router.refresh()
       }
-    } catch (err) {
-      setError('Terjadi kesalahan yang tidak terduga')
+    } catch {
+      setError('Terjadi kendala saat menghubungkan ke server. Silakan coba kembali.')
       setLoading(false)
     }
   }
@@ -57,129 +57,170 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-gradient-to-br from-slate-900 via-blue-900 to-slate-800 flex">
-      {/* Left Panel - Image Section */}
-      <div className="hidden lg:block flex-1 relative overflow-hidden">
-        {/* Back Button */}
-        <div className="absolute top-6 left-6 z-10">
-          <button
-            onClick={() => router.push('/')}
-            className="w-10 h-10 bg-black/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-black/30 transition-all"
-          >
-            <ArrowLeft className="w-5 h-5 text-white" />
-          </button>
+    <div className="min-h-screen w-full grid grid-cols-1 lg:grid-cols-12 bg-slate-50">
+      {/* Left Panel - Product Identity Showcase */}
+      <div className="hidden lg:flex lg:col-span-5 xl:col-span-6 flex-col justify-between bg-slate-900 text-slate-100 p-10 xl:p-14 border-r border-slate-800">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white p-1.5 shadow-xs">
+            <img
+              src="/login-logo.png"
+              alt="Logo PT. JT Robotic Explorer"
+              className="h-full w-full object-contain"
+            />
+          </div>
+          <div>
+            <p className="text-sm font-semibold tracking-tight text-white">PT. JT Robotic Explorer</p>
+            <p className="text-xs text-slate-400">JTR Explorer Finance Suite</p>
+          </div>
         </div>
 
-        <div className="absolute inset-0">
-          <img
-            src="https://cdn.21st.dev/assets/mirror/0d/0d205a1a31d40e927885b0ec5f603407caa10585b5bc6e8b08240402c7417e86.png"
-            alt="Brand Asset"
-            className="w-full h-full object-cover"
-          />
+        <div className="space-y-8 max-w-lg">
+          <div className="space-y-3">
+            <h2 className="text-3xl xl:text-4xl font-bold tracking-tight text-white leading-tight">
+              Kendali Akuntansi, RAB, dan Arus Kas dalam Satu Sistem.
+            </h2>
+            <p className="text-sm text-slate-400 leading-relaxed">
+              Kelola pembukuan perusahaan, realisasi anggaran proyek lapangan, dan laporan keuangan bulanan secara akurat dan teraudit.
+            </p>
+          </div>
+
+          <div className="space-y-3 pt-2">
+            <div className="flex items-start gap-3.5 rounded-lg border border-slate-800 bg-slate-800/40 p-4">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-blue-600/20 text-blue-400">
+                <Building2 className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-white">APKA Induk</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Jurnal umum, buku besar, neraca, laba rugi, piutang, hutang, pajak, dan inventori.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3.5 rounded-lg border border-slate-800 bg-slate-800/40 p-4">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-emerald-600/20 text-emerald-400">
+                <Presentation className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-white">KKA SNT 2026</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Monitoring serapan RAB, verifikasi honorarium dan transport fasilitator, serta pelaporan SPJ.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3.5 rounded-lg border border-slate-800 bg-slate-800/40 p-4">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-teal-600/20 text-teal-400">
+                <Layers className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-white">Cashflow 3 Proyek</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Pemantauan arus kas dan margin proyek Bina Insani, ASMI, dan IYRC secara real-time.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs text-slate-500">
+          <ShieldCheck className="h-4 w-4 text-slate-400" />
+          <span>Akses terbatas untuk personel resmi PT. JT Robotic Explorer</span>
         </div>
       </div>
 
       {/* Right Panel - Form Section */}
-      <div className="flex-1 flex flex-col items-center justify-center bg-white relative">
-        {/* Back Button for mobile */}
-        <div className="lg:hidden absolute top-6 left-6 z-10">
-          <button
-            onClick={() => router.push('/')}
-            className="w-10 h-10 bg-gray-100 rounded-full flex items-center justify-center hover:bg-gray-200 transition-all"
-          >
-            <ArrowLeft className="w-5 h-5 text-gray-600" />
-          </button>
-        </div>
-
-        <div className="w-full max-w-md p-8">
-          <div className="mb-8 text-center">
-            <div className="flex justify-center mb-4">
-              <img src="/login-logo.png" alt="PT. JT Robotic Explorer Logo" className="h-16 w-auto" />
+      <div className="lg:col-span-7 xl:col-span-6 flex flex-col items-center justify-center p-6 sm:p-10 bg-white">
+        <div className="w-full max-w-md space-y-8">
+          <div className="space-y-2 text-center lg:text-left">
+            <div className="flex justify-center lg:hidden mb-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-slate-200 bg-white p-2 shadow-xs">
+                <img
+                  src="/login-logo.png"
+                  alt="Logo PT. JT Robotic Explorer"
+                  className="h-full w-full object-contain"
+                />
+              </div>
             </div>
-            <h1 className="text-3xl font-bold text-gray-900 mb-2">
-              PT. JT Robotic Explorer
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+              Masuk ke Akun Anda
             </h1>
-            <p className="text-gray-600">
-              Silakan masuk ke akun Anda
+            <p className="text-sm text-slate-500">
+              Gunakan email dan kata sandi resmi untuk membuka ruang kerja keuangan.
             </p>
           </div>
 
-          {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-6">
+          <form onSubmit={handleSubmit} className="space-y-5">
             {error && (
-              <div className="p-3 text-sm font-medium text-white bg-red-500 rounded-xl text-center">
-                {error}
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-md border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-700"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <span>{error}</span>
               </div>
             )}
-          
-            {/* Email */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Email Address
+
+            <div className="space-y-1.5">
+              <label htmlFor="email" className="block text-sm font-medium text-slate-700">
+                Alamat Email
               </label>
               <input
+                id="email"
                 type="email"
                 name="email"
+                autoComplete="email"
                 value={formData.email}
                 onChange={handleInputChange}
-                placeholder="Email Address"
-                className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-gray-900"
+                placeholder="nama@perusahaan.co.id"
+                className="w-full h-11 rounded-md border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
                 required
               />
             </div>
 
-            {/* Password */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Password
+            <div className="space-y-1.5">
+              <label htmlFor="password" className="block text-sm font-medium text-slate-700">
+                Kata Sandi
               </label>
               <div className="relative">
                 <input
+                  id="password"
                   type={showPassword ? 'text' : 'password'}
                   name="password"
+                  autoComplete="current-password"
                   value={formData.password}
                   onChange={handleInputChange}
-                  placeholder="Password"
-                  className="w-full px-4 py-3 pr-12 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-gray-900"
+                  placeholder="Masukkan kata sandi"
+                  className="w-full h-11 rounded-md border border-slate-300 bg-white px-3.5 pr-11 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
                   required
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 hover:bg-gray-100 rounded-full"
+                  aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700"
                 >
                   {showPassword ? (
-                    <EyeOff className="w-5 h-5 text-gray-500" />
+                    <EyeOff className="h-4 w-4" />
                   ) : (
-                    <Eye className="w-5 h-5 text-gray-500" />
+                    <Eye className="h-4 w-4" />
                   )}
                 </button>
               </div>
             </div>
 
-            {/* Remember Me */}
-            <div className="flex items-center justify-between">
-              <label className="flex items-center space-x-2 text-sm text-gray-600">
-                <input
-                  type="checkbox"
-                  name="rememberMe"
-                  checked={formData.rememberMe}
-                  onChange={handleInputChange}
-                  className="w-4 h-4 text-blue-600 border-gray-300 rounded"
-                />
-                <span>Remember me</span>
-              </label>
-            </div>
-
-            {/* Submit */}
-            <button
+            <Button
               type="submit"
               disabled={loading}
-              className="w-full bg-black text-white py-3 px-4 rounded-xl font-medium hover:bg-gray-800 transition-colors disabled:opacity-50"
+              className="w-full h-11 text-sm font-semibold"
             >
-              {loading ? 'Memproses...' : 'Sign In'}
-            </button>
+              {loading ? 'Memproses...' : 'Masuk ke Sistem'}
+            </Button>
           </form>
+
+          <p className="text-center text-xs text-slate-400 pt-2">
+            Hubungi administrator sistem jika Anda mengalami kendala akses akun.
+          </p>
         </div>
       </div>
     </div>

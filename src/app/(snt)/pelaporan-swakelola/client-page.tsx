@@ -1,4 +1,5 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
@@ -80,6 +81,7 @@ export function PelaporanSwakelolaClientPage({
   savedConfig,
   canManage,
 }: PelaporanSwakelolaClientPageProps) {
+  const { notify } = useToast();
   const [activeTab, setActiveTab] = useState<"bku" | "realisasi" | "pajak">("bku");
   const [basis, setBasis] = useState<RealizationBasisMode>("PELAPORAN_ONLY");
   const [config, setConfig] = useState<SwakelolaReportConfig>(() =>
@@ -200,7 +202,7 @@ export function PelaporanSwakelolaClientPage({
   const openHtmlPrint = (html: string) => {
     const w = window.open("", "_blank");
     if (!w) {
-      alert("Popup diblokir browser. Izinkan popup untuk mencetak PDF.");
+      notify("Popup diblokir browser. Izinkan popup untuk mencetak PDF.");
       return;
     }
     w.document.open();

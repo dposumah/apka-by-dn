@@ -20,8 +20,17 @@ export function DropdownMenu({ children }: { children: React.ReactNode }) {
         setOpen(false)
       }
     }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false)
+      }
+    }
     document.addEventListener("mousedown", handleClickOutside)
-    return () => document.removeEventListener("mousedown", handleClickOutside)
+    document.addEventListener("keydown", handleKeyDown)
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside)
+      document.removeEventListener("keydown", handleKeyDown)
+    }
   }, [])
 
   return (
@@ -37,14 +46,13 @@ export function DropdownMenuTrigger({ children, asChild }: { children: React.Rea
   const context = React.useContext(DropdownContext)
   if (!context) throw new Error("DropdownMenuTrigger must be used within DropdownMenu")
 
-  if (asChild && React.isValidElement(children)) {
-    const child = children as React.ReactElement<any>
-    return React.cloneElement(child, {
-      onClick: (e: any) => {
-        child.props?.onClick?.(e)
+  if (asChild && React.isValidElement<{ onClick?: (e: React.MouseEvent) => void }>(children)) {
+    return React.cloneElement(children, {
+      onClick: (e: React.MouseEvent) => {
+        children.props?.onClick?.(e)
         context.setOpen(!context.open)
       },
-    } as any)
+    })
   }
 
   return (

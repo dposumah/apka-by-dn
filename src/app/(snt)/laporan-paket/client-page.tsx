@@ -1,4 +1,5 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
 
 import React, { useMemo, useState } from "react";
 import {
@@ -68,6 +69,7 @@ interface WorkspaceInitialData {
 }
 
 export function PaketLaporanClientPage({ initialData }: { initialData: WorkspaceInitialData }) {
+  const { notify } = useToast();
   const [activeTab, setActiveTab] = useState<"export" | "editor" | "kwitansi" | "evidence" | "strategy">("export");
   const [selectedRabPosCode, setSelectedRabPosCode] = useState<RabPosCode>("3");
   const [periodKey, setPeriodKey] = useState<string>("TAHAP_1");
@@ -259,7 +261,7 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
 
   const openPrintWindow = (templatesToExport: SntTemplateCode[]) => {
     if (templatesToExport.length === 0) {
-      alert("Pilih minimal 1 template laporan untuk diekspor ke PDF.");
+      notify("Pilih minimal 1 template laporan untuk diekspor ke PDF.");
       return;
     }
 
@@ -281,7 +283,7 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
 
     const w = window.open("", "_blank");
     if (!w) {
-      alert("Popup diblokir browser. Izinkan popup untuk mencetak / menyimpan PDF.");
+      notify("Popup diblokir browser. Izinkan popup untuk mencetak / menyimpan PDF.");
       return;
     }
     w.document.open();

@@ -2,6 +2,8 @@
 
 import React, { useState, useMemo, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
+import { useToast } from '@/components/ui/toast'
+import { useModal } from '@/components/modal-provider'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { formatCurrency, terbilangRupiah } from '@/lib/format'
@@ -66,6 +68,8 @@ interface RecentExpensesProps {
 
 export function RecentExpensesList({ expenses, items, fasilitators, categories }: RecentExpensesProps) {
   const router = useRouter()
+  const { notify } = useToast()
+  const { confirm } = useModal()
 
   // Filter & Search states
   const [searchQuery, setSearchQuery] = useState('')
@@ -318,11 +322,11 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
   const handleSaveEdit = async () => {
     if (!editData) return
     if (!editData.rabItemId) {
-      alert('Pilih item anggaran RAB')
+      notify('Pilih item anggaran RAB')
       return
     }
     if (!editData.amount || Number(editData.amount) <= 0) {
-      alert('Nominal harus lebih dari 0')
+      notify('Nominal harus lebih dari 0')
       return
     }
 
@@ -359,21 +363,21 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
       setShowEditModal(false)
       router.refresh()
     } catch (err: any) {
-      alert('Gagal mengedit pengeluaran: ' + (err.message || err))
+      notify('Gagal mengedit pengeluaran: ' + (err.message || err))
     } finally {
       setIsSaving(false)
     }
   }
 
   const handleDelete = async (id: string, desc: string) => {
-    if (!confirm(`Apakah Anda yakin ingin menghapus pengeluaran "${desc}"?`)) return
+    if (!(await confirm(`Apakah Anda yakin ingin menghapus pengeluaran "${desc}"?`, 'Hapus Pengeluaran', 'Hapus'))) return
 
     setDeletingId(id)
     try {
       await deleteExpense(id)
       router.refresh()
     } catch (err: any) {
-      alert('Gagal menghapus pengeluaran: ' + (err.message || err))
+      notify('Gagal menghapus pengeluaran: ' + (err.message || err))
     } finally {
       setDeletingId(null)
     }
@@ -512,7 +516,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
           resolveEntityCodeFromKop(selectedKop)
         )
         if (invRecord?.error) {
-          alert('Gagal memproses invoice: ' + invRecord.error)
+          notify('Gagal memproses invoice: ' + invRecord.error)
           setIsGeneratingPdf(false)
           return
         }
@@ -529,7 +533,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
           resolveEntityCodeFromKop(selectedKop)
         )
         if (record?.error) {
-          alert('Gagal membuat nomor kwitansi: ' + record.error)
+          notify('Gagal membuat nomor kwitansi: ' + record.error)
           setIsGeneratingPdf(false)
           return
         }
@@ -540,7 +544,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
       }
 
       if (!htmlString) {
-        alert('Pilih minimal satu dokumen untuk dicetak.')
+        notify('Pilih minimal satu dokumen untuk dicetak.')
         setIsGeneratingPdf(false)
         return
       }
@@ -575,7 +579,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
       router.refresh()
     } catch (err: any) {
       console.error('Print Error:', err)
-      alert('Terjadi kesalahan saat memproses dokumen: ' + (err.message || err))
+      notify('Terjadi kesalahan saat memproses dokumen: ' + (err.message || err))
     } finally {
       setIsGeneratingPdf(false)
     }
@@ -1272,8 +1276,8 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
                           <div className="pt-1 flex justify-end">
                             <button
                               type="button"
-                              onClick={() => {
-                                if (confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?")) {
+                              onClick={async () => {
+                                if (await confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?", "Buka Kunci Nomor Kwitansi", "Buka Kunci")) {
                                   setIsUnlockedKwitansi(true)
                                 }
                               }}
@@ -1392,8 +1396,8 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
 
                             <button
                               type="button"
-                              onClick={() => {
-                                if (confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?")) {
+                              onClick={async () => {
+                                if (await confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?", "Buka Kunci Nomor Invoice", "Buka Kunci")) {
                                   setIsUnlockedInvoice(true)
                                 }
                               }}

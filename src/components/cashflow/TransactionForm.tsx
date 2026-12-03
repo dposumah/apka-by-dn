@@ -1,4 +1,5 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
 
 import { useState, useEffect, useMemo } from "react";
 import {
@@ -65,6 +66,7 @@ export default function TransactionForm({
   defaultDescription,
   defaultType,
 }: TransactionFormProps) {
+  const { notify } = useToast();
   const existingMeta: any = initialData?.invoiceMetadata || {};
 
   const initialExpensePos = defaultIyrcBudgetPos
@@ -435,7 +437,7 @@ export default function TransactionForm({
       setCopiedWa(true);
       setTimeout(() => setCopiedWa(false), 2500);
     } catch {
-      alert("Gagal menyalin teks ke clipboard.");
+      notify("Gagal menyalin teks ke clipboard.");
     }
   };
 

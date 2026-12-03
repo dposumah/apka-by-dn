@@ -7,6 +7,7 @@ import { formatCurrency } from '@/lib/format'
 import React, { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { useToast } from '@/components/ui/toast'
 import { Badge } from '@/components/ui/badge'
 import { getExpenseReceiptUrls } from '@/lib/expense-receipts'
 import { isPrimaryRabCategory } from '@/lib/snt-rab-scope'
@@ -24,6 +25,7 @@ export function LaporanClientPage({
   initialCategoryId?: string 
 }) {
   const router = useRouter()
+  const { notify } = useToast()
   const searchParams = useSearchParams()
   
   const initCat = initialCategoryId || searchParams.get('categoryId') || ''
@@ -74,7 +76,7 @@ export function LaporanClientPage({
 
   const handleSaveItemEdit = async () => {
     if (!editItemData) return;
-    if (!editItemData.name.trim()) return alert('Nama item tidak boleh kosong');
+    if (!editItemData.name.trim()) return notify('Nama item tidak boleh kosong');
     setIsSavingItem(true);
     try {
       const res = await updateRabItem(editItemData.id, {
@@ -85,9 +87,9 @@ export function LaporanClientPage({
       });
       if (res?.error) throw new Error(res.error);
       setShowEditItemModal(false);
-      window.location.reload();
+      router.refresh();
     } catch (err: any) {
-      alert("Gagal memperbarui item: " + (err.message || err));
+      notify("Gagal memperbarui item: " + (err.message || err));
     } finally {
       setIsSavingItem(false);
     }
@@ -166,9 +168,9 @@ export function LaporanClientPage({
       });
       if (res?.error) throw new Error(res.error);
       setShowEditModal(false);
-      window.location.reload();
+      router.refresh();
     } catch (err: any) {
-      alert("Gagal mengedit: " + (err.message || err));
+      notify("Gagal mengedit: " + (err.message || err));
     } finally {
       setIsSaving(false);
     }
@@ -188,7 +190,7 @@ export function LaporanClientPage({
       setDeleteTarget(null);
       router.refresh();
     } catch (err: any) {
-      alert("Gagal menghapus pengeluaran: " + (err.message || err));
+      notify("Gagal menghapus pengeluaran: " + (err.message || err));
     } finally {
       setIsDeleting(false);
     }
@@ -204,7 +206,7 @@ export function LaporanClientPage({
 
   const exportCSV = () => {
     const dataToExport = searchQuery ? filteredExpenses : expensesList;
-    if (!dataToExport.length) return alert('Tidak ada data untuk diexport');
+    if (!dataToExport.length) return notify('Tidak ada data untuk diexport');
     
     const headers = ['Tanggal', 'Kategori RAB', 'Item RAB', 'Deskripsi', 'Nominal', 'Penerima', 'Status', 'Bukti Transfer'];
     

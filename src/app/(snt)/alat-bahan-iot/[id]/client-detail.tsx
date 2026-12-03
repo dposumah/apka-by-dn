@@ -3,6 +3,8 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { useToast } from '@/components/ui/toast'
+import { useModal } from '@/components/modal-provider'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { formatCurrency, terbilangRupiah } from '@/lib/format'
@@ -59,6 +61,8 @@ export function AlatBahanIotDetailClient({
   fasilitators: any[] 
 }) {
   const router = useRouter()
+  const { notify } = useToast()
+  const { confirm } = useModal()
   const [paket, setPaket] = useState<any>(initialPaket)
   const [activeTab, setActiveTab] = useState<'items' | 'groups' | 'parties' | 'receipts'>('items')
   const [isSaving, setIsSaving] = useState(false)
@@ -322,14 +326,14 @@ export function AlatBahanIotDetailClient({
     ])
   }
 
-  const handleDeleteItem = (index: number) => {
-    if (confirm('Hapus baris barang ini?')) {
+  const handleDeleteItem = async (index: number) => {
+    if (await confirm('Hapus baris barang ini?', 'Hapus Baris', 'Hapus')) {
       setItems(prev => prev.filter((_, i) => i !== index))
     }
   }
 
-  const handleResetTo51Default = () => {
-    if (confirm('Kembalikan ke 51 item standar bawaan? Perubahan manual Anda akan ditimpa.')) {
+  const handleResetTo51Default = async () => {
+    if (await confirm('Kembalikan ke 51 item standar bawaan? Perubahan manual Anda akan ditimpa.', 'Kembalikan Item Standar', 'Ya, Kembalikan')) {
       setItems(
         DEFAULT_51_IOT_ITEMS.map((it: any, idx: number) => ({
           ...it,
@@ -362,7 +366,7 @@ export function AlatBahanIotDetailClient({
       }
       return it
     }))
-    alert(`Berhasil mengotomatiskan kemasan & satuan untuk ${count} item!\n\nKemasan telah disesuaikan (Box 1-4, Di tempat sampah, atau –) dan satuan telah diperbaiki (Unit, Roll, Set, Meter, dll).\nSilakan klik tombol 'Simpan & Sinkronkan RAB' di bagian atas.`)
+    notify(`Berhasil mengotomatiskan kemasan & satuan untuk ${count} item!\n\nKemasan telah disesuaikan (Box 1-4, Di tempat sampah, atau –) dan satuan telah diperbaiki (Unit, Roll, Set, Meter, dll).\nSilakan klik tombol 'Simpan & Sinkronkan RAB' di bagian atas.`)
   }
 
   const handleSelectFasilitator = (fasilId: string) => {
@@ -385,17 +389,17 @@ export function AlatBahanIotDetailClient({
     try {
       const res = await updatePaketIoT(paket.id, headerForm, items)
       if (res?.error) {
-        alert('Gagal menyimpan: ' + res.error)
+        notify('Gagal menyimpan: ' + res.error)
         return
       }
 
-      alert('Berhasil menyimpan perubahan dan menyinkronkan ke Kategori RAB!')
+      notify('Berhasil menyimpan perubahan dan menyinkronkan ke Kategori RAB!')
       router.refresh()
       if (res?.updated) {
         setPaket(res.updated)
       }
     } catch (err: any) {
-      alert('Terjadi kesalahan: ' + (err.message || err))
+      notify('Terjadi kesalahan: ' + (err.message || err))
     } finally {
       setIsSaving(false)
     }
@@ -404,7 +408,7 @@ export function AlatBahanIotDetailClient({
   // Handle Auto-Set Realisasi
   const handleAutoSetSubmit = async () => {
     if (!autoSetTotalInput || autoSetTotalInput <= 0) {
-      alert('Masukkan nominal total belanja yang valid!')
+      notify('Masukkan nominal total belanja yang valid!')
       return
     }
 
@@ -412,15 +416,15 @@ export function AlatBahanIotDetailClient({
     try {
       const res = await autoSetPaketRealisasi(paket.id, Number(autoSetTotalInput))
       if (res?.error) {
-        alert('Gagal auto-set realisasi: ' + res.error)
+        notify('Gagal auto-set realisasi: ' + res.error)
         return
       }
 
-      alert(`Berhasil! Realisasi ${formatCurrency(autoSetTotalInput)} telah diset dan disinkronkan ke Kategori RAB.`)
+      notify(`Berhasil! Realisasi ${formatCurrency(autoSetTotalInput)} telah diset dan disinkronkan ke Kategori RAB.`)
       setShowAutoSetModal(false)
-      window.location.reload()
+      router.refresh()
     } catch (err: any) {
-      alert('Terjadi kesalahan: ' + (err.message || err))
+      notify('Terjadi kesalahan: ' + (err.message || err))
     } finally {
       setIsAutoSetting(false)
     }
@@ -439,11 +443,11 @@ export function AlatBahanIotDetailClient({
           const b64 = (evt.target?.result as string).split(',')[1]
           const res = await importExcelPaketIoT(paket.id, b64)
           if (res?.error) {
-            alert('Gagal mengimpor Excel: ' + res.error)
+            notify('Gagal mengimpor Excel: ' + res.error)
             return
           }
           if (res?.isStarterKit100) {
-            alert(
+            notify(
               `✅ Berhasil Menyinkronkan File Excel Starter Kit IoT!\n\n` +
               `• Total Item Belanja: ${res.totalItems} item\n` +
               `• Total Belanja (HPP): ${formatCurrency(res.totalPengeluaran || 0)}\n` +
@@ -453,20 +457,20 @@ export function AlatBahanIotDetailClient({
               `• Rekapitulasi Vendor: ${res.vendorBreakdown?.length || 0} rekanan berhasil disinkronkan otomatis.\n\n` +
               `Semua data item, kuantitas, harga, status pesanan, dan vendor telah disimpan ke database.`
             )
-            window.location.reload()
+            router.refresh()
             return
           }
-          alert(`Berhasil mengimpor file Excel!\n• ${res.matchedCount} item berhasil dicocokkan\n• ${res.extraCount} item tambahan/ongkir dicatat\n• Total realisasi belanja: ${formatCurrency(res.totalPengeluaran || 0)}`)
-          window.location.reload()
+          notify(`Berhasil mengimpor file Excel!\n• ${res.matchedCount} item berhasil dicocokkan\n• ${res.extraCount} item tambahan/ongkir dicatat\n• Total realisasi belanja: ${formatCurrency(res.totalPengeluaran || 0)}`)
+          router.refresh()
         } catch (innerErr: any) {
-          alert('Gagal memproses file: ' + innerErr.message)
+          notify('Gagal memproses file: ' + innerErr.message)
         } finally {
           setIsImportingExcel(false)
         }
       }
       reader.readAsDataURL(file)
     } catch (err: any) {
-      alert('Gagal membaca file: ' + err.message)
+      notify('Gagal membaca file: ' + err.message)
       setIsImportingExcel(false)
     } finally {
       e.target.value = ''
@@ -503,9 +507,9 @@ export function AlatBahanIotDetailClient({
         console.error('Auto-save lampiran nota failed:', saveErr)
       }
 
-      alert(`${newItems.length} berkas nota/invoice berhasil diunggah dan tersimpan ke database!`)
+      notify(`${newItems.length} berkas nota/invoice berhasil diunggah dan tersimpan ke database!`)
     } catch (err: any) {
-      alert('Gagal mengunggah nota: ' + (err.message || err))
+      notify('Gagal mengunggah nota: ' + (err.message || err))
     } finally {
       setIsUploading(false)
       e.target.value = ''
@@ -513,7 +517,7 @@ export function AlatBahanIotDetailClient({
   }
 
   const handleDeleteReceipt = async (index: number) => {
-    if (!confirm('Hapus berkas nota ini dari daftar?')) return
+    if (!(await confirm('Hapus berkas nota ini dari daftar?', 'Hapus Berkas Nota', 'Hapus'))) return
     const list = parseNotaAttachments(headerForm.lampiranNotaUrl)
     const filtered = list.filter((_, i) => i !== index)
     const newJson = filtered.length > 0 ? JSON.stringify(filtered) : ''

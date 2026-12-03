@@ -1,44 +1,47 @@
 "use client"
 
 import * as React from "react"
-import { Sidebar } from "./Sidebar"
-import { Header } from "./Header"
-import { ToastProvider } from "@/components/ui/toast"
-import { Menu } from "lucide-react"
+import { Building2 } from "lucide-react"
+import { AppShell } from "./AppShell"
 
-export function MainLayout({ children }: { children: React.ReactNode }) {
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = React.useState(false)
+function CompanyBadge() {
+  const [companyName, setCompanyName] = React.useState("")
+
+  React.useEffect(() => {
+    let active = true
+    fetch("/api/settings")
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && data?.name) {
+          setCompanyName(data.name)
+        }
+      })
+      .catch(() => {
+        // Ignore settings fetch error in header
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  if (!companyName) return null
 
   return (
-    <ToastProvider>
-      <div className="flex h-screen print:h-auto w-full overflow-hidden print:overflow-visible bg-gray-50 print:bg-white text-gray-900">
-        
-        {/* Desktop Sidebar */}
-        <div className="hidden md:block print:hidden">
-          <Sidebar />
-        </div>
-
-        {/* Mobile Sidebar Overlay */}
-        {isMobileMenuOpen && (
-          <div 
-            className="fixed inset-0 z-40 bg-black/50 md:hidden"
-            onClick={() => setIsMobileMenuOpen(false)}
-          />
-        )}
-        
-        {/* Mobile Sidebar Content */}
-        <div className={`print:hidden fixed inset-y-0 left-0 z-50 w-[260px] bg-white transform transition-transform duration-200 ease-in-out md:hidden ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-          <Sidebar onMobileItemClick={() => setIsMobileMenuOpen(false)} />
-        </div>
-
-        <div className="flex flex-1 flex-col overflow-hidden print:overflow-visible min-w-0">
-          <div className="print:hidden"><Header onMenuClick={() => setIsMobileMenuOpen(true)} /></div>
-          <main className="flex-1 overflow-y-auto print:overflow-visible p-4 md:p-6 print:p-0">
-            {children}
-          </main>
-        </div>
-      </div>
-    </ToastProvider>
+    <span className="hidden xl:inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 max-w-[200px] truncate">
+      <Building2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+      <span className="truncate">{companyName}</span>
+    </span>
   )
 }
 
+export function MainLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <AppShell
+      workspace="apka"
+      headerExtra={<CompanyBadge />}
+      contentClassName="p-4 md:p-6 print:p-0"
+    >
+      {children}
+    </AppShell>
+  )
+}

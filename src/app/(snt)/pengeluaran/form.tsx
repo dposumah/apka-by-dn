@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { submitExpense } from '@/app/actions/rab'
 import { generateKwitansiExpense, generateInvoiceExpense } from '@/app/actions/rekap'
 import { useToast } from '@/components/ui/toast'
+import { useModal } from '@/components/modal-provider'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -35,7 +36,8 @@ import {
 import type { KopSuratOption } from '@/lib/snt-report-templates'
 
 export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilitators: any[] }) {
-  const { toast } = useToast();
+  const { toast, notify } = useToast();
+  const { confirm } = useModal();
   const [loading, setLoading] = useState(false)
   const [expenseDate, setExpenseDate] = useState(new Date().toISOString().split('T')[0])
   const [selectedItemId, setSelectedItemId] = useState('')
@@ -271,7 +273,7 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
           resolveEntityCodeFromKop(selectedKop)
         );
         if (invRecord?.error) {
-          alert('Gagal generate invoice: ' + invRecord.error);
+          notify('Gagal generate invoice: ' + invRecord.error);
           setIsGeneratingPdf(false);
           return;
         }
@@ -291,7 +293,7 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
           resolveEntityCodeFromKop(selectedKop)
         );
         if (record?.error) {
-          alert('Gagal generate kwitansi: ' + record.error);
+          notify('Gagal generate kwitansi: ' + record.error);
           setIsGeneratingPdf(false);
           return;
         }
@@ -340,7 +342,7 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
       }
     } catch (err: any) {
       console.error('GENERATE PDF ERROR', err, err.stack);
-      alert("Gagal generate PDF: " + err.message);
+      notify("Gagal generate PDF: " + err.message);
     } finally {
       setIsGeneratingPdf(false);
     }
@@ -614,8 +616,8 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
                           <span className="text-[11px] text-blue-800/80">Nomor tersimpan secara permanen.</span>
                           <button
                             type="button"
-                            onClick={() => {
-                              if (confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?")) {
+                            onClick={async () => {
+                              if (await confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?", "Buka Kunci Nomor Invoice", "Buka Kunci")) {
                                 setIsUnlockedInvoice(true);
                               }
                             }}
@@ -715,8 +717,8 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
                           <span className="text-[11px] text-emerald-800/80">Nomor tersimpan secara permanen.</span>
                           <button
                             type="button"
-                            onClick={() => {
-                              if (confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?")) {
+                            onClick={async () => {
+                              if (await confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?", "Buka Kunci Nomor Kwitansi", "Buka Kunci")) {
                                 setIsUnlockedKwitansi(true);
                               }
                             }}

@@ -1,4 +1,5 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
 
 import { useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,6 +8,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsive
 import { Download, Share2, Filter, TrendingUp, TrendingDown, DollarSign, Percent } from "lucide-react";
 
 export default function CashflowLaporanClient({ projects, transactions }: { projects: any[]; transactions: any[] }) {
+  const { notify } = useToast();
   const [selectedProject, setSelectedProject] = useState("");
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
 
@@ -69,7 +71,7 @@ export default function CashflowLaporanClient({ projects, transactions }: { proj
   const activeMonths = monthlyData.filter(m => m.income > 0 || m.expense > 0);
 
   const exportCSV = () => {
-    if (filteredTransactions.length === 0) return alert("Tidak ada data untuk diexport");
+    if (filteredTransactions.length === 0) return notify("Tidak ada data untuk diexport");
 
     const headers = ["Bulan", "Proyek", "Total Pemasukan (IDR)", "Total Pengeluaran (IDR)", "Profit Bersih (IDR)", "Margin (%)"];
     const projectName = projects.find(p => p.id === selectedProject)?.name || "Semua Proyek";
@@ -93,7 +95,7 @@ export default function CashflowLaporanClient({ projects, transactions }: { proj
   };
 
   const copyToWA = async () => {
-    if (activeMonths.length === 0) return alert("Belum ada data transaksi untuk disalin");
+    if (activeMonths.length === 0) return notify("Belum ada data transaksi untuk disalin");
 
     const projectName = projects.find(p => p.id === selectedProject)?.name || "Bina Insani, ASMI & IYRC";
 
@@ -116,9 +118,9 @@ export default function CashflowLaporanClient({ projects, transactions }: { proj
 
     try {
       await navigator.clipboard.writeText(text);
-      alert("Teks ringkasan berhasil disalin! Silakan paste di WhatsApp.");
+      notify("Teks ringkasan berhasil disalin! Silakan paste di WhatsApp.");
     } catch {
-      alert("Gagal menyalin teks. Silakan coba lagi.");
+      notify("Gagal menyalin teks. Silakan coba lagi.");
     }
   };
 

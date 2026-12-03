@@ -1,4 +1,6 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
+import { useModal } from '@/components/modal-provider';
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
@@ -54,6 +56,8 @@ export function BukuRegisterClientPage({
   canManage,
   initialKwitansiRange,
 }: BukuRegisterClientPageProps) {
+  const { notify } = useToast();
+  const { confirm } = useModal();
   const router = useRouter();
   const [entries, setEntries] = useState<DocumentRegisterEntry[]>(initialEntries || []);
   const [kwitansiRange, setKwitansiRange] = useState<KwitansiBookingRange>(
@@ -190,7 +194,7 @@ export function BukuRegisterClientPage({
     });
     const w = window.open("", "_blank");
     if (!w) {
-      alert("Popup diblokir browser. Izinkan popup untuk mencetak Buku Register.");
+      notify("Popup diblokir browser. Izinkan popup untuk mencetak Buku Register.");
       return;
     }
     w.document.open();
@@ -259,9 +263,9 @@ export function BukuRegisterClientPage({
   const handleDeleteRecord = async (entry: DocumentRegisterEntry) => {
     if (!entry.recordId || (entry.kind !== "KW" && entry.kind !== "INV")) return;
     if (
-      !confirm(
+      !(await confirm(
         `Hapus nomor ${entry.kind === "KW" ? "Kwitansi" : "Invoice"} "${entry.docNumber}" dari Buku Register? (Transaksi pengeluaran & jurnal tidak akan terhapus.)`
-      )
+      ))
     ) {
       return;
     }

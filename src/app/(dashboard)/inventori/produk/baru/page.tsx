@@ -1,4 +1,5 @@
 'use client';
+import { useToast } from '@/components/ui/toast';
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
@@ -6,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 export default function TambahProdukPage() {
+  const { notify } = useToast();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [formData, setFormData] = useState({
@@ -52,11 +54,11 @@ export default function TambahProdukPage() {
         router.push('/inventori/produk');
       } else {
         const error = await res.json();
-        alert(`Error: ${error.error}`);
+        notify(`Error: ${error.error}`);
       }
     } catch (error) {
       console.error(error);
-      alert('Terjadi kesalahan saat menyimpan data');
+      notify('Terjadi kesalahan saat menyimpan data');
     } finally {
       setLoading(false);
     }

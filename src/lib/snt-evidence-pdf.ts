@@ -3,7 +3,9 @@ import { normalizeReceiptUrlList } from "./expense-receipts";
 import {
   DEFAULT_KWITANSI_BOOKING_RANGE,
   formatKwitansiNumber,
+  isSlipHonorariumDocNumber,
   resolveKwitansiNumberForRow,
+  resolveSntPersonnelSlipNumber,
 } from "./snt-doc-numbering";
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
@@ -351,7 +353,15 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           .filter(Boolean)
           .join(" — ");
         const roleText = resolvePersonnelRoleFromRab("4", undefined, r.lokasi);
-        const slipNo = resolveRowKwitansiNo(idx);
+        const slipNo = resolveSntPersonnelSlipNumber({
+          rabCode: "4",
+          monthKey: sheet.monthKey,
+          rowId: r.id,
+          lokasi: r.lokasi,
+          locationIdOrLabel: r.locationId || r.lokasi,
+          locationIndex: idx,
+          tanggal: tanggalCetak,
+        });
         const frac = resolveRowBulanFraction(r);
         const bulanLabel = formatBulanFractionLabel(frac);
 
@@ -1070,10 +1080,26 @@ function buildGenericEvidencePages(
       );
       const bruto = Number(it.nominal) || 0;
       const pphRow = includePph ? Math.round((bruto * pphPct) / 100) : 0;
-      const docNo =
-        it.noDokumen ||
-        draft.kuitansiNoPrefix ||
-        `SLIP/${draft.rabCode.toUpperCase()}/${String(idx + 1).padStart(3, "0")}`;
+      const normalizedRab = String(draft.rabCode || "")
+        .trim()
+        .toLowerCase()
+        .replace(/^a\.?/, "");
+      const isPersonnelSlipPos =
+        normalizedRab === "3" || normalizedRab === "4" || normalizedRab === "5";
+      const docNo = isSlipHonorariumDocNumber(it.noDokumen)
+        ? String(it.noDokumen).trim()
+        : isPersonnelSlipPos
+          ? resolveSntPersonnelSlipNumber({
+              rabCode: normalizedRab,
+              uraian: it.uraian,
+              lokasi: it.lokasi,
+              periode: draft.periodeLabel,
+              tanggal: it.tanggal || draft.tanggalDokumen,
+              locationIndex: idx,
+            })
+          : it.noDokumen ||
+            draft.kuitansiNoPrefix ||
+            `SLIP/${draft.rabCode.toUpperCase()}/${String(idx + 1).padStart(3, "0")}`;
       pages.push(
         renderSlipHonorariumHtml({
           kopSurat: activeKop,

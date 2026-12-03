@@ -2,8 +2,7 @@ import * as React from "react"
 import { getServerSession } from "next-auth"
 import { redirect } from "next/navigation"
 import { authOptions } from "@/lib/auth"
-import { CashflowHeader } from "./header"
-import { CashflowLayoutClient } from "./layout-client"
+import { AppShell } from "@/components/layout/AppShell"
 
 export default async function CashflowLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession(authOptions)
@@ -12,14 +11,9 @@ export default async function CashflowLayout({ children }: { children: React.Rea
     redirect("/login")
   }
 
-  // Hanya perbolehkan pengguna non-fasilitator (Admin/Accountant/Viewer)
   if (session.user.role === "FASILITATOR") {
     redirect("/portal")
   }
 
-  return (
-    <CashflowLayoutClient header={<CashflowHeader />}>
-      {children}
-    </CashflowLayoutClient>
-  )
+  return <AppShell workspace="cashflow">{children}</AppShell>
 }

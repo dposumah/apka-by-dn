@@ -23,7 +23,11 @@ import { isPrimaryRabCategory, isIotRabCategory, isUnbudgetedRabCategory } from 
 import type { KopSuratOption } from '@/lib/snt-report-templates'
 import { DeleteExpenseButton } from './DeleteExpenseButton'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { useState, useEffect } from 'react'
+import { useToast } from '@/components/ui/toast'
+import { useModal } from '@/components/modal-provider'
+import { Button } from '@/components/ui/button'
 import { generateKwitansiExpense, generateInvoiceExpense } from '@/app/actions/rekap'
 import { 
   updateExpense, 
@@ -50,6 +54,9 @@ import {
 } from 'lucide-react'
 
 export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor }: any) {
+  const router = useRouter()
+  const { toast } = useToast()
+  const { confirm } = useModal()
   const [showPrintModal, setShowPrintModal] = useState(false)
   const [selectedExpense, setSelectedExpense] = useState<any>(null)
   
@@ -160,9 +167,10 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
       });
       if (res?.error) throw new Error(res.error);
       setShowEditModal(false);
-      window.location.reload();
+      toast({ type: 'success', title: 'Pengeluaran diperbarui', description: 'Data pengeluaran berhasil disimpan.' });
+      router.refresh();
     } catch (err: any) {
-      alert("Gagal mengedit: " + (err.message || err));
+      toast({ type: 'error', title: 'Gagal mengedit', description: String(err.message || err) });
     } finally {
       setIsSaving(false);
     }
@@ -205,19 +213,19 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
 
   const handleSaveItem = async () => {
     if (!itemFormData.categoryId) {
-      alert('Pilih Kategori RAB')
+      toast({ type: 'warning', title: 'Kategori belum dipilih', description: 'Pilih Kategori RAB terlebih dahulu.' })
       return
     }
     if (!itemFormData.code.trim()) {
-      alert('Isi kode item RAB (misal: 8a, C.2, dll)')
+      toast({ type: 'warning', title: 'Kode item kosong', description: 'Isi kode item RAB, misalnya 8a atau C.2.' })
       return
     }
     if (!itemFormData.name.trim()) {
-      alert('Isi nama/uraian item RAB')
+      toast({ type: 'warning', title: 'Nama item kosong', description: 'Isi nama atau uraian item RAB.' })
       return
     }
     if (Number(itemFormData.totalBudget) < 0) {
-      alert('Total anggaran tidak boleh negatif')
+      toast({ type: 'warning', title: 'Anggaran tidak valid', description: 'Total anggaran tidak boleh negatif.' })
       return
     }
 
@@ -233,7 +241,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
           totalBudget: Number(itemFormData.totalBudget) || 0
         })
         if (res?.error) throw new Error(res.error)
-        alert('Item RAB berhasil ditambahkan!')
+        toast({ type: 'success', title: 'Item RAB ditambahkan', description: 'Item anggaran baru berhasil disimpan.' })
       } else {
         const res = await updateRabItem(itemFormData.id, {
           categoryId: itemFormData.categoryId,
@@ -244,27 +252,28 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
           totalBudget: Number(itemFormData.totalBudget) || 0
         })
         if (res?.error) throw new Error(res.error)
-        alert('Item RAB berhasil diperbarui!')
+        toast({ type: 'success', title: 'Item RAB diperbarui', description: 'Perubahan item anggaran berhasil disimpan.' })
       }
       setShowItemModal(false)
-      window.location.reload()
+      router.refresh()
     } catch (err: any) {
-      alert('Gagal menyimpan item RAB: ' + (err.message || err))
+      toast({ type: 'error', title: 'Gagal menyimpan item RAB', description: String(err.message || err) })
     } finally {
       setIsSavingItem(false)
     }
   }
 
   const handleDeleteItem = async (item: any) => {
-    if (!confirm(`Apakah Anda yakin ingin menghapus item RAB "${item.name}"?`)) return
+    const ok = await confirm(`Apakah Anda yakin ingin menghapus item RAB "${item.name}"?`, 'Hapus Item RAB', 'Hapus')
+    if (!ok) return
     setDeletingItemId(item.id)
     try {
       const res = await deleteRabItem(item.id)
       if (res?.error) throw new Error(res.error)
-      alert('Item RAB berhasil dihapus!')
-      window.location.reload()
+      toast({ type: 'success', title: 'Item RAB dihapus', description: `Item "${item.name}" berhasil dihapus.` })
+      router.refresh()
     } catch (err: any) {
-      alert('Gagal menghapus item RAB: ' + (err.message || err))
+      toast({ type: 'error', title: 'Gagal menghapus item RAB', description: String(err.message || err) })
     } finally {
       setDeletingItemId(null)
     }
@@ -272,19 +281,19 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
 
   const handleCreateCategory = async () => {
     if (!newCatName.trim()) {
-      alert('Nama kategori tidak boleh kosong')
+      toast({ type: 'warning', title: 'Nama kategori kosong', description: 'Nama kategori tidak boleh kosong.' })
       return
     }
     setIsSavingCat(true)
     try {
       const res = await createRabCategory(newCatName.trim())
       if (res?.error) throw new Error(res.error)
-      alert('Kategori RAB berhasil dibuat!')
+      toast({ type: 'success', title: 'Kategori RAB dibuat', description: 'Kategori baru berhasil ditambahkan.' })
       setShowCatModal(false)
       setNewCatName('')
-      window.location.reload()
+      router.refresh()
     } catch (err: any) {
-      alert('Gagal membuat kategori: ' + (err.message || err))
+      toast({ type: 'error', title: 'Gagal membuat kategori', description: String(err.message || err) })
     } finally {
       setIsSavingCat(false)
     }
@@ -423,7 +432,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
           resolveEntityCodeFromKop(selectedKop)
         );
         if (invRecord?.error) {
-          alert('Gagal memproses invoice: ' + invRecord.error);
+          toast({ type: 'error', title: 'Gagal memproses invoice', description: String(invRecord.error) });
           setIsGeneratingPdf(false);
           return;
         }
@@ -439,7 +448,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
           resolveEntityCodeFromKop(selectedKop)
         );
         if (record?.error) {
-          alert('Gagal generate kwitansi: ' + record.error);
+          toast({ type: 'error', title: 'Gagal generate kwitansi', description: String(record.error) });
           setIsGeneratingPdf(false);
           return;
         }
@@ -484,7 +493,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
       setShowPrintModal(false);
     } catch (err: any) {
       console.error('GENERATE PRINT ERROR', err);
-      alert("Gagal print: " + err.message);
+      toast({ type: 'error', title: 'Gagal mencetak dokumen', description: String(err.message || err) });
     } finally {
       setIsGeneratingPdf(false);
     }
@@ -691,53 +700,47 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
   if (!data) return <div className="p-8">No RAB data found. Please seed the database.</div>
 
   return (
-    <div className="p-8 space-y-8 max-w-7xl mx-auto">
+    <div className="p-4 md:p-6 space-y-6 max-w-7xl mx-auto">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b pb-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
-          <h1 className="text-3xl font-bold text-slate-900">Dashboard Monitoring RAB</h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Dashboard Monitoring RAB</h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
             Proyek: <span className="font-semibold text-slate-700">{data.name}</span>
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => setShowCatModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium transition-colors"
-          >
-            <FolderPlus className="w-4 h-4" />
-            <span>+ Kategori RAB</span>
-          </button>
-          <button
-            onClick={() => openCreateItemModal()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-semibold shadow-sm transition-colors"
-          >
+          <Button variant="outline" size="sm" onClick={() => setShowCatModal(true)}>
+            <FolderPlus className="w-4 h-4 text-slate-500" />
+            <span>Kategori RAB</span>
+          </Button>
+          <Button size="sm" onClick={() => openCreateItemModal()}>
             <Plus className="w-4 h-4" />
-            <span>+ Tambah Item RAB</span>
-          </button>
+            <span>Tambah Item RAB</span>
+          </Button>
         </div>
       </div>
-      
+
       {/* Pending Notification Badges */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <Link href="/fasilitator/laporan" className="block">
-          <div className="bg-amber-50 border border-amber-200 p-4 rounded-lg flex items-center justify-between hover:bg-amber-100 transition">
+        <Link href="/fasilitator/laporan" className="group block">
+          <div className="bg-amber-50/70 border border-amber-200/90 p-4 rounded-lg flex items-center justify-between transition-all hover:bg-amber-50 hover:border-amber-300">
             <div>
-              <h3 className="font-bold text-amber-900">Tagihan Transport Pending</h3>
-              <p className="text-amber-700 text-sm">Menunggu verifikasi dan transfer</p>
+              <h3 className="text-sm font-semibold text-amber-950">Tagihan Transport Pending</h3>
+              <p className="text-amber-800/80 text-xs mt-0.5">Menunggu verifikasi dan transfer</p>
             </div>
-            <div className="text-2xl font-black text-amber-700 bg-amber-200 w-12 h-12 flex items-center justify-center rounded-full">
+            <div className="text-xl font-bold text-amber-900 bg-amber-200/70 h-10 min-w-10 px-3 flex items-center justify-center rounded-md tabular-nums">
               {pendingWeekly}
             </div>
           </div>
         </Link>
-        <Link href="/fasilitator/rekap-honor" className="block">
-          <div className="bg-blue-50 border border-blue-200 p-4 rounded-lg flex items-center justify-between hover:bg-blue-100 transition">
+        <Link href="/fasilitator/rekap-honor" className="group block">
+          <div className="bg-blue-50/70 border border-blue-200/90 p-4 rounded-lg flex items-center justify-between transition-all hover:bg-blue-50 hover:border-blue-300">
             <div>
-              <h3 className="font-bold text-blue-900">Rekap Honorarium Pending</h3>
-              <p className="text-blue-700 text-sm">Menunggu verifikasi dan pembuatan Invoice</p>
+              <h3 className="text-sm font-semibold text-blue-950">Rekap Honorarium Pending</h3>
+              <p className="text-blue-800/80 text-xs mt-0.5">Menunggu verifikasi dan pembuatan invoice</p>
             </div>
-            <div className="text-2xl font-black text-blue-700 bg-blue-200 w-12 h-12 flex items-center justify-center rounded-full">
+            <div className="text-xl font-bold text-blue-900 bg-blue-200/70 h-10 min-w-10 px-3 flex items-center justify-center rounded-md tabular-nums">
               {pendingHonor}
             </div>
           </div>
@@ -745,31 +748,31 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
       </div>
 
       {/* Sakelar Mode Realisasi: REAL (Kas Aktual) vs PELAPORAN (Template SNT) vs PERBANDINGAN */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3.5 shadow-xs">
         <div>
-          <div className="text-xs font-bold text-slate-900">Mode Tampilan Realisasi RAB</div>
-          <p className="text-[11px] text-slate-500 mt-0.5">
+          <div className="text-xs font-semibold text-slate-900">Mode Tampilan Realisasi RAB</div>
+          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
             Memisahkan transaksi <strong className="text-emerald-700">Real (Kas Aktual: {data.totalRealCount ?? 0} tx)</strong> dengan entri <strong className="text-blue-700">Pelaporan Template SNT ({data.totalPelaporanCount ?? 0} tx)</strong> tanpa menggandakan arus kas.
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5 shrink-0">
           {[
-            { key: 'COMPARE' as const, label: 'Perbandingan (Real vs Pelaporan)' },
-            { key: 'REAL' as const, label: 'Realisasi Real (Kas)' },
-            { key: 'PELAPORAN' as const, label: 'Pelaporan Template SNT' },
+            { key: 'COMPARE' as const, label: 'Perbandingan' },
+            { key: 'REAL' as const, label: 'Realisasi Kas' },
+            { key: 'PELAPORAN' as const, label: 'Template SNT' },
           ].map((opt) => (
             <button
               key={opt.key}
               type="button"
               onClick={() => setViewMode(opt.key)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
                 viewMode === opt.key
                   ? opt.key === 'REAL'
                     ? 'bg-emerald-700 text-white shadow-xs'
                     : opt.key === 'PELAPORAN'
                       ? 'bg-blue-700 text-white shadow-xs'
                       : 'bg-slate-900 text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  : 'bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100'
               }`}
             >
               {opt.label}
@@ -781,69 +784,69 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
       {/* Summary Cards */}
       {viewMode === 'COMPARE' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card className="border-slate-200 shadow-sm">
-            <CardHeader className="pb-2"><CardTitle className="text-xs text-slate-500 font-medium">Total Anggaran RAB Utama</CardTitle></CardHeader>
+          <Card className="bg-white">
+            <CardHeader className="pb-2"><CardTitle className="text-xs uppercase tracking-wider text-slate-500 font-semibold">Total Anggaran RAB Utama</CardTitle></CardHeader>
             <CardContent>
-              <p className="text-xl font-bold text-slate-900">{formatCurrency(data.totalBudget)}</p>
-              <p className="text-[11px] text-slate-500 mt-1">Khusus Kategori A &amp; B</p>
+              <p className="text-xl font-bold text-slate-900 tabular-nums">{formatCurrency(data.totalBudget)}</p>
+              <p className="text-xs text-slate-500 mt-1">Khusus Kategori A &amp; B</p>
             </CardContent>
           </Card>
-          <Card className="border-emerald-200 bg-emerald-50/40 shadow-sm">
-            <CardHeader className="pb-2"><CardTitle className="text-xs text-emerald-800 font-semibold">Realisasi Real (Kas Aktual)</CardTitle></CardHeader>
+          <Card className="border-emerald-200/90 bg-white">
+            <CardHeader className="pb-2"><CardTitle className="text-xs uppercase tracking-wider text-emerald-700 font-semibold">Realisasi Kas Aktual</CardTitle></CardHeader>
             <CardContent>
-              <p className="text-xl font-bold text-emerald-700">{formatCurrency(data.totalRealized)}</p>
-              <p className="text-[11px] text-emerald-700/80 mt-1">Serapan Kas: {(data.percentage || 0).toFixed(2)}%</p>
+              <p className="text-xl font-bold text-emerald-700 tabular-nums">{formatCurrency(data.totalRealized)}</p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">Serapan Kas: {(data.percentage || 0).toFixed(2)}%</p>
             </CardContent>
           </Card>
-          <Card className="border-blue-200 bg-blue-50/40 shadow-sm">
-            <CardHeader className="pb-2"><CardTitle className="text-xs text-blue-800 font-semibold">Realisasi Pelaporan (Template)</CardTitle></CardHeader>
+          <Card className="border-blue-200/90 bg-white">
+            <CardHeader className="pb-2"><CardTitle className="text-xs uppercase tracking-wider text-blue-700 font-semibold">Realisasi Template SNT</CardTitle></CardHeader>
             <CardContent>
-              <p className="text-xl font-bold text-blue-700">{formatCurrency(data.totalRealizedTemplate ?? data.totalRealized)}</p>
-              <p className="text-[11px] text-blue-700/80 mt-1">
-                Serapan SPJ: {(data.percentageTemplate ?? data.percentage ?? 0).toFixed(2)}% ({data.totalPelaporanCount ?? 0} entri override)
+              <p className="text-xl font-bold text-blue-700 tabular-nums">{formatCurrency(data.totalRealizedTemplate ?? data.totalRealized)}</p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                Serapan SPJ: {(data.percentageTemplate ?? data.percentage ?? 0).toFixed(2)}% ({data.totalPelaporanCount ?? 0} override)
               </p>
             </CardContent>
           </Card>
-          <Card className="border-amber-200 bg-amber-50/40 shadow-sm">
-            <CardHeader className="pb-2"><CardTitle className="text-xs text-amber-900 font-semibold">Selisih (Pelaporan − Real)</CardTitle></CardHeader>
+          <Card className="border-amber-200/90 bg-white">
+            <CardHeader className="pb-2"><CardTitle className="text-xs uppercase tracking-wider text-amber-800 font-semibold">Selisih Pelaporan vs Real</CardTitle></CardHeader>
             <CardContent>
-              <p className={`text-xl font-bold ${(data.totalVariance ?? 0) >= 0 ? 'text-amber-800' : 'text-rose-700'}`}>
+              <p className={`text-xl font-bold tabular-nums ${(data.totalVariance ?? 0) >= 0 ? 'text-amber-800' : 'text-rose-700'}`}>
                 {(data.totalVariance ?? 0) >= 0 ? '+' : ''}{formatCurrency(data.totalVariance ?? 0)}
               </p>
-              <p className="text-[11px] text-amber-800/80 mt-1">
-                Sisa Pagu (Template): {formatCurrency(data.totalRemainingTemplate ?? data.totalRemaining)}
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                Sisa Pagu: {formatCurrency(data.totalRemainingTemplate ?? data.totalRemaining)}
               </p>
             </CardContent>
           </Card>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <Card className="border-slate-200 shadow-sm">
-            <CardHeader className="pb-2"><CardTitle className="text-sm text-slate-500 font-medium">Total Anggaran RAB Utama</CardTitle></CardHeader>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Card className="bg-white">
+            <CardHeader className="pb-2"><CardTitle className="text-xs uppercase tracking-wider text-slate-500 font-semibold">Total Anggaran RAB Utama</CardTitle></CardHeader>
             <CardContent>
-              <p className="text-2xl font-bold text-slate-900">{formatCurrency(data.totalBudget)}</p>
+              <p className="text-2xl font-bold text-slate-900 tabular-nums">{formatCurrency(data.totalBudget)}</p>
               <p className="text-xs text-slate-500 mt-1">Khusus Kategori A &amp; B</p>
             </CardContent>
           </Card>
-          <Card className="border-slate-200 shadow-sm">
+          <Card className="bg-white">
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm text-slate-500 font-medium">
-                {viewMode === 'PELAPORAN' ? 'Total Realisasi Pelaporan (Template)' : 'Total Realisasi Real (Kas Aktual)'}
+              <CardTitle className="text-xs uppercase tracking-wider text-slate-500 font-semibold">
+                {viewMode === 'PELAPORAN' ? 'Total Realisasi Template SNT' : 'Total Realisasi Kas Aktual'}
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <p className={`text-2xl font-bold ${viewMode === 'PELAPORAN' ? 'text-blue-700' : 'text-red-600'}`}>
+              <p className={`text-2xl font-bold tabular-nums ${viewMode === 'PELAPORAN' ? 'text-blue-700' : 'text-rose-600'}`}>
                 {formatCurrency(viewMode === 'PELAPORAN' ? (data.totalRealizedTemplate ?? data.totalRealized) : data.totalRealized)}
               </p>
             </CardContent>
           </Card>
-          <Card className="border-slate-200 shadow-sm">
-            <CardHeader className="pb-2"><CardTitle className="text-sm text-slate-500 font-medium">Sisa Anggaran Tersedia</CardTitle></CardHeader>
+          <Card className="bg-white">
+            <CardHeader className="pb-2"><CardTitle className="text-xs uppercase tracking-wider text-slate-500 font-semibold">Sisa Anggaran Tersedia</CardTitle></CardHeader>
             <CardContent>
-              <p className="text-2xl font-bold text-green-600">
+              <p className="text-2xl font-bold text-emerald-700 tabular-nums">
                 {formatCurrency(viewMode === 'PELAPORAN' ? (data.totalRemainingTemplate ?? data.totalRemaining) : data.totalRemaining)}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
                 Terserap: {(viewMode === 'PELAPORAN' ? (data.percentageTemplate ?? data.percentage) : data.percentage).toFixed(2)}%
               </p>
             </CardContent>
@@ -1745,8 +1748,9 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
                       <div className="pt-1 flex justify-end">
                         <button
                           type="button"
-                          onClick={() => {
-                            if (confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?")) {
+                          onClick={async () => {
+                            const ok = await confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?", "Buka Kunci Nomor Kwitansi", "Buka Kunci")
+                            if (ok) {
                               setIsUnlockedKwitansi(true)
                             }
                           }}
@@ -1865,8 +1869,9 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
 
                         <button
                           type="button"
-                          onClick={() => {
-                            if (confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?")) {
+                          onClick={async () => {
+                            const ok = await confirm("Peringatan: Membuat nomor baru akan menghubungi webhook Google Sheets dan menambah baris baru di sheet. Apakah Anda yakin ingin membuka kunci?", "Buka Kunci Nomor Invoice", "Buka Kunci")
+                            if (ok) {
                               setIsUnlockedInvoice(true)
                             }
                           }}

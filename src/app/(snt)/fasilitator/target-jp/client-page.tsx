@@ -1,4 +1,5 @@
 "use client"
+import { useToast } from '@/components/ui/toast';
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -6,6 +7,7 @@ import { useState, useEffect } from 'react'
 import { getRekapTargetJp, updateTargetJpFasilitator } from '@/app/actions/rekap'
 
 export function TargetJpClient({ initialData, defaultMonth }: { initialData: any[], defaultMonth: string }) {
+  const { notify } = useToast();
   const [data, setData] = useState<any[]>(initialData)
   const [bulan, setBulan] = useState(defaultMonth)
   const [isLoading, setIsLoading] = useState(false)
@@ -29,7 +31,7 @@ export function TargetJpClient({ initialData, defaultMonth }: { initialData: any
       const res = await getRekapTargetJp(bulan)
       setData(res)
     } catch(e) {
-      alert("Gagal menyimpan target")
+      notify("Gagal menyimpan target")
     } finally {
       setIsSaving(false)
     }

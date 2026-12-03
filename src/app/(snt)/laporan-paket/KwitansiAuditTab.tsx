@@ -1,4 +1,6 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
+import { useModal } from '@/components/modal-provider';
 
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -105,6 +107,8 @@ export function KwitansiAuditTab({
   initialKwitansiRange,
   initialKwitansiUsage,
 }: KwitansiAuditTabProps) {
+  const { notify } = useToast();
+  const { confirm } = useModal();
   const router = useRouter();
   const [kwitansiRange, setKwitansiRange] = useState<KwitansiBookingRange>(
     initialKwitansiRange || DEFAULT_KWITANSI_BOOKING_RANGE
@@ -342,7 +346,7 @@ export function KwitansiAuditTab({
     });
     const w = window.open("", "_blank");
     if (!w) {
-      alert("Popup diblokir browser. Izinkan popup untuk mencetak / menyimpan PDF Kwitansi.");
+      notify("Popup diblokir browser. Izinkan popup untuk mencetak / menyimpan PDF Kwitansi.");
       return;
     }
     w.document.open();
@@ -419,9 +423,9 @@ export function KwitansiAuditTab({
         ? "otomatis sesuai Pos RAB (LPD / RE / MTC)"
         : `seri ${entityMode}`;
     if (
-      !confirm(
+      !(await confirm(
         `Generate nomor Kwitansi resmi (KW/{ENTITAS}/SNT-W2/{NNN}/{ROMAWI}/2026 — ${seriDesc}) untuk ${idsToGenerate.length} transaksi? Nomor resmi lama tidak akan diubah.`
-      )
+      ))
     ) {
       return;
     }
@@ -455,9 +459,9 @@ export function KwitansiAuditTab({
         ? "otomatis sesuai Pos RAB (LPD / RE / MTC)"
         : `seri ${entityMode}`;
     if (
-      !confirm(
+      !(await confirm(
         `Generate nomor Invoice resmi (INV/{ENTITAS}/SNT-W2/{NNN}/{ROMAWI}/2026 — ${seriDesc}) untuk ${idsToGenerate.length} transaksi?`
-      )
+      ))
     ) {
       return;
     }
@@ -557,9 +561,9 @@ export function KwitansiAuditTab({
   const handleDeleteDocRecord = async (entry: DocumentRegisterEntry) => {
     if (!entry.recordId || (entry.kind !== "KW" && entry.kind !== "INV")) return;
     if (
-      !confirm(
+      !(await confirm(
         `Hapus nomor ${entry.kind === "KW" ? "Kwitansi" : "Invoice"} "${entry.docNumber}" dari Buku Register? Transaksi pengeluaran tidak akan terhapus.`
-      )
+      ))
     ) {
       return;
     }
@@ -596,7 +600,7 @@ export function KwitansiAuditTab({
     });
     const w = window.open("", "_blank");
     if (!w) {
-      alert("Popup diblokir browser. Izinkan popup untuk mencetak Buku Register.");
+      notify("Popup diblokir browser. Izinkan popup untuk mencetak Buku Register.");
       return;
     }
     w.document.open();

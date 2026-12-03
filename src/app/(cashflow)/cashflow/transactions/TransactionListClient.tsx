@@ -1,4 +1,5 @@
 "use client";
+import { useModal } from '@/components/modal-provider';
 
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
@@ -32,6 +33,7 @@ export default function TransactionListClient({
   initialTransactions: any[];
   accounts?: any[];
 }) {
+  const { confirm } = useModal();
   const router = useRouter();
   const [showForm, setShowForm] = useState(false);
   const [autoOpenScanner, setAutoOpenScanner] = useState(false);
@@ -94,7 +96,7 @@ export default function TransactionListClient({
   };
 
   const handleDelete = async (id: string) => {
-    if (confirm("Yakin ingin menghapus transaksi ini?")) {
+    if ((await confirm("Yakin ingin menghapus transaksi ini?"))) {
       await deleteCashflowTransaction(id);
       router.refresh();
     }

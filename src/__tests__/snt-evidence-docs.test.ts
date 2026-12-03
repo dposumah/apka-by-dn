@@ -698,7 +698,8 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(b2aHtml).toContain("pdf.min.js");
     expect(b2aHtml).toContain('src="https://example.com/receipt-kupang.jpeg"');
 
-    // Pos A.4: Slip Honorarium Nomor Dokumen = Nomor Kwitansi, Disiapkan oleh default kosong, dan mendukung preset Tenaga Administrasi RE (Galvin)
+    // Pos A.4: Slip Honorarium memakai format resmi 047-071/SH-SNT/MTC/{ROMAWI}/2026 (Okt baris 0 Buton Tengah = 056/SH-SNT/MTC/X/2026),
+    // sementara Kwitansi tetap memakai Nomor Kwitansi masing-masing fasilitator.
     const a4NamedSheet = buildMonthlyRabUnitHonorReceipt("2026-10", [], []);
     a4NamedSheet.rows[0].nama = "Muliyadi, S.Kom., M.Cs.";
     const a4All4DefaultBlank = renderMonthlyFacilitatorHonorPdfHtml({
@@ -719,8 +720,9 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(a4All4DefaultBlank).toMatch(/Diterima Oleh,[\s\S]*?Muliyadi, S\.Kom\., M\.Cs\./);
     expect(a4All4DefaultBlank).toContain("SLIP HONORARIUM");
     expect(a4All4DefaultBlank).toContain("KWITANSI");
-    // Nomor Dokumen Slip dan Nomor Kwitansi baris 0 sama persis (KWT.2026.10.31.144)
-    expect(a4All4DefaultBlank).toMatch(/Nomor Dokumen[\s\S]*?KWT\.2026\.10\.31\.144/);
+    // Nomor Dokumen Slip memakai format SH-SNT/MTC/X/2026 (056..061 untuk Oktober A.4), Kwitansi tetap KWT.2026.10.31.144
+    expect(a4All4DefaultBlank).toMatch(/Nomor Dokumen[\s\S]*?056\/SH-SNT\/MTC\/X\/2026/);
+    expect(a4All4DefaultBlank).toContain("061/SH-SNT/MTC/X/2026");
     expect(a4All4DefaultBlank).toContain("Kwitansi No. KWT.2026.10.31.144");
     expect(a4All4DefaultBlank).toMatch(/Dibuat oleh,[\s\S]*?Muliyadi, S\.Kom\., M\.Cs\./);
     // Default Disiapkan oleh kosong -> garis titik-titik
@@ -739,8 +741,51 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
       includeKwitansi: true,
     });
     expect(a4All4Galvin).toMatch(/Disiapkan oleh,[\s\S]*?Galvin Amaris Limbrawan[\s\S]*?Bagian Administrasi/);
-    expect(a4All4Galvin).toMatch(/Nomor Dokumen[\s\S]*?KWT\.2026\.10\.31\.120/);
+    expect(a4All4Galvin).toMatch(/Nomor Dokumen[\s\S]*?056\/SH-SNT\/MTC\/X\/2026/);
     expect(a4All4Galvin).toContain("Kwitansi No. KWT.2026.10.31.120");
+
+    // Verifikasi rentang 47–71 lintas Korwil (A.3), 6 Fasilitator (A.4), dan Admin (A.5) sesuai bulan slip (IX..XII)
+    const korwilAllSlips = buildMonthlyKorwilSlipHonorariumInputs(profile, "maleo");
+    expect(korwilAllSlips.map((s) => s.nomorDokumen)).toEqual([
+      "047/SH-SNT/MTC/IX/2026",
+      "055/SH-SNT/MTC/X/2026",
+      "063/SH-SNT/MTC/XI/2026",
+      "071/SH-SNT/MTC/XII/2026",
+    ]);
+    const adminAllSlips = buildMonthlyTenagaAdminSlipHonorariumInputs(profile, "maleo");
+    expect(adminAllSlips.slice(0, 3).map((s) => s.nomorDokumen)).toEqual([
+      "054/SH-SNT/MTC/IX/2026",
+      "062/SH-SNT/MTC/X/2026",
+      "070/SH-SNT/MTC/XI/2026",
+    ]);
+    // Slip September yang dibayar 5 Oktober tetap menggunakan Romawi IX dan nomor 054
+    const a5SepPaidOctHtml = renderGenericEvidencePdfHtml({
+      type: "SLIP_HONORARIUM",
+      draft: {
+        ...buildDefaultRabPosDraft("5", profile),
+        includeInvoice: false,
+        includeDaftarTandaTerima: false,
+        includeSlipGaji: true,
+        includeKwitansi: false,
+        items: [
+          {
+            id: "a5-sep-paid-oct",
+            tanggal: "2026-10-05",
+            lokasi: "Wilayah 2",
+            uraian: "Honorarium Tenaga Administrasi — SNT Wilayah 2, Bulan September 2026 (1 bulan)",
+            penerima: "Galvin Amaris Limbrawan",
+            volume: 1,
+            satuan: "bulan",
+            hargaSatuan: 2864938,
+            nominal: 2864938,
+            noDokumen: "KWT.2026.10.05.127",
+          },
+        ],
+      },
+      profile,
+      includeKwitansiSlips: true,
+    });
+    expect(a5SepPaidOctHtml).toContain("054/SH-SNT/MTC/IX/2026");
 
     // Pos A.4 mengikuti jadwal 3,5 bulan (Sep–Nov 1 Bulan @Rp5.729.876 + Des 0,5 Bulan @Rp2.864.938 = Rp120.327.396)
     const a4DecSheet = buildMonthlyRabUnitHonorReceipt("2026-12", [], []);

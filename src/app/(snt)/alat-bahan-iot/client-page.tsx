@@ -3,6 +3,8 @@
 import { useState, useMemo } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { useToast } from '@/components/ui/toast'
+import { useModal } from '@/components/modal-provider'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { formatCurrency } from '@/lib/format'
@@ -69,6 +71,8 @@ export function AlatBahanIotClient({
   initialTab?: string
 }) {
   const router = useRouter()
+  const { notify } = useToast()
+  const { confirm } = useModal()
   const [paketList, setPaketList] = useState<any[]>(initialPaketList)
   const [activeProgramTab, setActiveProgramTab] = useState<'SNT' | 'STARTER_KIT_100' | 'BUKU_KAS_100' | 'RAB_IOT'>(() => {
     if (initialTab === 'rab-iot') return 'RAB_IOT'
@@ -139,7 +143,7 @@ export function AlatBahanIotClient({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!formData.lokasiSNT.trim()) {
-      alert('Isi atau pilih Lokasi SNT')
+      notify('Isi atau pilih Lokasi SNT')
       return
     }
 
@@ -147,25 +151,25 @@ export function AlatBahanIotClient({
     try {
       const res = await createPaketIoT(formData)
       if (res?.error) {
-        alert('Gagal membuat paket: ' + res.error)
+        notify('Gagal membuat paket: ' + res.error)
         return
       }
 
       setShowCreateModal(false)
-      alert('Paket pengadaan IoT berhasil dibuat!')
+      notify('Paket pengadaan IoT berhasil dibuat!')
       router.refresh()
       if (res?.paket?.id) {
         router.push(`/alat-bahan-iot/${res.paket.id}`)
       }
     } catch (err: any) {
-      alert('Terjadi kesalahan: ' + (err.message || err))
+      notify('Terjadi kesalahan: ' + (err.message || err))
     } finally {
       setIsSubmitting(false)
     }
   }
 
   const handleDelete = async (paket: any) => {
-    if (!confirm(`Hapus paket pengadaan IoT untuk "${paket.lokasiSNT}"?\nSemua rincian item barang akan ikut dihapus.`)) {
+    if (!(await confirm(`Hapus paket pengadaan IoT untuk "${paket.lokasiSNT}"?\nSemua rincian item barang akan ikut dihapus.`, 'Hapus Paket IoT', 'Hapus'))) {
       return
     }
 
@@ -173,13 +177,13 @@ export function AlatBahanIotClient({
     try {
       const res = await deletePaketIoT(paket.id)
       if (res?.error) {
-        alert('Gagal menghapus: ' + res.error)
+        notify('Gagal menghapus: ' + res.error)
         return
       }
       setPaketList(prev => prev.filter(p => p.id !== paket.id))
       router.refresh()
     } catch (err: any) {
-      alert('Terjadi kesalahan: ' + (err.message || err))
+      notify('Terjadi kesalahan: ' + (err.message || err))
     } finally {
       setDeletingId(null)
     }
@@ -235,11 +239,11 @@ export function AlatBahanIotClient({
           const b64 = (evt.target?.result as string).split(',')[1]
           const res = await importExcelPaketIoT(targetPaketId, b64)
           if (res?.error) {
-            alert('Gagal menyinkronkan Excel: ' + res.error)
+            notify('Gagal menyinkronkan Excel: ' + res.error)
             return
           }
           if (res?.isStarterKit100) {
-            alert(
+            notify(
               `✅ Berhasil Menyinkronkan File Excel Starter Kit IoT!\n\n` +
               `• Total Item Belanja: ${res.totalItems} item\n` +
               `• Total Belanja (HPP): ${formatCurrency(res.totalPengeluaran || 0)}\n` +
@@ -249,20 +253,20 @@ export function AlatBahanIotClient({
               `• Rekapitulasi Vendor: ${res.vendorBreakdown?.length || 0} rekanan berhasil disinkronkan otomatis.\n\n` +
               `Semua perubahan harga, kuantitas, status pesanan, dan vendor telah disimpan ke database.`
             )
-            window.location.reload()
+            router.refresh()
             return
           }
-          alert(`Berhasil mengimpor file Excel! Total realisasi: ${formatCurrency(res.totalPengeluaran || 0)}`)
-          window.location.reload()
+          notify(`Berhasil mengimpor file Excel! Total realisasi: ${formatCurrency(res.totalPengeluaran || 0)}`)
+          router.refresh()
         } catch (innerErr: any) {
-          alert('Gagal memproses file: ' + innerErr.message)
+          notify('Gagal memproses file: ' + innerErr.message)
         } finally {
           setIsSyncingExcel100(false)
         }
       }
       reader.readAsDataURL(file)
     } catch (err: any) {
-      alert('Gagal membaca file: ' + err.message)
+      notify('Gagal membaca file: ' + err.message)
       setIsSyncingExcel100(false)
     } finally {
       e.target.value = ''
@@ -368,11 +372,11 @@ export function AlatBahanIotClient({
   const handleSaveCashTransaction = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!cashFormData.amount || Number(cashFormData.amount) <= 0) {
-      alert('Masukkan nominal transaksi yang valid')
+      notify('Masukkan nominal transaksi yang valid')
       return
     }
     if (!cashFormData.description.trim()) {
-      alert('Masukkan keterangan/uraian transaksi')
+      notify('Masukkan keterangan/uraian transaksi')
       return
     }
 
@@ -389,7 +393,7 @@ export function AlatBahanIotClient({
       })
 
       if (!res?.success) {
-        alert('Gagal menyimpan transaksi: ' + (res?.error || 'Kesalahan server'))
+        notify('Gagal menyimpan transaksi: ' + (res?.error || 'Kesalahan server'))
         return
       }
 
@@ -408,17 +412,17 @@ export function AlatBahanIotClient({
         paymentMethod: 'Bank BCA (111.11.101)',
         receiptUrl: ''
       })
-      alert(`Transaksi ${cashFormType === 'INCOME' ? 'Kas Masuk' : 'Pengeluaran'} berhasil dicatat dan langsung terjurnal otomatis di Akuntansi Utama!`)
+      notify(`Transaksi ${cashFormType === 'INCOME' ? 'Kas Masuk' : 'Pengeluaran'} berhasil dicatat dan langsung terjurnal otomatis di Akuntansi Utama!`)
       router.refresh()
     } catch (err: any) {
-      alert('Terjadi kesalahan: ' + (err.message || err))
+      notify('Terjadi kesalahan: ' + (err.message || err))
     } finally {
       setIsSavingCash(false)
     }
   }
 
   const handleDeleteCashTransaction = async (t: any) => {
-    if (!confirm(`Hapus transaksi "${t.description}" sebesar ${formatCurrency(t.amount)}?\nJurnal Akuntansi Utama terkait juga akan dihapus secara otomatis.`)) {
+    if (!(await confirm(`Hapus transaksi "${t.description}" sebesar ${formatCurrency(t.amount)}?\nJurnal Akuntansi Utama terkait juga akan dihapus secara otomatis.`, 'Hapus Transaksi', 'Hapus'))) {
       return
     }
 
@@ -426,7 +430,7 @@ export function AlatBahanIotClient({
     try {
       const res = await deleteIoTCashTransaction(t.id)
       if (!res?.success) {
-        alert('Gagal menghapus: ' + (res?.error || 'Kesalahan server'))
+        notify('Gagal menghapus: ' + (res?.error || 'Kesalahan server'))
         return
       }
 
@@ -436,7 +440,7 @@ export function AlatBahanIotClient({
       }
       router.refresh()
     } catch (err: any) {
-      alert('Terjadi kesalahan: ' + (err.message || err))
+      notify('Terjadi kesalahan: ' + (err.message || err))
     } finally {
       setDeletingCashId(null)
     }

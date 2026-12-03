@@ -1,5 +1,5 @@
 import { formatCurrency } from "./format";
-import { KopSuratOption } from "./snt-report-templates";
+import { KopSuratOption, SNT_WILAYAH_2_LOCATIONS } from "./snt-report-templates";
 
 export type SntEntityCode = "MTC" | "LPD" | "RE";
 export type SntDocKind = "KW" | "INV";
@@ -23,6 +23,11 @@ export interface KwitansiRangeUsage {
 export const DEFAULT_KWITANSI_BOOKING_RANGE: KwitansiBookingRange = {
   start: 120,
   end: 180,
+};
+
+export const DEFAULT_SLIP_HONORARIUM_RANGE: KwitansiBookingRange = {
+  start: 47,
+  end: 71,
 };
 
 export const KWITANSI_BOOKING_START_KEY = "kwitansi_booking_start";
@@ -216,6 +221,170 @@ export function resolveKwitansiNumberForRow(
   }
 
   return safeIdx === 0 ? raw : `${raw}.${String(safeStart + safeIdx).padStart(3, "0")}`;
+}
+
+const SLIP_MONTH_TOKENS: Array<{ monthKey: string; patterns: RegExp[] }> = [
+  { monthKey: "2026-09", patterns: [/\b2026-09\b/, /\bseptember\b/i, /\bsep\s+2026\b/i] },
+  { monthKey: "2026-10", patterns: [/\b2026-10\b/, /\boktober\b/i, /\bokt\s+2026\b/i] },
+  { monthKey: "2026-11", patterns: [/\b2026-11\b/, /\bnovember\b/i, /\bnov\s+2026\b/i] },
+  { monthKey: "2026-12", patterns: [/\b2026-12\b/, /\bdesember\b/i, /\bdes\s+2026\b/i] },
+];
+
+export function isSlipHonorariumDocNumber(docNo?: string | null): boolean {
+  return /^\d{3,5}\/SH-SNT\/[A-Z]+\/[IVX]+\/\d{4}$/i.test(String(docNo || "").trim());
+}
+
+/**
+ * Format resmi Nomor Dokumen Slip Honorarium SNT:
+ * `{NNN}/SH-SNT/MTC/{ROMAWI}/{TAHUN}` (contoh: `047/SH-SNT/MTC/IX/2026`).
+ * Angka Romawi selalu mengikuti bulan slip (periode honorarium).
+ */
+export function formatSlipHonorariumNumber(
+  seq: number,
+  monthKeyOrDate?: string | Date | null,
+  entityCode: SntEntityCode = "MTC"
+): string {
+  const nnn = String(Math.max(1, Math.floor(seq))).padStart(3, "0");
+  const rawStr = typeof monthKeyOrDate === "string" ? monthKeyOrDate.trim() : "";
+  const ymMatch = rawStr.match(/^(\d{4})-(\d{2})(?:-\d{2})?$/);
+  if (ymMatch) {
+    const yyyy = Number(ymMatch[1]);
+    const monthNum = Number(ymMatch[2]);
+    return `${nnn}/SH-SNT/${entityCode}/${getRomanMonth(monthNum)}/${yyyy}`;
+  }
+  const { yyyy, monthNum } = parseDatePartsSafe(monthKeyOrDate);
+  return `${nnn}/SH-SNT/${entityCode}/${getRomanMonth(monthNum)}/${yyyy}`;
+}
+
+/**
+ * Menentukan kunci bulan slip (`YYYY-MM`) berdasarkan urutan prioritas:
+ * 1) `rowId` / `monthKey` eksplisit (mis. `2026-09` atau `rab-2026-10-kupang`)
+ * 2) nama bulan di `uraian` / `lokasi` / `periode` (agar slip September yang dibayar 5 Oktober tetap berbulan `IX`)
+ * 3) `tanggal` dokumen sebagai fallback terakhir.
+ */
+export function resolveSlipHonorariumMonthKey(input: {
+  monthKey?: string | null;
+  rowId?: string | null;
+  uraian?: string | null;
+  lokasi?: string | null;
+  periode?: string | null;
+  tanggal?: string | Date | null;
+}): string {
+  const candidates = [
+    input.rowId,
+    input.uraian,
+    input.lokasi,
+    input.periode,
+    input.monthKey,
+  ];
+  for (const cand of candidates) {
+    const text = String(cand || "").trim();
+    if (!text) continue;
+    for (const entry of SLIP_MONTH_TOKENS) {
+      if (entry.patterns.some((re) => re.test(text))) {
+        return entry.monthKey;
+      }
+    }
+    const ym = text.match(/\b(\d{4})-(0[1-9]|1[0-2])\b/);
+    if (ym) return `${ym[1]}-${ym[2]}`;
+  }
+
+  if (input.tanggal) {
+    const { yyyy, mm } = parseDatePartsSafe(input.tanggal);
+    return `${yyyy}-${mm}`;
+  }
+  return "2026-09";
+}
+
+function resolveCanonicalLocationSlotIndex(
+  locationIdOrLabel?: string | null,
+  fallbackIndex = 0
+): number {
+  const hay = String(locationIdOrLabel || "").trim().toLowerCase();
+  if (hay) {
+    const foundIdx = SNT_WILAYAH_2_LOCATIONS.findIndex(
+      (loc) =>
+        loc.id === hay ||
+        hay.includes(loc.label.toLowerCase()) ||
+        loc.keywords.some((kw) => hay.includes(kw.toLowerCase()))
+    );
+    if (foundIdx >= 0) return foundIdx;
+  }
+  return Math.max(0, Math.min(SNT_WILAYAH_2_LOCATIONS.length - 1, Math.floor(fallbackIndex)));
+}
+
+/**
+ * Menghasilkan Nomor Dokumen Slip Honorarium kronologis dan konsisten untuk:
+ * - Pos A.3 (Korwil), Pos A.4 (6 Fasilitator), Pos A.5 (Tenaga Administrasi)
+ * Rentang default 47–71 (8 slot/bulan mulai September 2026):
+ * - Sep 2026 (IX)  : 047 (A.3 Korwil), 048–053 (A.4 6 Fasil), 054 (A.5 Admin)
+ * - Okt 2026 (X)   : 055 (A.3 Korwil), 056–061 (A.4 6 Fasil), 062 (A.5 Admin)
+ * - Nov 2026 (XI)  : 063 (A.3 Korwil), 064–069 (A.4 6 Fasil), 070 (A.5 Admin)
+ * - Des 2026 (XII) : 071 (A.3 Korwil), 072–077 (A.4 6 Fasil), 078 (A.5 Admin)
+ */
+export function resolveSntPersonnelSlipNumber(params: {
+  rabCode: string;
+  monthKey?: string | null;
+  rowId?: string | null;
+  uraian?: string | null;
+  lokasi?: string | null;
+  periode?: string | null;
+  tanggal?: string | Date | null;
+  locationIdOrLabel?: string | null;
+  locationIndex?: number;
+  rangeStart?: number;
+  entityCode?: SntEntityCode;
+}): string {
+  const resolvedMonthKey = resolveSlipHonorariumMonthKey({
+    monthKey: params.monthKey,
+    rowId: params.rowId,
+    uraian: params.uraian,
+    lokasi: params.lokasi || params.locationIdOrLabel,
+    periode: params.periode,
+    tanggal: params.tanggal,
+  });
+
+  const baseStart =
+    params.rangeStart && Number.isFinite(params.rangeStart) && params.rangeStart > 0
+      ? Math.floor(params.rangeStart)
+      : DEFAULT_SLIP_HONORARIUM_RANGE.start;
+
+  const monthOrder = ["2026-09", "2026-10", "2026-11", "2026-12"];
+  let monthIndex = monthOrder.indexOf(resolvedMonthKey);
+  if (monthIndex < 0) {
+    const ym = resolvedMonthKey.match(/^(\d{4})-(\d{2})$/);
+    if (ym) {
+      const yr = Number(ym[1]);
+      const mo = Number(ym[2]);
+      monthIndex = Math.max(0, (yr - 2026) * 12 + (mo - 9));
+    } else {
+      monthIndex = 0;
+    }
+  }
+
+  const code = String(params.rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^a\.?/, "");
+
+  let offsetInMonth = 0;
+  if (code === "3") {
+    offsetInMonth = 0;
+  } else if (code === "4") {
+    offsetInMonth =
+      1 +
+      resolveCanonicalLocationSlotIndex(
+        params.locationIdOrLabel || params.lokasi,
+        params.locationIndex ?? 0
+      );
+  } else if (code === "5") {
+    offsetInMonth = 7;
+  } else {
+    offsetInMonth = Math.max(0, Math.floor(params.locationIndex ?? 0));
+  }
+
+  const seq = baseStart + monthIndex * 8 + offsetInMonth;
+  return formatSlipHonorariumNumber(seq, resolvedMonthKey, params.entityCode || "MTC");
 }
 
 /**

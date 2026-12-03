@@ -5,7 +5,11 @@ import {
   KwitansiTaxMode,
   SlipHonorariumInput,
 } from "./snt-brand-kop";
-import { DEFAULT_KWITANSI_BOOKING_RANGE, formatKwitansiNumber } from "./snt-doc-numbering";
+import {
+  DEFAULT_KWITANSI_BOOKING_RANGE,
+  formatKwitansiNumber,
+  resolveSntPersonnelSlipNumber,
+} from "./snt-doc-numbering";
 import {
   KopSuratOption,
   RabRealizationSummary,
@@ -1155,7 +1159,7 @@ export function buildMonthlyKorwilSlipHonorariumInputs(
       profile,
       periode: m.label,
       namaPenerima: nama,
-      nomorDokumen: `SLIP.${m.defaultDate.replace(/-/g, ".")}.${m.seq}`,
+      nomorDokumen: resolveSntPersonnelSlipNumber({ rabCode: "3", monthKey: m.key }),
       peranJabatan: "Koordinator Wilayah 2",
       kegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
       tanggalKegiatan: `Bulan ${m.label}`,
@@ -1234,7 +1238,7 @@ export function buildMonthlyTenagaAdminSlipHonorariumInputs(
       profile,
       periode: m.label,
       namaPenerima: nama,
-      nomorDokumen: `SLIP.${m.defaultDate.replace(/-/g, ".")}.${m.seq}`,
+      nomorDokumen: resolveSntPersonnelSlipNumber({ rabCode: "5", monthKey: m.key }),
       peranJabatan: "Tenaga Administrasi SNT Wilayah 2",
       kegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
       tanggalKegiatan: `Bulan ${m.label}`,

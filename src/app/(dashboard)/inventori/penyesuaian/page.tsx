@@ -1,4 +1,5 @@
 'use client';
+import { useToast } from '@/components/ui/toast';
 import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -6,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { format } from 'date-fns';
 
 export default function PenyesuaianStokPage() {
+  const { notify } = useToast();
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(false);
   const [recentAdjustments, setRecentAdjustments] = useState([]);
@@ -62,16 +64,16 @@ export default function PenyesuaianStokPage() {
       });
       
       if (res.ok) {
-        alert('Penyesuaian stok berhasil disimpan');
+        notify('Penyesuaian stok berhasil disimpan');
         setFormData(prev => ({ ...prev, quantity: '', unitCost: '', notes: '', reference: '' }));
         fetchRecentAdjustments();
       } else {
         const err = await res.json();
-        alert(`Error: ${err.error}`);
+        notify(`Error: ${err.error}`);
       }
     } catch (error) {
       console.error(error);
-      alert('Terjadi kesalahan');
+      notify('Terjadi kesalahan');
     } finally {
       setLoading(false);
     }

@@ -1,4 +1,5 @@
 "use client";
+import { useToast } from '@/components/ui/toast';
 
 import { useState, useEffect, useMemo } from "react";
 import {
@@ -46,6 +47,7 @@ export function RekapWhatsAppModal({
   onClose,
   onKontakSaved,
 }: RekapWhatsAppModalProps) {
+  const { notify } = useToast();
   const [phoneInput, setPhoneInput] = useState("");
   const [waMessage, setWaMessage] = useState("");
   const [copiedText, setCopiedText] = useState(false);
@@ -83,7 +85,7 @@ export function RekapWhatsAppModal({
     try {
       const res = await updateFasilitatorKontak(rekap.fasilitatorId, phoneInput);
       if (res?.error) {
-        alert("Gagal menyimpan nomor WA: " + res.error);
+        notify("Gagal menyimpan nomor WA: " + res.error);
         return false;
       }
       setPhoneSavedMsg("Nomor WA tersimpan ke profil fasilitator.");
@@ -96,7 +98,7 @@ export function RekapWhatsAppModal({
 
   const handleLaunchDesktop = async () => {
     if (!normalizedPhone) {
-      alert("Masukkan nomor WhatsApp fasilitator yang valid terlebih dahulu (contoh: 08123456789).");
+      notify("Masukkan nomor WhatsApp fasilitator yang valid terlebih dahulu (contoh: 08123456789).");
       return;
     }
     if (isPhoneDirty) {
@@ -107,7 +109,7 @@ export function RekapWhatsAppModal({
 
   const handleOpenWeb = async () => {
     if (!normalizedPhone) {
-      alert("Masukkan nomor WhatsApp fasilitator yang valid terlebih dahulu.");
+      notify("Masukkan nomor WhatsApp fasilitator yang valid terlebih dahulu.");
       return;
     }
     if (isPhoneDirty) {
@@ -122,7 +124,7 @@ export function RekapWhatsAppModal({
       setCopiedText(true);
       setTimeout(() => setCopiedText(false), 2500);
     } catch {
-      alert("Gagal menyalin teks ke clipboard.");
+      notify("Gagal menyalin teks ke clipboard.");
     }
   };
 
@@ -132,7 +134,7 @@ export function RekapWhatsAppModal({
       setCopiedImgIdx(idx);
       setTimeout(() => setCopiedImgIdx(null), 2500);
     } else {
-      alert("Browser membatasi salin gambar otomatis. Anda dapat menggunakan link bukti transfer pada teks atau drag file ke WhatsApp.");
+      notify("Browser membatasi salin gambar otomatis. Anda dapat menggunakan link bukti transfer pada teks atau drag file ke WhatsApp.");
     }
   };
 
