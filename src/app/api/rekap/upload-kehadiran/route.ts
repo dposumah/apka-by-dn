@@ -18,8 +18,8 @@ function sanitizeFileName(name: string): string {
 
 export async function POST(req: Request) {
   try {
-    const auth = await requireApiAuth(SNT_MANAGE_ROLES);
-    if ("error" in auth) return auth.error;
+    const { errorResponse } = await requireApiAuth(SNT_MANAGE_ROLES);
+    if (errorResponse) return errorResponse;
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
     const supabaseKey =
