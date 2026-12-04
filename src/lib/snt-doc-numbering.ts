@@ -32,8 +32,11 @@ export const DEFAULT_SLIP_HONORARIUM_RANGE: KwitansiBookingRange = {
 
 export const KWITANSI_BOOKING_START_KEY = "kwitansi_booking_start";
 export const KWITANSI_BOOKING_END_KEY = "kwitansi_booking_end";
+export const SLIP_HONORARIUM_START_KEY = "slip_honorarium_start";
+export const SLIP_HONORARIUM_END_KEY = "slip_honorarium_end";
 
-export function normalizeKwitansiBookingRange(
+function normalizeNumberRangeWithDefault(
+  defaultRange: KwitansiBookingRange,
   startInput?: number | string | null,
   endInput?: number | string | null
 ): KwitansiBookingRange {
@@ -42,12 +45,26 @@ export function normalizeKwitansiBookingRange(
   const start =
     Number.isFinite(parsedStart) && parsedStart >= 1 && parsedStart <= 99999
       ? parsedStart
-      : DEFAULT_KWITANSI_BOOKING_RANGE.start;
+      : defaultRange.start;
   const end =
     Number.isFinite(parsedEnd) && parsedEnd >= start && parsedEnd <= 99999
       ? parsedEnd
-      : Math.max(start, DEFAULT_KWITANSI_BOOKING_RANGE.end);
+      : Math.max(start, defaultRange.end);
   return { start, end };
+}
+
+export function normalizeKwitansiBookingRange(
+  startInput?: number | string | null,
+  endInput?: number | string | null
+): KwitansiBookingRange {
+  return normalizeNumberRangeWithDefault(DEFAULT_KWITANSI_BOOKING_RANGE, startInput, endInput);
+}
+
+export function normalizeSlipHonorariumRange(
+  startInput?: number | string | null,
+  endInput?: number | string | null
+): KwitansiBookingRange {
+  return normalizeNumberRangeWithDefault(DEFAULT_SLIP_HONORARIUM_RANGE, startInput, endInput);
 }
 
 export const SNT_ENTITY_OPTIONS: Array<{
@@ -232,6 +249,20 @@ const SLIP_MONTH_TOKENS: Array<{ monthKey: string; patterns: RegExp[] }> = [
 
 export function isSlipHonorariumDocNumber(docNo?: string | null): boolean {
   return /^\d{3,5}\/SH-SNT\/[A-Z]+\/[IVX]+\/\d{4}$/i.test(String(docNo || "").trim());
+}
+
+/**
+ * Mengekstrak nomor urut dari nomor dokumen Slip Honorarium
+ * (`047/SH-SNT/MTC/IX/2026` -> 47). Mengembalikan 0 jika tidak cocok.
+ */
+export function extractSeqFromSlipHonorariumNumber(docNo?: string | null): number {
+  const match = String(docNo || "")
+    .trim()
+    .toUpperCase()
+    .match(/^(\d{3,5})\/SH-SNT\/[A-Z]+\/[IVX]+\/\d{4}$/);
+  if (!match) return 0;
+  const n = Number.parseInt(match[1], 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 /**
@@ -455,6 +486,45 @@ export function extractSeqFromSntDocNumber(
 }
 
 /**
+ * Menghitung pemakaian dan nomor kosong terkecil pada rentang nomor (shared helper).
+ */
+function computeSequenceRangeUsage(
+  existingNumbers: string[],
+  range: KwitansiBookingRange,
+  extractSeq: (no: string) => number
+): KwitansiRangeUsage {
+  const usedSet = new Set<number>();
+
+  for (const no of existingNumbers) {
+    const parsed = extractSeq(no);
+    if (parsed >= range.start && parsed <= range.end) {
+      usedSet.add(parsed);
+    }
+  }
+
+  let nextSeq: number | null = null;
+  for (let n = range.start; n <= range.end; n++) {
+    if (!usedSet.has(n)) {
+      nextSeq = n;
+      break;
+    }
+  }
+
+  const capacity = range.end - range.start + 1;
+  const usedCount = usedSet.size;
+  return {
+    start: range.start,
+    end: range.end,
+    capacity,
+    usedCount,
+    remainingCount: Math.max(0, capacity - usedCount),
+    usedNumbers: Array.from(usedSet).sort((a, b) => a - b),
+    nextSeq,
+    isExhausted: nextSeq === null,
+  };
+}
+
+/**
  * Menghitung pemakaian dan nomor kosong terkecil pada rentang booking kwitansi (mis. 120–180).
  * Nomor di luar rentang (mis. kwitansi lama 020–086) diabaikan agar tidak mengganggu kuota booking.
  * Nomor dalam rentang yang dibatalkan/dihapus otomatis tersedia kembali agar tidak membuang slot.
@@ -464,35 +534,20 @@ export function computeKwitansiRangeUsage(
   range: KwitansiBookingRange = DEFAULT_KWITANSI_BOOKING_RANGE
 ): KwitansiRangeUsage {
   const normalized = normalizeKwitansiBookingRange(range.start, range.end);
-  const usedSet = new Set<number>();
+  return computeSequenceRangeUsage(existingNumbers, normalized, (no) =>
+    extractSeqFromSntDocNumber(no, "KW", "MTC")
+  );
+}
 
-  for (const no of existingNumbers) {
-    const parsed = extractSeqFromSntDocNumber(no, "KW", "MTC");
-    if (parsed >= normalized.start && parsed <= normalized.end) {
-      usedSet.add(parsed);
-    }
-  }
-
-  let nextSeq: number | null = null;
-  for (let n = normalized.start; n <= normalized.end; n++) {
-    if (!usedSet.has(n)) {
-      nextSeq = n;
-      break;
-    }
-  }
-
-  const capacity = normalized.end - normalized.start + 1;
-  const usedCount = usedSet.size;
-  return {
-    start: normalized.start,
-    end: normalized.end,
-    capacity,
-    usedCount,
-    remainingCount: Math.max(0, capacity - usedCount),
-    usedNumbers: Array.from(usedSet).sort((a, b) => a - b),
-    nextSeq,
-    isExhausted: nextSeq === null,
-  };
+/**
+ * Menghitung pemakaian dan nomor kosong terkecil pada rentang Slip Honorarium / Slip Gaji (default 47–71).
+ */
+export function computeSlipRangeUsage(
+  existingNumbers: string[],
+  range: KwitansiBookingRange = DEFAULT_SLIP_HONORARIUM_RANGE
+): KwitansiRangeUsage {
+  const normalized = normalizeSlipHonorariumRange(range.start, range.end);
+  return computeSequenceRangeUsage(existingNumbers, normalized, extractSeqFromSlipHonorariumNumber);
 }
 
 export interface KwitansiRenumberCandidate {
@@ -614,7 +669,7 @@ export function computeNextSeqForEntity(
 
 export interface DocumentRegisterEntry {
   id: string;
-  kind: "KW" | "INV" | "NOTA";
+  kind: "KW" | "INV" | "NOTA" | "SH";
   docNumber: string;
   entityCode: SntEntityCode;
   tanggal: string;
@@ -628,6 +683,82 @@ export interface DocumentRegisterEntry {
   expenseId?: string | null;
   recordId?: string | null;
   source?: "TRANSAKSI" | "REKAP" | "STANDALONE";
+}
+
+function formatDocumentRegisterKindLabel(kind: DocumentRegisterEntry["kind"], compact = false): string {
+  if (kind === "KW") return "Kuitansi";
+  if (kind === "INV") return "Invoice";
+  if (kind === "SH") return "Slip Gaji";
+  return compact ? "Nota" : "Nota Vendor";
+}
+
+/**
+ * Mengonversi transaksi honorarium Pos A.3 / A.4 / A.5 (PELAPORAN SPJ) menjadi entri Slip Gaji (`SH`)
+ * untuk Buku Register Nomor Dokumen dengan rentang aktif (default 47–71).
+ */
+export function buildPersonnelSlipRegisterEntry(input: {
+  id: string;
+  rabCode?: string | null;
+  rabName?: string | null;
+  realizationType?: string | null;
+  description?: string | null;
+  tanggal: string;
+  nominal: number;
+  penerima?: string | null;
+  lokasi?: string | null;
+  vendorReceiptNo?: string | null;
+  rangeStart?: number;
+}): DocumentRegisterEntry | null {
+  if (input.realizationType !== "PELAPORAN") return null;
+  const code = String(input.rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^a\.?/, "");
+  if (code !== "3" && code !== "4" && code !== "5") return null;
+
+  const desc = String(input.description || "").trim();
+  if (!desc.toLowerCase().includes("honorarium")) return null;
+
+  const docNumber = resolveSntPersonnelSlipNumber({
+    rabCode: code,
+    uraian: desc,
+    lokasi: input.lokasi || desc,
+    tanggal: input.tanggal,
+    rangeStart: input.rangeStart,
+  });
+
+  const parenMatch = desc.match(/\(([^)]+)\)/);
+  const resolvedRecipient =
+    input.penerima?.trim() ||
+    (code === "3"
+      ? "Mochamad Ridwan"
+      : code === "5"
+        ? "Jully Tjindrawan"
+        : parenMatch?.[1]?.trim() || "-");
+
+  return {
+    id: `sh-${input.id}`,
+    kind: "SH",
+    docNumber,
+    entityCode: "MTC",
+    tanggal: input.tanggal,
+    rabCode: code,
+    rabName:
+      input.rabName ||
+      (code === "3"
+        ? "Honorarium Koordinator Wilayah"
+        : code === "4"
+          ? "Honorarium Fasilitator"
+          : "Honorarium Tenaga Administrasi"),
+    realizationType: "PELAPORAN",
+    perihal: desc || "-",
+    penerimaOrOwner: resolvedRecipient,
+    vendorReceiptNo: input.vendorReceiptNo || null,
+    nominal: Number(input.nominal) || 0,
+    expenseId: input.id,
+    recordId: null,
+    source: "TRANSAKSI",
+  };
 }
 
 function csvCell(val: unknown): string {
@@ -656,7 +787,7 @@ export function buildDocumentRegisterCsv(entries: DocumentRegisterEntry[]): stri
   const rows = entries.map((e, idx) =>
     [
       idx + 1,
-      e.kind === "KW" ? "Kuitansi" : e.kind === "INV" ? "Invoice" : "Nota Vendor",
+      formatDocumentRegisterKindLabel(e.kind),
       e.entityCode,
       e.docNumber,
       e.vendorReceiptNo || "-",
@@ -694,7 +825,7 @@ export function renderDocumentRegisterPdfHtml(input: {
       (e, idx) => `
       <tr>
         <td class="ctr">${idx + 1}</td>
-        <td class="ctr"><strong>${escHtml(e.kind === "KW" ? "Kuitansi" : e.kind === "INV" ? "Invoice" : "Nota")}</strong></td>
+        <td class="ctr"><strong>${escHtml(formatDocumentRegisterKindLabel(e.kind, true))}</strong></td>
         <td class="ctr">${escHtml(e.entityCode)}</td>
         <td class="mono">${escHtml(e.docNumber)}</td>
         <td class="mono">${escHtml(e.vendorReceiptNo || "-")}</td>

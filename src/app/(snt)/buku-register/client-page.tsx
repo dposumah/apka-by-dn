@@ -31,9 +31,12 @@ import {
 } from "@/app/actions/snt-reports";
 import {
   buildDocumentRegisterCsv,
+  buildPersonnelSlipRegisterEntry,
   computeKwitansiRangeUsage,
   computeNextSeqForEntity,
+  computeSlipRangeUsage,
   DEFAULT_KWITANSI_BOOKING_RANGE,
+  DEFAULT_SLIP_HONORARIUM_RANGE,
   DocumentRegisterEntry,
   formatSntDocumentNumber,
   KwitansiBookingRange,
@@ -49,12 +52,14 @@ interface BukuRegisterClientPageProps {
   initialEntries: DocumentRegisterEntry[];
   canManage: boolean;
   initialKwitansiRange?: KwitansiBookingRange;
+  initialSlipRange?: KwitansiBookingRange;
 }
 
 export function BukuRegisterClientPage({
   initialEntries,
   canManage,
   initialKwitansiRange,
+  initialSlipRange,
 }: BukuRegisterClientPageProps) {
   const { notify } = useToast();
   const { confirm } = useModal();
@@ -63,8 +68,11 @@ export function BukuRegisterClientPage({
   const [kwitansiRange, setKwitansiRange] = useState<KwitansiBookingRange>(
     initialKwitansiRange || DEFAULT_KWITANSI_BOOKING_RANGE
   );
+  const [slipRange, setSlipRange] = useState<KwitansiBookingRange>(
+    initialSlipRange || DEFAULT_SLIP_HONORARIUM_RANGE
+  );
   const [search, setSearch] = useState("");
-  const [kindFilter, setKindFilter] = useState<"ALL" | "KW" | "INV" | "NOTA">("ALL");
+  const [kindFilter, setKindFilter] = useState<"ALL" | "KW" | "INV" | "NOTA" | "SH">("ALL");
   const [entityFilter, setEntityFilter] = useState<"ALL" | SntEntityCode>("ALL");
   const [sourceFilter, setSourceFilter] = useState<"ALL" | "REAL" | "PELAPORAN" | "STANDALONE">("ALL");
   const [monthFilter, setMonthFilter] = useState<string>("ALL");
@@ -99,6 +107,8 @@ export function BukuRegisterClientPage({
     let kwSum = 0;
     let invCount = 0;
     let invSum = 0;
+    let shCount = 0;
+    let shSum = 0;
     let notaCount = 0;
     let standaloneCount = 0;
     for (const e of entries) {
@@ -108,18 +118,26 @@ export function BukuRegisterClientPage({
       } else if (e.kind === "INV") {
         invCount += 1;
         invSum += Number(e.nominal) || 0;
+      } else if (e.kind === "SH") {
+        shCount += 1;
+        shSum += Number(e.nominal) || 0;
       } else {
         notaCount += 1;
       }
       if (e.source === "STANDALONE") standaloneCount += 1;
     }
-    return { total: entries.length, kwCount, kwSum, invCount, invSum, notaCount, standaloneCount };
+    return { total: entries.length, kwCount, kwSum, invCount, invSum, shCount, shSum, notaCount, standaloneCount };
   }, [entries]);
 
   const kwitansiUsage = useMemo(() => {
     const allKw = entries.filter((e) => e.kind === "KW").map((e) => e.docNumber);
     return computeKwitansiRangeUsage(allKw, kwitansiRange);
   }, [entries, kwitansiRange]);
+
+  const slipUsage = useMemo(() => {
+    const allSh = entries.filter((e) => e.kind === "SH").map((e) => e.docNumber);
+    return computeSlipRangeUsage(allSh, slipRange);
+  }, [entries, slipRange]);
 
   const nextNumbersPreview = useMemo(() => {
     const allInv = entries.filter((e) => e.kind === "INV").map((e) => e.docNumber);
@@ -344,11 +362,33 @@ export function BukuRegisterClientPage({
         </div>
       </div>
 
-      {/* Blok Nomor Booking Kwitansi (120–180) */}
+      {/* Blok Nomor Booking Kwitansi (120–180) & Slip Gaji (47–71) */}
       <KwitansiRangePanel
         usage={kwitansiUsage}
+        slipUsage={slipUsage}
         canManage={canManage}
         onRangeSaved={(nextRange) => setKwitansiRange(nextRange)}
+        onSlipRangeSaved={(nextRange) => {
+          setSlipRange(nextRange);
+          setEntries((prev) =>
+            prev.map((entry) => {
+              if (entry.kind !== "SH" || !entry.expenseId) return entry;
+              const updated = buildPersonnelSlipRegisterEntry({
+                id: entry.expenseId,
+                rabCode: entry.rabCode,
+                rabName: entry.rabName,
+                realizationType: entry.realizationType,
+                description: entry.perihal,
+                tanggal: entry.tanggal,
+                nominal: entry.nominal,
+                penerima: entry.penerimaOrOwner,
+                vendorReceiptNo: entry.vendorReceiptNo,
+                rangeStart: nextRange.start,
+              });
+              return updated ? { ...entry, docNumber: updated.docNumber } : entry;
+            })
+          );
+        }}
         onRenumbered={(changes) => {
           const map = new Map(changes.map((c) => [c.id, c.newNoKwitansi]));
           setEntries((prev) =>
@@ -362,7 +402,7 @@ export function BukuRegisterClientPage({
       />
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
         <Card className="border-slate-200">
           <CardContent className="p-4">
             <div className="flex items-center justify-between text-xs text-slate-500">
@@ -396,6 +436,18 @@ export function BukuRegisterClientPage({
             <div className="text-2xl font-bold text-sky-950 mt-1">{kpi.invCount}</div>
             <div className="text-[11px] text-sky-700 mt-0.5 font-semibold">
               {formatCurrency(kpi.invSum)}
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="border-teal-200 bg-teal-50/40">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-teal-800">
+              <span>Nomor Slip Gaji (SH)</span>
+              <FileText className="w-4 h-4 text-teal-600" />
+            </div>
+            <div className="text-2xl font-bold text-teal-950 mt-1">{kpi.shCount}</div>
+            <div className="text-[11px] text-teal-700 mt-0.5 font-semibold">
+              {formatCurrency(kpi.shSum)}
             </div>
           </CardContent>
         </Card>
@@ -599,6 +651,7 @@ export function BukuRegisterClientPage({
                 { k: "ALL" as const, l: "Semua" },
                 { k: "KW" as const, l: `Kwitansi (${kpi.kwCount})` },
                 { k: "INV" as const, l: `Invoice (${kpi.invCount})` },
+                { k: "SH" as const, l: `Slip Gaji (${kpi.shCount})` },
                 { k: "NOTA" as const, l: `Nota Vendor (${kpi.notaCount})` },
               ]).map((j) => (
                 <button
@@ -694,10 +747,18 @@ export function BukuRegisterClientPage({
                             ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                             : entry.kind === "INV"
                               ? "bg-sky-50 text-sky-700 border-sky-200"
-                              : "bg-amber-50 text-amber-800 border-amber-200"
+                              : entry.kind === "SH"
+                                ? "bg-teal-50 text-teal-700 border-teal-200"
+                                : "bg-amber-50 text-amber-800 border-amber-200"
                         }`}
                       >
-                        {entry.kind === "KW" ? "KWITANSI" : entry.kind === "INV" ? "INVOICE" : "NOTA"}
+                        {entry.kind === "KW"
+                          ? "KWITANSI"
+                          : entry.kind === "INV"
+                            ? "INVOICE"
+                            : entry.kind === "SH"
+                              ? "SLIP GAJI"
+                              : "NOTA"}
                       </Badge>
                     </td>
                     <td className="py-2.5 px-3 text-center">

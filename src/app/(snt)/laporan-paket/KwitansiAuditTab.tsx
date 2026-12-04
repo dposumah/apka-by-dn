@@ -42,9 +42,12 @@ import {
 } from "@/app/actions/snt-reports";
 import {
   buildDocumentRegisterCsv,
+  buildPersonnelSlipRegisterEntry,
   computeKwitansiRangeUsage,
   computeNextSeqForEntity,
+  computeSlipRangeUsage,
   DEFAULT_KWITANSI_BOOKING_RANGE,
+  DEFAULT_SLIP_HONORARIUM_RANGE,
   DocumentRegisterEntry,
   formatSntDocumentNumber,
   KwitansiBookingRange,
@@ -80,6 +83,8 @@ interface KwitansiAuditTabProps {
   realizationBasis?: RealizationBasisMode;
   initialKwitansiRange?: KwitansiBookingRange;
   initialKwitansiUsage?: KwitansiRangeUsage;
+  initialSlipRange?: KwitansiBookingRange;
+  initialSlipUsage?: KwitansiRangeUsage;
 }
 
 interface QuickKwitansiModalState {
@@ -106,6 +111,8 @@ export function KwitansiAuditTab({
   realizationBasis,
   initialKwitansiRange,
   initialKwitansiUsage,
+  initialSlipRange,
+  initialSlipUsage,
 }: KwitansiAuditTabProps) {
   const { notify } = useToast();
   const { confirm } = useModal();
@@ -116,6 +123,10 @@ export function KwitansiAuditTab({
   const [serverUsageOverride, setServerUsageOverride] = useState<KwitansiRangeUsage | null>(
     initialKwitansiUsage || null
   );
+  const [savedSlipRange, setSavedSlipRange] = useState<KwitansiBookingRange | null>(null);
+  const [savedSlipUsage, setSavedSlipUsage] = useState<KwitansiRangeUsage | null>(null);
+  const slipRange = savedSlipRange || initialSlipRange || DEFAULT_SLIP_HONORARIUM_RANGE;
+  const serverSlipUsageOverride = savedSlipUsage || initialSlipUsage || null;
 
   useEffect(() => {
     if (initialKwitansiRange) setKwitansiRange(initialKwitansiRange);
@@ -130,7 +141,7 @@ export function KwitansiAuditTab({
   const [filterMode, setFilterMode] = useState<"ALL" | "MISSING_RECEIPT" | "MISSING_KWT" | "READY">("ALL");
   const [entityMode, setEntityMode] = useState<"AUTO" | SntEntityCode>("AUTO");
   const [regEntityFilter, setRegEntityFilter] = useState<"ALL" | SntEntityCode>("ALL");
-  const [regKindFilter, setRegKindFilter] = useState<"ALL" | "KW" | "INV" | "NOTA">("ALL");
+  const [regKindFilter, setRegKindFilter] = useState<"ALL" | "KW" | "INV" | "NOTA" | "SH">("ALL");
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkIncludeReceipts, setBulkIncludeReceipts] = useState(true);
@@ -212,9 +223,10 @@ export function KwitansiAuditTab({
     [rowsWithKwitansi, selectedIds]
   );
 
-  // Buku Register Nomor (Kwitansi, Invoice & Nota Vendor) dari seluruh transaksi yang tampil
+  // Buku Register Nomor (Kwitansi, Invoice, Slip Gaji & Nota Vendor) dari seluruh transaksi yang tampil
   const registerEntries = useMemo<DocumentRegisterEntry[]>(() => {
     const list: DocumentRegisterEntry[] = [];
+    const seenSlipNumbers = new Set<string>();
     for (const r of audit.rows) {
       if (r.hasKwitansi && r.noKwitansi) {
         const entity = r.kwitansiEntityCode
@@ -276,9 +288,25 @@ export function KwitansiAuditTab({
           recordId: null,
         });
       }
+      const slipEntry = buildPersonnelSlipRegisterEntry({
+        id: r.expenseId,
+        rabCode: r.rabCode,
+        rabName: r.rabName,
+        realizationType: r.realizationType,
+        description: r.description,
+        tanggal: r.date,
+        nominal: r.amount,
+        penerima: r.penerima,
+        vendorReceiptNo: r.vendorReceiptNo,
+        rangeStart: slipRange.start,
+      });
+      if (slipEntry && !seenSlipNumbers.has(slipEntry.docNumber)) {
+        seenSlipNumbers.add(slipEntry.docNumber);
+        list.push(slipEntry);
+      }
     }
     return list;
-  }, [audit.rows]);
+  }, [audit.rows, slipRange.start]);
 
   const filteredRegisterEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -307,6 +335,18 @@ export function KwitansiAuditTab({
     const allKw = registerEntries.filter((e) => e.kind === "KW").map((e) => e.docNumber);
     return computeKwitansiRangeUsage(allKw, kwitansiRange);
   }, [registerEntries, kwitansiRange, serverUsageOverride]);
+
+  const slipUsage = useMemo(() => {
+    if (
+      serverSlipUsageOverride &&
+      serverSlipUsageOverride.start === slipRange.start &&
+      serverSlipUsageOverride.end === slipRange.end
+    ) {
+      return serverSlipUsageOverride;
+    }
+    const allSh = registerEntries.filter((e) => e.kind === "SH").map((e) => e.docNumber);
+    return computeSlipRangeUsage(allSh, slipRange);
+  }, [registerEntries, slipRange, serverSlipUsageOverride]);
 
   const nextNumbersPreview = useMemo(() => {
     const allInv = registerEntries.filter((e) => e.kind === "INV").map((e) => e.docNumber);
@@ -698,13 +738,18 @@ export function KwitansiAuditTab({
 
   return (
     <div className="space-y-6">
-      {/* Blok Nomor Booking Kwitansi (120–180) */}
+      {/* Blok Nomor Booking Kwitansi (120–180) & Slip Gaji (47–71) */}
       <KwitansiRangePanel
         usage={kwitansiUsage}
+        slipUsage={slipUsage}
         canManage={true}
         onRangeSaved={(nextRange, nextUsage) => {
           setKwitansiRange(nextRange);
           setServerUsageOverride(nextUsage);
+        }}
+        onSlipRangeSaved={(nextRange, nextUsage) => {
+          setSavedSlipRange(nextRange);
+          setSavedSlipUsage(nextUsage);
         }}
       />
 
@@ -1075,6 +1120,7 @@ export function KwitansiAuditTab({
                   { k: "ALL" as const, l: "Semua" },
                   { k: "KW" as const, l: "Kuitansi" },
                   { k: "INV" as const, l: "Invoice" },
+                  { k: "SH" as const, l: "Slip Gaji" },
                   { k: "NOTA" as const, l: "Nota Vendor" },
                 ]).map((j) => (
                   <button
@@ -1202,10 +1248,18 @@ export function KwitansiAuditTab({
                               ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                               : entry.kind === "INV"
                                 ? "bg-sky-50 text-sky-700 border-sky-200"
-                                : "bg-amber-50 text-amber-800 border-amber-200"
+                                : entry.kind === "SH"
+                                  ? "bg-teal-50 text-teal-700 border-teal-200"
+                                  : "bg-amber-50 text-amber-800 border-amber-200"
                           }`}
                         >
-                          {entry.kind === "KW" ? "KUITANSI" : entry.kind === "INV" ? "INVOICE" : "NOTA"}
+                          {entry.kind === "KW"
+                            ? "KUITANSI"
+                            : entry.kind === "INV"
+                              ? "INVOICE"
+                              : entry.kind === "SH"
+                                ? "SLIP GAJI"
+                                : "NOTA"}
                         </span>
                       </td>
                       <td className="py-2 px-3 text-center">

@@ -65,11 +65,13 @@ import {
 export function RekapHonorClient({ 
   initialData, 
   fasilitators = [],
-  globalHargaBbm = 16300
+  globalHargaBbm = 16300,
+  slipRangeStart,
 }: { 
   initialData: any[], 
   fasilitators?: any[],
-  globalHargaBbm?: number 
+  globalHargaBbm?: number,
+  slipRangeStart?: number,
 }) {
   const { confirm, alert } = useModal();
 
@@ -1283,6 +1285,7 @@ Atas Nama: ${namaLengkap}`;
           monthKey: selectedRekap.bulan,
           locationIdOrLabel: fasil.lokasiSNT || '',
           tanggal: inputTanggal || undefined,
+          rangeStart: slipRangeStart,
         });
         const slipHtml = renderSlipHonorariumHtml({
           kopSurat: printKopType === 'robotic' ? 'robotic' : 'maleo',

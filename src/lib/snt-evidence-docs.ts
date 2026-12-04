@@ -1145,6 +1145,7 @@ export function buildMonthlyKorwilSlipHonorariumInputs(
     rekening?: string;
     catatan?: string;
     disiapkanOleh?: string;
+    rangeStart?: number;
   }
 ): SlipHonorariumInput[] {
   const targetMonths = monthKey
@@ -1159,7 +1160,11 @@ export function buildMonthlyKorwilSlipHonorariumInputs(
       profile,
       periode: m.label,
       namaPenerima: nama,
-      nomorDokumen: resolveSntPersonnelSlipNumber({ rabCode: "3", monthKey: m.key }),
+      nomorDokumen: resolveSntPersonnelSlipNumber({
+        rabCode: "3",
+        monthKey: m.key,
+        rangeStart: overrides?.rangeStart,
+      }),
       peranJabatan: "Koordinator Wilayah 2",
       kegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
       tanggalKegiatan: `Bulan ${m.label}`,
@@ -1224,6 +1229,7 @@ export function buildMonthlyTenagaAdminSlipHonorariumInputs(
     rekening?: string;
     catatan?: string;
     disiapkanOleh?: string;
+    rangeStart?: number;
   }
 ): SlipHonorariumInput[] {
   const targetMonths = monthKey
@@ -1238,7 +1244,11 @@ export function buildMonthlyTenagaAdminSlipHonorariumInputs(
       profile,
       periode: m.label,
       namaPenerima: nama,
-      nomorDokumen: resolveSntPersonnelSlipNumber({ rabCode: "5", monthKey: m.key }),
+      nomorDokumen: resolveSntPersonnelSlipNumber({
+        rabCode: "5",
+        monthKey: m.key,
+        rangeStart: overrides?.rangeStart,
+      }),
       peranJabatan: "Tenaga Administrasi SNT Wilayah 2",
       kegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
       tanggalKegiatan: `Bulan ${m.label}`,

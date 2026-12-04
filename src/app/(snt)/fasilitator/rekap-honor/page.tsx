@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma'
 import { RekapHonorClient } from './client-page'
 import { getAppSetting } from '@/app/actions/rab'
 import { buildSignedReceiptUrl } from '@/lib/receipt-link'
+import { getSlipHonorariumRange } from '@/lib/snt-doc-numbering-server'
 
 export const dynamic = 'force-dynamic'
 
@@ -25,12 +26,14 @@ export default async function AdminRekapHonorPage() {
 
   const hargaBbmSetting = await getAppSetting('harga_pertamax', '16300');
   const globalHargaBbm = parseFloat(hargaBbmSetting) || 16300;
+  const slipRange = await getSlipHonorariumRange();
 
   return (
     <RekapHonorClient 
       initialData={rekapList} 
       fasilitators={fasilitators} 
       globalHargaBbm={globalHargaBbm} 
+      slipRangeStart={slipRange.start}
     />
   )
 }

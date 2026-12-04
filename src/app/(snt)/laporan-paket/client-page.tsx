@@ -66,6 +66,8 @@ interface WorkspaceInitialData {
   drafts: DraftRecordItem[];
   kwitansiBookingRange?: KwitansiBookingRange;
   kwitansiRangeUsage?: KwitansiRangeUsage;
+  slipHonorariumRange?: KwitansiBookingRange;
+  slipRangeUsage?: KwitansiRangeUsage;
 }
 
 export function PaketLaporanClientPage({ initialData }: { initialData: WorkspaceInitialData }) {
@@ -1070,6 +1072,8 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
           realizationBasis={realizationBasis}
           initialKwitansiRange={initialData.kwitansiBookingRange}
           initialKwitansiUsage={initialData.kwitansiRangeUsage}
+          initialSlipRange={initialData.slipHonorariumRange}
+          initialSlipUsage={initialData.slipRangeUsage}
         />
       )}
 
@@ -1084,6 +1088,7 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
           fasilitators={initialData.fasilitators || []}
           evidenceDrafts={evidenceDraftsMap}
           kwitansiRangeUsage={initialData.kwitansiRangeUsage}
+          slipHonorariumRange={initialData.slipHonorariumRange}
           onDraftSaved={handleEvidenceDraftSaved}
         />
       )}

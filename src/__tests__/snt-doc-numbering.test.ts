@@ -1,13 +1,18 @@
 import { describe, it, expect } from "vitest";
 import {
   buildDocumentRegisterCsv,
+  buildPersonnelSlipRegisterEntry,
   computeKwitansiRangeUsage,
   computeNextSeqForEntity,
+  computeSlipRangeUsage,
   DEFAULT_KWITANSI_BOOKING_RANGE,
+  DEFAULT_SLIP_HONORARIUM_RANGE,
+  extractSeqFromSlipHonorariumNumber,
   extractSeqFromSntDocNumber,
   formatKwitansiNumber,
   formatSntDocumentNumber,
   normalizeKwitansiBookingRange,
+  normalizeSlipHonorariumRange,
   planChronologicalKwitansiRenumber,
   renderDocumentRegisterPdfHtml,
   resolveEntityCodeFromKop,
@@ -220,5 +225,80 @@ describe("snt-doc-numbering centralized entity register", () => {
     expect(html).toContain("BUKU REGISTER NOMOR KWITANSI, INVOICE &amp; NOTA");
     expect(html).toContain("KW/LPD/SNT-W2/001/XI/2026");
     expect(html).toContain("INV/RE/SNT-W2/001/XI/2026");
+  });
+
+  it("normalizes Slip Honorarium range (47-71), builds SH register entries, and computes slot usage", () => {
+    expect(normalizeSlipHonorariumRange()).toEqual(DEFAULT_SLIP_HONORARIUM_RANGE);
+    expect(normalizeSlipHonorariumRange(50, 80)).toEqual({ start: 50, end: 80 });
+    expect(extractSeqFromSlipHonorariumNumber("047/SH-SNT/MTC/IX/2026")).toBe(47);
+    expect(extractSeqFromSlipHonorariumNumber("070/SH-SNT/MTC/XI/2026")).toBe(70);
+    expect(extractSeqFromSlipHonorariumNumber("KWT.2026.10.05.120")).toBe(0);
+
+    const korwilEntry = buildPersonnelSlipRegisterEntry({
+      id: "exp-korwil-sep",
+      rabCode: "3",
+      rabName: "Honorarium Koordinator Wilayah",
+      realizationType: "PELAPORAN",
+      description: "Honorarium Koordinator Wilayah 2 — SNT 2026, Bulan September 2026",
+      tanggal: "2026-10-05",
+      nominal: 5400000,
+    });
+    expect(korwilEntry?.kind).toBe("SH");
+    expect(korwilEntry?.docNumber).toBe("047/SH-SNT/MTC/IX/2026");
+
+    const fasilEntry = buildPersonnelSlipRegisterEntry({
+      id: "exp-fasil-tebo-nov",
+      rabCode: "4",
+      rabName: "Honorarium Fasilitator",
+      realizationType: "PELAPORAN",
+      description: "Honorarium Fasilitator Kab. Tebo (Cahyana Putra Pratama, S.Kom.) - November 2026",
+      tanggal: "2026-12-04",
+      nominal: 5729876,
+    });
+    expect(fasilEntry?.kind).toBe("SH");
+    expect(fasilEntry?.penerimaOrOwner).toBe("Cahyana Putra Pratama, S.Kom.");
+    expect(fasilEntry?.docNumber).toBe("067/SH-SNT/MTC/XI/2026");
+
+    const nonHonor = buildPersonnelSlipRegisterEntry({
+      id: "exp-belanja",
+      rabCode: "3",
+      realizationType: "PELAPORAN",
+      description: "Belanja Komponen elektronik",
+      tanggal: "2026-10-16",
+      nominal: 878700,
+    });
+    expect(nonHonor).toBeNull();
+
+    const usage = computeSlipRangeUsage(
+      [korwilEntry!.docNumber, fasilEntry!.docNumber, "048/SH-SNT/MTC/IX/2026"],
+      { start: 47, end: 71 }
+    );
+    expect(usage.capacity).toBe(25);
+    expect(usage.usedCount).toBe(3);
+    expect(usage.remainingCount).toBe(22);
+    expect(usage.nextSeq).toBe(49);
+
+    const customRangeEntry = buildPersonnelSlipRegisterEntry({
+      id: "exp-korwil-sep-custom",
+      rabCode: "3",
+      realizationType: "PELAPORAN",
+      description: "Honorarium Koordinator Wilayah 2 — Bulan September 2026",
+      tanggal: "2026-10-05",
+      nominal: 5400000,
+      rangeStart: 60,
+    });
+    expect(customRangeEntry?.docNumber).toBe("060/SH-SNT/MTC/IX/2026");
+
+    const csv = buildDocumentRegisterCsv([korwilEntry!]);
+    expect(csv).toContain("Slip Gaji");
+    expect(csv).toContain("047/SH-SNT/MTC/IX/2026");
+
+    const html = renderDocumentRegisterPdfHtml({
+      title: "BUKU REGISTER",
+      subtitle: "SNT Wilayah 2",
+      entries: [korwilEntry!],
+    });
+    expect(html).toContain("Slip Gaji");
+    expect(html).toContain("047/SH-SNT/MTC/IX/2026");
   });
 });

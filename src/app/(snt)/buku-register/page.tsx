@@ -20,6 +20,7 @@ export default async function BukuRegisterPage() {
       initialEntries={data.entries}
       canManage={Boolean(data.canManage)}
       initialKwitansiRange={data.kwitansiBookingRange}
+      initialSlipRange={data.slipHonorariumRange}
     />
   );
 }

@@ -19,9 +19,11 @@ import {
   applyChronologicalKwitansiRenumber,
   previewChronologicalKwitansiRenumber,
   saveKwitansiBookingRange,
+  saveSlipHonorariumRange,
 } from "@/app/actions/snt-reports";
 import {
   formatKwitansiNumber,
+  formatSlipHonorariumNumber,
   KwitansiBookingRange,
   KwitansiRangeUsage,
   KwitansiRenumberChange,
@@ -29,15 +31,26 @@ import {
 
 interface KwitansiRangePanelProps {
   usage: KwitansiRangeUsage;
+  slipUsage?: KwitansiRangeUsage;
   canManage?: boolean;
   onRangeSaved?: (range: KwitansiBookingRange, usage: KwitansiRangeUsage) => void;
+  onSlipRangeSaved?: (range: KwitansiBookingRange, usage: KwitansiRangeUsage) => void;
   onRenumbered?: (changes: KwitansiRenumberChange[], usage: KwitansiRangeUsage) => void;
+}
+
+function resolveSlipMonthKeyFromSeq(seq: number, rangeStart: number): string {
+  const monthIdx = Math.max(0, Math.floor((seq - rangeStart) / 8));
+  const year = 2026 + Math.floor((8 + monthIdx) / 12);
+  const month = ((8 + monthIdx) % 12) + 1;
+  return `${year}-${String(month).padStart(2, "0")}`;
 }
 
 export function KwitansiRangePanel({
   usage,
+  slipUsage,
   canManage = true,
   onRangeSaved,
+  onSlipRangeSaved,
   onRenumbered,
 }: KwitansiRangePanelProps) {
   const router = useRouter();
@@ -46,6 +59,13 @@ export function KwitansiRangePanel({
   const [endInput, setEndInput] = useState(String(usage.end));
   const [isSaving, setIsSaving] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  // Slip Honorarium / Gaji range editor state
+  const [isEditingSlip, setIsEditingSlip] = useState(false);
+  const [slipStartInput, setSlipStartInput] = useState(String(slipUsage?.start ?? 47));
+  const [slipEndInput, setSlipEndInput] = useState(String(slipUsage?.end ?? 71));
+  const [isSavingSlip, setIsSavingSlip] = useState(false);
+  const [slipMsg, setSlipMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Chronological renumber preview modal state
   const [isPreviewingReorder, setIsPreviewingReorder] = useState(false);
@@ -67,6 +87,51 @@ export function KwitansiRangePanel({
     setEndInput(String(usage.end));
     setMsg(null);
     setIsEditing(true);
+  };
+
+  const handleOpenSlipEdit = () => {
+    if (!slipUsage) return;
+    setSlipStartInput(String(slipUsage.start));
+    setSlipEndInput(String(slipUsage.end));
+    setSlipMsg(null);
+    setIsEditingSlip(true);
+  };
+
+  const handleSaveSlip = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSlipMsg(null);
+    const start = Number.parseInt(slipStartInput, 10);
+    const end = Number.parseInt(slipEndInput, 10);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start) {
+      setSlipMsg({
+        type: "err",
+        text: "Rentang tidak valid. Pastikan nomor awal minimal 1 dan nomor akhir >= nomor awal.",
+      });
+      return;
+    }
+
+    setIsSavingSlip(true);
+    try {
+      const res = await saveSlipHonorariumRange({ start, end });
+      if (!res.success) {
+        setSlipMsg({ type: "err", text: res.error || "Gagal menyimpan rentang slip gaji." });
+        return;
+      }
+      onSlipRangeSaved?.(res.range, res.usage);
+      setIsEditingSlip(false);
+      setSlipMsg({
+        type: "ok",
+        text: `Rentang nomor slip gaji diperbarui menjadi ${res.range.start}–${res.range.end} (${res.usage.remainingCount} slot tersedia).`,
+      });
+      router.refresh();
+    } catch (err: unknown) {
+      setSlipMsg({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal menyimpan rentang slip gaji.",
+      });
+    } finally {
+      setIsSavingSlip(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -174,8 +239,27 @@ export function KwitansiRangePanel({
     }
   };
 
+  const slipPct = slipUsage
+    ? slipUsage.capacity > 0
+      ? Math.min(100, Math.round((slipUsage.usedCount / slipUsage.capacity) * 100))
+      : 100
+    : 0;
+  const isSlipLow = slipUsage
+    ? !slipUsage.isExhausted && slipUsage.remainingCount <= Math.max(3, Math.ceil(slipUsage.capacity * 0.15))
+    : false;
+  const nextSlipPreview = slipUsage
+    ? slipUsage.nextSeq !== null
+      ? formatSlipHonorariumNumber(
+          slipUsage.nextSeq,
+          resolveSlipMonthKeyFromSeq(slipUsage.nextSeq, slipUsage.start),
+          "MTC"
+        )
+      : "KUOTA PENUH"
+    : null;
+
   return (
     <>
+      <div className={slipUsage ? "grid grid-cols-1 xl:grid-cols-2 gap-4" : ""}>
       <Card
         className={
           usage.isExhausted
@@ -373,6 +457,184 @@ export function KwitansiRangePanel({
           )}
         </CardContent>
       </Card>
+
+      {slipUsage && (
+        <Card
+          className={
+            slipUsage.isExhausted
+              ? "border-rose-300 bg-rose-50/60"
+              : isSlipLow
+                ? "border-amber-300 bg-amber-50/50"
+                : "border-teal-200 bg-teal-50/40"
+          }
+        >
+          <CardContent className="p-4 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                    slipUsage.isExhausted
+                      ? "bg-rose-100 text-rose-700"
+                      : isSlipLow
+                        ? "bg-amber-100 text-amber-700"
+                        : "bg-teal-100 text-teal-700"
+                  }`}
+                >
+                  {slipUsage.isExhausted ? (
+                    <AlertTriangle className="w-5 h-5" />
+                  ) : (
+                    <Hash className="w-5 h-5" />
+                  )}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Blok Nomor Slip Gaji / Honorarium: {slipUsage.start} – {slipUsage.end}
+                    </h3>
+                    <Badge
+                      variant="outline"
+                      className={
+                        slipUsage.isExhausted
+                          ? "bg-rose-100 text-rose-800 border-rose-300 text-[10px] font-bold"
+                          : isSlipLow
+                            ? "bg-amber-100 text-amber-800 border-amber-300 text-[10px] font-bold"
+                            : "bg-teal-100 text-teal-800 border-teal-200 text-[10px] font-bold"
+                      }
+                    >
+                      {slipUsage.isExhausted
+                        ? "Kuota Penuh"
+                        : `Sisa ${slipUsage.remainingCount} / ${slipUsage.capacity} slot`}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Format <span className="font-mono font-semibold text-slate-800">NNN/SH-SNT/MTC/ROMAWI/TAHUN</span> · Terpakai{" "}
+                    <span className="font-semibold text-slate-900">{slipUsage.usedCount}</span> dari{" "}
+                    <span className="font-semibold text-slate-900">{slipUsage.capacity}</span> nomor · Berikutnya:{" "}
+                    <span
+                      className={`font-mono font-bold ${
+                        slipUsage.isExhausted ? "text-rose-700" : "text-teal-700"
+                      }`}
+                    >
+                      {nextSlipPreview}
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              {canManage && !isEditingSlip && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleOpenSlipEdit}
+                    className="bg-white text-xs gap-1.5"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    <span>Ubah Rentang</span>
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="w-full bg-white/80 border border-slate-200/80 rounded-full h-2 overflow-hidden">
+              <div
+                className={`h-2 rounded-full transition-all ${
+                  slipUsage.isExhausted
+                    ? "bg-rose-600"
+                    : isSlipLow
+                      ? "bg-amber-500"
+                      : "bg-teal-600"
+                }`}
+                style={{ width: `${slipPct}%` }}
+              />
+            </div>
+
+            {isEditingSlip && (
+              <form
+                onSubmit={handleSaveSlip}
+                className="pt-2 border-t border-slate-200/80 flex flex-wrap items-end gap-3 text-xs"
+              >
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Nomor Awal</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99999}
+                    required
+                    value={slipStartInput}
+                    onChange={(e) => setSlipStartInput(e.target.value)}
+                    className="w-28 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Nomor Akhir</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99999}
+                    required
+                    value={slipEndInput}
+                    onChange={(e) => setSlipEndInput(e.target.value)}
+                    className="w-28 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono font-bold"
+                  />
+                </div>
+                <div className="text-[11px] text-slate-500 pb-1.5">
+                  Total slot:{" "}
+                  <span className="font-bold text-slate-800">
+                    {Math.max(
+                      0,
+                      (Number.parseInt(slipEndInput, 10) || 0) - (Number.parseInt(slipStartInput, 10) || 0) + 1
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 ml-auto">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setIsEditingSlip(false)}
+                    disabled={isSavingSlip}
+                    className="bg-white text-xs h-8"
+                  >
+                    <X className="w-3.5 h-3.5 mr-1" />
+                    Batal
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={isSavingSlip}
+                    className="bg-teal-700 hover:bg-teal-800 text-white text-xs h-8"
+                  >
+                    {isSavingSlip ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5 mr-1" />
+                    )}
+                    Simpan Rentang
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {slipMsg && (
+              <div
+                className={`text-xs px-3 py-2 rounded-md border flex items-center justify-between ${
+                  slipMsg.type === "ok"
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    : "bg-rose-50 text-rose-800 border-rose-200"
+                }`}
+              >
+                <span>{slipMsg.text}</span>
+                <button type="button" onClick={() => setSlipMsg(null)} className="ml-2 underline font-semibold">
+                  Tutup
+                </button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+      </div>
 
       {/* Modal Pratinjau Rapikan Urutan Tanggal */}
       {reorderPreview && (

@@ -36,7 +36,9 @@ import {
 } from "@/app/actions/snt-reports";
 import {
   DEFAULT_KWITANSI_BOOKING_RANGE,
+  DEFAULT_SLIP_HONORARIUM_RANGE,
   formatKwitansiNumber,
+  KwitansiBookingRange,
   KwitansiRangeUsage,
   resolveEntityCodeFromKop,
 } from "@/lib/snt-doc-numbering";
@@ -109,6 +111,7 @@ interface EvidenceDocsTabProps {
   fasilitators: SntFasilitatorRecord[];
   evidenceDrafts: Record<string, Record<string, unknown>>;
   kwitansiRangeUsage?: KwitansiRangeUsage;
+  slipHonorariumRange?: KwitansiBookingRange;
   onDraftSaved: (templateCode: string, periodKey: string, content: Record<string, unknown>) => void;
 }
 
@@ -128,12 +131,15 @@ export function EvidenceDocsTab({
   fasilitators,
   evidenceDrafts,
   kwitansiRangeUsage,
+  slipHonorariumRange,
   onDraftSaved,
 }: EvidenceDocsTabProps) {
   const { notify } = useToast();
   const { confirm } = useModal();
   const router = useRouter();
   const nextBookedSeq = kwitansiRangeUsage?.nextSeq ?? DEFAULT_KWITANSI_BOOKING_RANGE.start;
+  const activeSlipRange = slipHonorariumRange ?? DEFAULT_SLIP_HONORARIUM_RANGE;
+  const slipRangeStart = activeSlipRange.start;
 
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [sidebarGroup, setSidebarGroup] = useState<"ALL" | "A" | "B">("ALL");
@@ -929,6 +935,7 @@ export function EvidenceDocsTab({
           includeTandaTerima: a4IncludeTandaTerima,
           includeSlipGaji: a4IncludeSlipGaji,
           slipDisiapkanOleh: a4SlipDisiapkanOleh,
+          slipRangeStart,
           includeKwitansi: a4IncludeKwitansi,
           includeSignatures: a4IncludeSignatures,
           kwitansiTax: a4KwitansiTax,
@@ -986,6 +993,7 @@ export function EvidenceDocsTab({
             includeTandaTerima: a4IncludeTandaTerima,
             includeSlipGaji: a4IncludeSlipGaji,
             slipDisiapkanOleh: a4SlipDisiapkanOleh,
+            slipRangeStart,
             includeKwitansi: a4IncludeKwitansi,
             includeSignatures: a4IncludeSignatures,
             kwitansiTax: a4KwitansiTax,
@@ -1046,6 +1054,7 @@ export function EvidenceDocsTab({
           includeTandaTerima: a4IncludeTandaTerima,
           includeSlipGaji: a4IncludeSlipGaji,
           slipDisiapkanOleh: a4SlipDisiapkanOleh,
+          slipRangeStart,
           includeKwitansi: a4IncludeKwitansi,
           includeSignatures: a4IncludeSignatures,
           kwitansiTax: a4KwitansiTax,
@@ -1152,7 +1161,7 @@ export function EvidenceDocsTab({
           ? `Bantuan Sewa Rumah Fasilitator — ${targetLocs[0].label}`
           : "Bantuan Sewa Rumah Fasilitator — Per Lokasi SNT (6 Lokasi)";
       openHtmlWindow(
-        renderMultiBundleGenericEvidencePdfHtml(bundles, profile, title, fasilitators)
+        renderMultiBundleGenericEvidencePdfHtml(bundles, profile, title, fasilitators, slipRangeStart)
       );
       return;
     }
@@ -1181,6 +1190,7 @@ export function EvidenceDocsTab({
         profile,
         includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
         fasilitators,
+        slipRangeStart,
       });
       openHtmlWindow(html);
       return;
@@ -1207,6 +1217,7 @@ export function EvidenceDocsTab({
       includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
       prependPagesHtml,
       fasilitators,
+      slipRangeStart,
     });
     openHtmlWindow(html);
   };
@@ -2097,7 +2108,7 @@ export function EvidenceDocsTab({
                   <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-3 space-y-2 text-xs">
                     <div className="font-bold text-teal-950">Pengaturan Slip Honorarium (Pos A.4)</div>
                     <p className="text-[11px] text-teal-900/80">
-                      Nomor Dokumen Slip memakai format resmi <span className="font-mono font-semibold">NNN/SH-SNT/MTC/ROMAWI/2026</span> (rentang 47–71 untuk Korwil, Fasilitator &amp; Admin; Romawi mengikuti bulan slip).
+                      Nomor Dokumen Slip memakai format resmi <span className="font-mono font-semibold">NNN/SH-SNT/MTC/ROMAWI/2026</span> (rentang {activeSlipRange.start}–{activeSlipRange.end} untuk Korwil, Fasilitator &amp; Admin; Romawi mengikuti bulan slip).
                     </p>
                     <div>
                       <label className="block text-[11px] font-semibold text-teal-950 mb-1">
@@ -3058,7 +3069,7 @@ export function EvidenceDocsTab({
                           <span className="block text-[11px] font-normal text-teal-900/80 mt-0.5">
                             Nomor Dokumen Slip otomatis menggunakan format{" "}
                             <span className="font-mono font-semibold">NNN/SH-SNT/MTC/ROMAWI/2026</span>{" "}
-                            (rentang 47–71, Romawi mengikuti bulan slip).
+                            (rentang {activeSlipRange.start}–{activeSlipRange.end}, Romawi mengikuti bulan slip).
                           </span>
                         )}
                       </div>

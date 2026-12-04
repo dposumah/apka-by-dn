@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth-check";
 import { normalizeReceiptUrlList } from "@/lib/expense-receipts";
 import {
+  buildPersonnelSlipRegisterEntry,
   DocumentRegisterEntry,
   KWITANSI_BOOKING_END_KEY,
   KWITANSI_BOOKING_START_KEY,
@@ -17,6 +18,8 @@ import {
   planChronologicalKwitansiRenumber,
   resolveEntityCodeFromOwner,
   resolveOwnerNameFromEntity,
+  SLIP_HONORARIUM_END_KEY,
+  SLIP_HONORARIUM_START_KEY,
   SntDocKind,
   SntEntityCode,
   suggestEntityCodeForRabCode,
@@ -25,6 +28,7 @@ import {
   allocateNextSntDocNumber,
   getKwitansiBookingRange,
   getKwitansiBookingRangeUsage,
+  getSlipHonorariumRangeUsage,
 } from "@/lib/snt-doc-numbering-server";
 import {
   getDefaultSntReportProfile,
@@ -279,8 +283,11 @@ export async function getSntReportWorkspaceData() {
       ? { ...getDefaultSntReportProfile(), ...(profileDraft.content as Partial<SntReportProfile>) }
       : getDefaultSntReportProfile();
 
-  const { range: kwitansiBookingRange, usage: kwitansiRangeUsage } =
-    await getKwitansiBookingRangeUsage();
+  const [{ range: kwitansiBookingRange, usage: kwitansiRangeUsage }, { range: slipHonorariumRange, usage: slipRangeUsage }] =
+    await Promise.all([
+      getKwitansiBookingRangeUsage(),
+      getSlipHonorariumRangeUsage(),
+    ]);
 
   return JSON.parse(
     JSON.stringify({
@@ -293,6 +300,8 @@ export async function getSntReportWorkspaceData() {
       profile: savedProfile,
       kwitansiBookingRange,
       kwitansiRangeUsage,
+      slipHonorariumRange,
+      slipRangeUsage,
       drafts: drafts.map((d) => ({
         id: d.id,
         templateCode: d.templateCode,
@@ -1585,7 +1594,14 @@ export async function getDocumentRegisterData() {
   const userRole = String((session?.user as { role?: string } | undefined)?.role || "");
   const canManage = SNT_MANAGE_ROLES.includes(userRole as (typeof SNT_MANAGE_ROLES)[number]);
 
-  const [kwitansiList, invoiceList, notaExpenses] = await Promise.all([
+  const [
+    kwitansiList,
+    invoiceList,
+    notaExpenses,
+    slipExpenses,
+    { range: kwitansiBookingRange, usage: kwitansiRangeUsage },
+    { range: slipHonorariumRange, usage: slipRangeUsage },
+  ] = await Promise.all([
     prisma.kwitansiRecord.findMany({
       include: {
         expense: {
@@ -1647,6 +1663,26 @@ export async function getDocumentRegisterData() {
       },
       orderBy: { date: "desc" },
     }),
+    prisma.expenseRequest.findMany({
+      where: {
+        status: "APPROVED",
+        realizationType: "PELAPORAN",
+        rabItem: { code: { in: ["3", "4", "5", "A.3", "A.4", "A.5"] } },
+      },
+      select: {
+        id: true,
+        date: true,
+        amount: true,
+        description: true,
+        realizationType: true,
+        vendorReceiptNo: true,
+        rabItem: { select: { code: true, name: true } },
+        fasilitator: { select: { namaLengkap: true, lokasiSNT: true } },
+      },
+      orderBy: { date: "desc" },
+    }),
+    getKwitansiBookingRangeUsage(),
+    getSlipHonorariumRangeUsage(),
   ]);
 
   const entries: DocumentRegisterEntry[] = [];
@@ -1761,11 +1797,28 @@ export async function getDocumentRegisterData() {
     });
   }
 
+  const seenSlipNumbers = new Set<string>();
+  for (const exp of slipExpenses) {
+    const entry = buildPersonnelSlipRegisterEntry({
+      id: exp.id,
+      rabCode: exp.rabItem?.code,
+      rabName: exp.rabItem?.name,
+      realizationType: exp.realizationType,
+      description: exp.description,
+      tanggal: exp.date ? new Date(exp.date).toISOString().slice(0, 10) : "",
+      nominal: Number(exp.amount) || 0,
+      penerima: exp.fasilitator?.namaLengkap,
+      lokasi: exp.fasilitator?.lokasiSNT,
+      vendorReceiptNo: exp.vendorReceiptNo,
+      rangeStart: slipHonorariumRange.start,
+    });
+    if (!entry || seenSlipNumbers.has(entry.docNumber)) continue;
+    seenSlipNumbers.add(entry.docNumber);
+    entries.push(entry);
+  }
+
   // Urutkan terbaru ke terlama berdasarkan tanggal, lalu nomor dokumen
   entries.sort((a, b) => (b.tanggal || "").localeCompare(a.tanggal || "") || b.docNumber.localeCompare(a.docNumber));
-
-  const { range: kwitansiBookingRange, usage: kwitansiRangeUsage } =
-    await getKwitansiBookingRangeUsage();
 
   return JSON.parse(
     JSON.stringify({
@@ -1774,8 +1827,52 @@ export async function getDocumentRegisterData() {
       entries,
       kwitansiBookingRange,
       kwitansiRangeUsage,
+      slipHonorariumRange,
+      slipRangeUsage,
     })
   );
+}
+
+async function saveNumberRangeSettings(params: {
+  start: number;
+  end: number;
+  startKey: string;
+  endKey: string;
+  startLabel: string;
+  endLabel: string;
+}) {
+  const start = Math.floor(Number(params.start));
+  const end = Math.floor(Number(params.end));
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start || end > 99999) {
+    return {
+      ok: false as const,
+      error: "Rentang tidak valid. Nomor awal minimal 1 dan nomor akhir harus lebih besar atau sama dengan nomor awal.",
+    };
+  }
+
+  await prisma.$transaction([
+    prisma.appSetting.upsert({
+      where: { key: params.startKey },
+      update: { value: String(start), label: params.startLabel },
+      create: {
+        key: params.startKey,
+        value: String(start),
+        label: params.startLabel,
+      },
+    }),
+    prisma.appSetting.upsert({
+      where: { key: params.endKey },
+      update: { value: String(end), label: params.endLabel },
+      create: {
+        key: params.endKey,
+        value: String(end),
+        label: params.endLabel,
+      },
+    }),
+  ]);
+
+  return { ok: true as const };
 }
 
 /**
@@ -1786,36 +1883,17 @@ export async function saveKwitansiBookingRange(input: { start: number; end: numb
     const { error: authError } = await checkAuth(SNT_MANAGE_ROLES);
     if (authError) return { success: false as const, error: authError };
 
-    const start = Math.floor(Number(input.start));
-    const end = Math.floor(Number(input.end));
-
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start || end > 99999) {
-      return {
-        success: false as const,
-        error: "Rentang tidak valid. Nomor awal minimal 1 dan nomor akhir harus lebih besar atau sama dengan nomor awal.",
-      };
+    const saved = await saveNumberRangeSettings({
+      start: input.start,
+      end: input.end,
+      startKey: KWITANSI_BOOKING_START_KEY,
+      endKey: KWITANSI_BOOKING_END_KEY,
+      startLabel: "Nomor Awal Booking Kwitansi",
+      endLabel: "Nomor Akhir Booking Kwitansi",
+    });
+    if (!saved.ok) {
+      return { success: false as const, error: saved.error };
     }
-
-    await prisma.$transaction([
-      prisma.appSetting.upsert({
-        where: { key: KWITANSI_BOOKING_START_KEY },
-        update: { value: String(start), label: "Nomor Awal Booking Kwitansi" },
-        create: {
-          key: KWITANSI_BOOKING_START_KEY,
-          value: String(start),
-          label: "Nomor Awal Booking Kwitansi",
-        },
-      }),
-      prisma.appSetting.upsert({
-        where: { key: KWITANSI_BOOKING_END_KEY },
-        update: { value: String(end), label: "Nomor Akhir Booking Kwitansi" },
-        create: {
-          key: KWITANSI_BOOKING_END_KEY,
-          value: String(end),
-          label: "Nomor Akhir Booking Kwitansi",
-        },
-      }),
-    ]);
 
     const { range, usage } = await getKwitansiBookingRangeUsage();
     revalidateSntReportPaths();
@@ -1828,6 +1906,41 @@ export async function saveKwitansiBookingRange(input: { start: number; end: numb
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Gagal menyimpan rentang booking kwitansi";
     console.error("Error in saveKwitansiBookingRange:", err);
+    return { success: false as const, error: msg };
+  }
+}
+
+/**
+ * Menyimpan konfigurasi rentang nomor Slip Honorarium / Slip Gaji (default 47–71) ke AppSetting.
+ */
+export async function saveSlipHonorariumRange(input: { start: number; end: number }) {
+  try {
+    const { error: authError } = await checkAuth(SNT_MANAGE_ROLES);
+    if (authError) return { success: false as const, error: authError };
+
+    const saved = await saveNumberRangeSettings({
+      start: input.start,
+      end: input.end,
+      startKey: SLIP_HONORARIUM_START_KEY,
+      endKey: SLIP_HONORARIUM_END_KEY,
+      startLabel: "Nomor Awal Slip Honorarium / Gaji",
+      endLabel: "Nomor Akhir Slip Honorarium / Gaji",
+    });
+    if (!saved.ok) {
+      return { success: false as const, error: saved.error };
+    }
+
+    const { range, usage } = await getSlipHonorariumRangeUsage();
+    revalidateSntReportPaths();
+
+    return {
+      success: true as const,
+      range,
+      usage,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Gagal menyimpan rentang nomor slip gaji";
+    console.error("Error in saveSlipHonorariumRange:", err);
     return { success: false as const, error: msg };
   }
 }

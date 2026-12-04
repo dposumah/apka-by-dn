@@ -237,6 +237,7 @@ export interface MonthlyFacilitatorHonorPdfInput {
   includeIndividualKwitansi?: boolean;
   includeSlipGaji?: boolean;
   slipDisiapkanOleh?: string;
+  slipRangeStart?: number;
   includeKwitansi?: boolean;
   includeSignatures?: boolean;
   kwitansiTax?: KwitansiTaxConfig;
@@ -361,6 +362,7 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           locationIdOrLabel: r.locationId || r.lokasi,
           locationIndex: idx,
           tanggal: tanggalCetak,
+          rangeStart: input.slipRangeStart,
         });
         const frac = resolveRowBulanFraction(r);
         const bulanLabel = formatBulanFractionLabel(frac);
@@ -658,7 +660,8 @@ function buildGenericEvidencePages(
   draft: GenericEvidenceDraft,
   profile: SntReportProfile,
   includeKwitansiSlips: boolean,
-  fasilitators?: SntFasilitatorRecord[]
+  fasilitators?: SntFasilitatorRecord[],
+  slipRangeStart?: number
 ): string[] {
   const activeKop: KopSuratOption = draft.kopSurat || profile.kopSurat;
   const theme = resolveBrandKopTheme(activeKop, profile);
@@ -1189,6 +1192,7 @@ function buildGenericEvidencePages(
               periode: draft.periodeLabel,
               tanggal: it.tanggal || draft.tanggalDokumen,
               locationIndex: idx,
+              rangeStart: slipRangeStart,
             })
           : it.noDokumen ||
             draft.kuitansiNoPrefix ||
@@ -1623,13 +1627,22 @@ export function renderGenericEvidencePdfHtml(input: {
   includeKwitansiSlips: boolean;
   prependPagesHtml?: string[];
   fasilitators?: SntFasilitatorRecord[];
+  slipRangeStart?: number;
 }): string {
-  const { type, draft, profile, includeKwitansiSlips, prependPagesHtml, fasilitators } = input;
+  const { type, draft, profile, includeKwitansiSlips, prependPagesHtml, fasilitators, slipRangeStart } =
+    input;
   const slices = expandDraftIntoMonthlySlices(draft, draft.monthlyPrintFilter || "ALL");
   const allPages: string[] = [...(prependPagesHtml || [])];
   for (const slice of slices) {
     allPages.push(
-      ...buildGenericEvidencePages(type, slice, profile, includeKwitansiSlips, fasilitators)
+      ...buildGenericEvidencePages(
+        type,
+        slice,
+        profile,
+        includeKwitansiSlips,
+        fasilitators,
+        slipRangeStart
+      )
     );
   }
 
@@ -1656,7 +1669,8 @@ export function renderMultiBundleGenericEvidencePdfHtml(
   }>,
   profile: SntReportProfile,
   docTitle: string,
-  fasilitators?: SntFasilitatorRecord[]
+  fasilitators?: SntFasilitatorRecord[],
+  slipRangeStart?: number
 ): string {
   const allPages: string[] = [];
   for (const b of bundles) {
@@ -1666,7 +1680,14 @@ export function renderMultiBundleGenericEvidencePdfHtml(
     const slices = expandDraftIntoMonthlySlices(b.draft, b.draft.monthlyPrintFilter || "ALL");
     for (const slice of slices) {
       allPages.push(
-        ...buildGenericEvidencePages(b.type, slice, profile, b.includeKwitansiSlips, fasilitators)
+        ...buildGenericEvidencePages(
+          b.type,
+          slice,
+          profile,
+          b.includeKwitansiSlips,
+          fasilitators,
+          slipRangeStart
+        )
       );
     }
   }
