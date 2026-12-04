@@ -43,13 +43,17 @@ import {
   resolveEntityCodeFromKop,
 } from "@/lib/snt-doc-numbering";
 import {
+  BastBarangDraft,
+  BastBarangMode,
   buildMonthlyFacilitatorHonorReceipt,
   buildMonthlyRabUnitHonorReceipt,
   DEFAULT_SNT_ADMIN_PROFILE,
   DEFAULT_SNT_KORWIL_PROFILE,
   EvidenceLineItem,
+  extractRecipientFromUraian,
   GenericEvidenceDraft,
   getDefaultA4MonthFraction,
+  getDefaultBastHddDraft,
   getDefaultSewaRumahDraft,
   getMonthLabelId,
   HonorPricingMode,
@@ -57,6 +61,7 @@ import {
   matchWilayah2LocationId,
   MonthlyHonorReceiptRow,
   MonthlyPrintFilter,
+  pickPrimaryWilayah2Facilitator,
   RecipientMode,
   SewaRumahContractDraft,
   SNT_HONOR_MONTH_OPTIONS,
@@ -68,6 +73,7 @@ import {
   buildTahap1RabPosDraft,
   getRabPosMeta,
   isKorwilRealExpensePos,
+  isWilayah2ExclusiveRabCode,
   RAB_POS_CATALOG,
   RabPosCode,
 } from "@/lib/snt-rab-pos-catalog";
@@ -81,9 +87,11 @@ import {
 } from "@/lib/snt-brand-kop";
 import { KwitansiTaxControls } from "@/components/snt/KwitansiTaxControls";
 import {
+  buildBastHddPagesHtml,
   buildSewaRumahContractPageHtml,
   getRoboticPackageKeyForRabCode,
   RE_PACKAGE_INVOICE_PRESETS,
+  renderBastHddPdfHtml,
   renderGenericEvidencePdfHtml,
   renderMonthlyFacilitatorHonorPdfHtml,
   renderMultiBundleGenericEvidencePdfHtml,
@@ -101,6 +109,7 @@ import {
   SntRekapRecord,
   SntReportProfile,
 } from "@/lib/snt-report-templates";
+import { detectSntLocationLabel, formatBkuAlignedUraian } from "@/lib/snt-rab-scope";
 
 interface EvidenceDocsTabProps {
   activeRabCode: RabPosCode;
@@ -142,7 +151,7 @@ export function EvidenceDocsTab({
   const slipRangeStart = activeSlipRange.start;
 
   const [sidebarSearch, setSidebarSearch] = useState("");
-  const [sidebarGroup, setSidebarGroup] = useState<"ALL" | "A" | "B">("ALL");
+  const [sidebarGroup, setSidebarGroup] = useState<"ALL" | "W2_18" | "A" | "B">("W2_18");
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingTax, setIsSyncingTax] = useState(false);
   const [recordingId, setRecordingId] = useState<string | null>(null);
@@ -187,6 +196,23 @@ export function EvidenceDocsTab({
   const [sewaIncludeKontrak, setSewaIncludeKontrak] = useState<boolean>(true);
   const [sewaLocationFilter, setSewaLocationFilter] = useState<string>("SPLIT_ALL_LOCATIONS");
   const [pindahFasilFilter, setPindahFasilFilter] = useState<string>("SPLIT_ALL_FASIL");
+  const [hddIncludeBast, setHddIncludeBast] = useState<boolean>(true);
+  const [hddBastDraft, setHddBastDraft] = useState<BastBarangDraft>(() => {
+    const base = getDefaultBastHddDraft(fasilitators);
+    const saved = evidenceDrafts["EVIDENCE_BAST_7C"] as Partial<BastBarangDraft> | undefined;
+    if (!saved || typeof saved !== "object") return base;
+    return {
+      ...base,
+      ...saved,
+      items:
+        Array.isArray(saved.items) && saved.items.length > 0
+          ? saved.items.map((it, idx) => ({
+              ...(base.items[idx] || base.items[0]),
+              ...it,
+            }))
+          : base.items,
+    };
+  });
   const [sewaDraftsByLoc, setSewaDraftsByLoc] = useState<Record<string, SewaRumahContractDraft>>(() => {
     const savedByLoc = evidenceDrafts["EVIDENCE_SEWA_RUMAH_BY_LOC"] as
       | Record<string, Partial<SewaRumahContractDraft>>
@@ -197,21 +223,37 @@ export function EvidenceDocsTab({
     const base = getDefaultSewaRumahDraft();
     const map: Record<string, SewaRumahContractDraft> = {};
     SNT_WILAYAH_2_LOCATIONS.forEach((loc, idx) => {
-      const matchedFasil = fasilitators.find(
-        (f) => matchWilayah2LocationId(f.lokasiSNT) === loc.id
-      );
+      const matchedFasil = pickPrimaryWilayah2Facilitator(fasilitators, loc.id);
       const fromSaved = savedByLoc?.[loc.id];
       const fromLegacy =
         legacySaved && matchWilayah2LocationId(legacySaved.lokasiSnt) === loc.id
           ? legacySaved
           : undefined;
+      const savedHasTtd = Boolean(
+        fromSaved?.namaFasilitator &&
+          fasilitators.some(
+            (f) =>
+              f.namaLengkap === fromSaved.namaFasilitator &&
+              Boolean(f.ttdUrl && f.ttdUrl.trim())
+          )
+      );
+      const resolvedFasilName = savedHasTtd
+        ? fromSaved?.namaFasilitator || matchedFasil?.namaLengkap || ""
+        : matchedFasil?.namaLengkap || fromSaved?.namaFasilitator || "";
+      const resolvedSewaRecMode: RecipientMode =
+        fromSaved?.recipientMode && fromSaved.recipientMode !== "BLANK"
+          ? fromSaved.recipientMode
+          : resolvedFasilName || fromSaved?.namaPemilik
+            ? "MANUAL"
+            : "BLANK";
       map[loc.id] = {
         ...base,
         lokasiSnt: loc.label,
         nomorKontrak: `PKS-SEWA/SNT-W2/2026/${String(idx + 1).padStart(3, "0")}`,
-        namaFasilitator: matchedFasil?.namaLengkap || "",
         ...(fromLegacy || {}),
         ...(fromSaved || {}),
+        namaFasilitator: resolvedFasilName,
+        recipientMode: resolvedSewaRecMode,
       };
     });
     return map;
@@ -356,6 +398,21 @@ export function EvidenceDocsTab({
             penerima: isBlank(it.penerima) ? mergedDraft.slipNamaPenerima || "" : it.penerima,
           }));
         }
+        if (meta.code === "3b") {
+          const allEmptyPenerima = mergedDraft.items.every((it) => isBlank(it.penerima));
+          if (mergedDraft.recipientMode === "BLANK" && allEmptyPenerima) {
+            mergedDraft.recipientMode = "MANUAL";
+          }
+          mergedDraft.items = mergedDraft.items.map((it) => {
+            if (!isBlank(it.penerima)) return it;
+            const locId = matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
+            const fasil = locId ? pickPrimaryWilayah2Facilitator(fasilitators, locId) : undefined;
+            return {
+              ...it,
+              penerima: fasil?.namaLengkap || it.penerima || "",
+            };
+          });
+        }
         // Auto-upgrade nomor kwitansi format garis miring lama atau nomor pratinjau lama (< 20) ke rentang booking aktif
         const isLegacyDraftKwtNo = (docNo?: string) => {
           const s = (docNo || "").trim();
@@ -374,7 +431,22 @@ export function EvidenceDocsTab({
         );
         map[meta.code] = mergedDraft;
       } else {
-        map[meta.code] = defaultWithReal;
+        if (meta.code === "3b") {
+          map[meta.code] = {
+            ...defaultWithReal,
+            recipientMode: "MANUAL",
+            items: defaultWithReal.items.map((it) => {
+              const locId = matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
+              const fasil = locId ? pickPrimaryWilayah2Facilitator(fasilitators, locId) : undefined;
+              return {
+                ...it,
+                penerima: it.penerima || fasil?.namaLengkap || "",
+              };
+            }),
+          };
+        } else {
+          map[meta.code] = defaultWithReal;
+        }
       }
     }
     return map;
@@ -395,7 +467,8 @@ export function EvidenceDocsTab({
   const filteredCatalog = useMemo(() => {
     const q = sidebarSearch.trim().toLowerCase();
     return RAB_POS_CATALOG.filter((m) => {
-      if (sidebarGroup !== "ALL" && m.group !== sidebarGroup) return false;
+      if (sidebarGroup === "W2_18" && !isWilayah2ExclusiveRabCode(m.code)) return false;
+      if ((sidebarGroup === "A" || sidebarGroup === "B") && m.group !== sidebarGroup) return false;
       if (!q) return true;
       return (
         m.displayCode.toLowerCase().includes(q) ||
@@ -844,6 +917,20 @@ export function EvidenceDocsTab({
         );
       }
 
+      if (activeRabCode === "7c") {
+        await saveSntReportDraft({
+          templateCode: "EVIDENCE_BAST_7C",
+          periodKey: "DEFAULT",
+          title: "BAST Penyimpanan Hardisk Eksternal 1 TB (Pos B.7c)",
+          content: hddBastDraft as unknown as Record<string, unknown>,
+        });
+        onDraftSaved(
+          "EVIDENCE_BAST_7C",
+          "DEFAULT",
+          hddBastDraft as unknown as Record<string, unknown>
+        );
+      }
+
       const templateCode = `EVIDENCE_RAB_${activeRabCode}`;
       const content = currentDraft as unknown as Record<string, unknown>;
       const res = await saveSntReportDraft({
@@ -1078,7 +1165,8 @@ export function EvidenceDocsTab({
       Boolean(currentDraft.includeSlipGaji) ||
       Boolean(currentDraft.includeKwitansi) ||
       Boolean(currentDraft.includeReceiptAttachments && activeReceiptUrls.length > 0) ||
-      (activeRabCode === "3b" && sewaIncludeKontrak);
+      (activeRabCode === "3b" && sewaIncludeKontrak) ||
+      (activeRabCode === "7c" && hddIncludeBast);
 
     if (!anyDocChecked) {
       setBanner({
@@ -1123,28 +1211,49 @@ export function EvidenceDocsTab({
 
       const bundles = targetLocs.map((loc) => {
         const locItems = currentDraft.items.filter(
-          (it) => matchWilayah2LocationId(it.lokasi) === loc.id
+          (it) =>
+            (matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian)) === loc.id
         );
+        const fallbackFasil = pickPrimaryWilayah2Facilitator(fasilitators, loc.id);
         const locSewa = sewaDraftsByLoc[loc.id] || {
           ...getDefaultSewaRumahDraft(),
           lokasiSnt: loc.label,
+          namaFasilitator: fallbackFasil?.namaLengkap || "",
         };
+        const effectiveFasil = locSewa.namaFasilitator?.trim() || fallbackFasil?.namaLengkap || "";
         const itemsWithOwner = locItems.map((it) => ({
           ...it,
-          penerima: it.penerima || locSewa.namaPemilik || "",
+          lokasi: it.lokasi && it.lokasi !== "Wilayah 2" ? it.lokasi : loc.label,
+          penerima: it.penerima?.trim() || locSewa.namaPemilik?.trim() || effectiveFasil || "",
         }));
+        const hasAnyNamedRecipient = itemsWithOwner.some((it) => Boolean(it.penerima?.trim()));
+        const effectiveRecMode: RecipientMode =
+          currentDraft.recipientMode === "MANUAL" ||
+          (hasAnyNamedRecipient && currentDraft.recipientMode !== "BLANK")
+            ? "MANUAL"
+            : currentDraft.recipientMode;
+        const effectiveTandaTerimaPenerima =
+          targetLocs.length === 1 && currentDraft.tandaTerimaPenerima?.trim()
+            ? currentDraft.tandaTerimaPenerima
+            : undefined;
         return {
           type: activeMeta.pdfDocType,
           draft: {
             ...currentDraft,
-            judulDokumen: `Bantuan Sewa Rumah / Kost Fasilitator — ${loc.label}`,
+            recipientMode: effectiveRecMode,
+            tandaTerimaPenerima: effectiveTandaTerimaPenerima,
+            judulDokumen: `Bantuan Sewa Rumah / Kost Fasilitator — ${loc.label}${effectiveFasil ? ` (${effectiveFasil})` : ""}`,
             items: itemsWithOwner,
           },
           includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
           prependPagesHtml: sewaIncludeKontrak
             ? [
                 buildSewaRumahContractPageHtml(
-                  { ...locSewa, recipientMode: currentDraft.recipientMode },
+                  {
+                    ...locSewa,
+                    namaFasilitator: effectiveFasil,
+                    recipientMode: locSewa.namaPemilik?.trim() ? "MANUAL" : effectiveRecMode,
+                  },
                   profile,
                   {
                     fasilitators,
@@ -1196,26 +1305,74 @@ export function EvidenceDocsTab({
       return;
     }
 
+    const effectiveCombinedDraft: GenericEvidenceDraft =
+      activeRabCode === "3b"
+        ? {
+            ...currentDraft,
+            items: currentDraft.items.map((it) => {
+              const locId =
+                matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
+              const locSewa = locId ? sewaDraftsByLoc[locId] : undefined;
+              const fallbackFasil = locId
+                ? pickPrimaryWilayah2Facilitator(fasilitators, locId)?.namaLengkap
+                : "";
+              return {
+                ...it,
+                penerima:
+                  it.penerima?.trim() ||
+                  locSewa?.namaPemilik?.trim() ||
+                  locSewa?.namaFasilitator?.trim() ||
+                  fallbackFasil ||
+                  "",
+              };
+            }),
+          }
+        : currentDraft;
+
     const prependPagesHtml =
       activeRabCode === "3b" && sewaIncludeKontrak
-        ? [
-            buildSewaRumahContractPageHtml(
-              { ...activeSewaDraft, recipientMode: currentDraft.recipientMode },
+        ? SNT_WILAYAH_2_LOCATIONS.map((loc) => {
+            const fallbackFasil = pickPrimaryWilayah2Facilitator(fasilitators, loc.id)?.namaLengkap || "";
+            const locSewa = sewaDraftsByLoc[loc.id] || {
+              ...getDefaultSewaRumahDraft(),
+              lokasiSnt: loc.label,
+              namaFasilitator: fallbackFasil,
+            };
+            const effectiveFasil = locSewa.namaFasilitator?.trim() || fallbackFasil;
+            return buildSewaRumahContractPageHtml(
+              {
+                ...locSewa,
+                namaFasilitator: effectiveFasil,
+                recipientMode: locSewa.namaPemilik?.trim()
+                  ? "MANUAL"
+                  : currentDraft.recipientMode,
+              },
               profile,
               {
                 fasilitators,
                 includeSignatures: currentDraft.includeSignatures !== false,
               }
-            ),
-          ]
+            );
+          })
+        : undefined;
+
+    const appendPagesHtml =
+      activeRabCode === "7c" && hddIncludeBast
+        ? buildBastHddPagesHtml(hddBastDraft, profile, {
+            kopSurat: currentDraft.kopSurat,
+            showRabCode: currentDraft.showRabCode,
+            fasilitators,
+            includeSignatures: currentDraft.includeSignatures !== false,
+          })
         : undefined;
 
     const html = renderGenericEvidencePdfHtml({
       type: activeMeta.pdfDocType,
-      draft: currentDraft,
+      draft: effectiveCombinedDraft,
       profile,
       includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
       prependPagesHtml,
+      appendPagesHtml,
       fasilitators,
       slipRangeStart,
     });
@@ -1265,12 +1422,34 @@ export function EvidenceDocsTab({
     }
     const pulled: EvidenceLineItem[] = list.map((exp) => {
       const d = exp.date || exp.createdAt;
+      const detectedLok =
+        detectSntLocationLabel({
+          explicitLokasi: exp.lokasiSnt,
+          fasilitatorLokasi: exp.fasilitator?.lokasiSNT,
+          description: exp.description,
+        }) ||
+        exp.fasilitator?.lokasiSNT ||
+        "Wilayah 2";
+      const locId = matchWilayah2LocationId(detectedLok);
+      const extractedAn = extractRecipientFromUraian(exp.description);
+      const fallbackSewaRec =
+        activeRabCode === "3b" && locId
+          ? sewaDraftsByLoc[locId]?.namaPemilik?.trim() ||
+            sewaDraftsByLoc[locId]?.namaFasilitator?.trim() ||
+            pickPrimaryWilayah2Facilitator(fasilitators, locId)?.namaLengkap ||
+            ""
+          : "";
       return {
         id: `db-${exp.id}`,
         tanggal: d ? new Date(d).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
-        lokasi: exp.fasilitator?.lokasiSNT || "Wilayah 2",
+        lokasi: detectedLok,
         uraian: exp.description || activeMeta.shortTitle,
-        penerima: exp.fasilitator?.namaLengkap || currentDraft.slipNamaPenerima || "",
+        penerima:
+          exp.fasilitator?.namaLengkap ||
+          extractedAn ||
+          fallbackSewaRec ||
+          currentDraft.slipNamaPenerima ||
+          "",
         volume: 1,
         satuan: "paket",
         hargaSatuan: Number(exp.amount) || 0,
@@ -1278,7 +1457,12 @@ export function EvidenceDocsTab({
         receiptUrls: getExpenseReceiptUrls(exp),
       };
     });
-    updateCurrentDraft((p) => ({ ...p, items: pulled }));
+    const hasPulledRecipient = pulled.some((it) => Boolean(it.penerima?.trim()));
+    updateCurrentDraft((p) => ({
+      ...p,
+      items: pulled,
+      recipientMode: hasPulledRecipient ? "MANUAL" : p.recipientMode,
+    }));
     setBanner({
       type: "ok",
       text: `Berhasil menarik ${pulled.length} entri PELAPORAN dari DB Pos ${activeMeta.displayCode} (transaksi Real tidak terpengaruh).`,
@@ -1309,6 +1493,11 @@ export function EvidenceDocsTab({
     if (currentDraft.includeDaftarTandaTerima) arr.push("Tanda Terima");
     if (currentDraft.includeSlipGaji) arr.push("Slip Gaji");
     if (currentDraft.includeKwitansi) arr.push("Kwitansi");
+    if (activeRabCode === "7c" && hddIncludeBast) {
+      arr.push(
+        hddBastDraft.bastMode === "PER_LOKASI_FASIL" ? "BAST (6 Lokasi)" : "BAST Barang"
+      );
+    }
     if (currentDraft.includeReceiptAttachments && activeReceiptUrls.length > 0) {
       arr.push(`Lampiran Receipt (${activeReceiptUrls.length})`);
     }
@@ -1363,6 +1552,11 @@ export function EvidenceDocsTab({
         <div className="flex items-center justify-between gap-2 mt-1">
           <span className="text-[10px] text-slate-500 truncate">{meta.rabFormula}</span>
           <div className="flex items-center gap-1 shrink-0">
+            {!isWilayah2ExclusiveRabCode(meta.code) && (
+              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                Pusat
+              </span>
+            )}
             {pelaporanSum > 0 && (
               <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
                 SPJ {Math.round((pelaporanSum / Math.max(1, meta.rabBudget)) * 100)}%
@@ -1402,16 +1596,17 @@ export function EvidenceDocsTab({
           <div className="flex gap-1">
             {(
               [
+                { id: "W2_18", label: "Wilayah 2 (18)" },
                 { id: "ALL", label: `Semua (${RAB_POS_CATALOG.length})` },
-                { id: "A", label: "A. Personel (5)" },
-                { id: "B", label: "B. Nonpersonel (18)" },
+                { id: "A", label: "A (5)" },
+                { id: "B", label: "B (18)" },
               ] as const
             ).map((f) => (
               <button
                 key={f.id}
                 type="button"
                 onClick={() => setSidebarGroup(f.id)}
-                className={`flex-1 py-1 px-2 rounded-md text-[11px] font-semibold transition-colors ${
+                className={`flex-1 py-1 px-1.5 rounded-md text-[11px] font-semibold transition-colors ${
                   sidebarGroup === f.id
                     ? "bg-slate-900 text-white"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
@@ -1639,6 +1834,24 @@ export function EvidenceDocsTab({
                       className="accent-white"
                     />
                     <span>Kontrak Sewa</span>
+                  </label>
+                )}
+
+                {activeRabCode === "7c" && (
+                  <label
+                    className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer transition-all ${
+                      hddIncludeBast
+                        ? "bg-indigo-700 text-white border-indigo-800 font-bold shadow-xs"
+                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50 font-medium"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={hddIncludeBast}
+                      onChange={(e) => setHddIncludeBast(e.target.checked)}
+                      className="accent-white"
+                    />
+                    <span>BAST Barang</span>
                   </label>
                 )}
 
@@ -2297,7 +2510,10 @@ export function EvidenceDocsTab({
                                 a4PendingRows.map(({ row, rec }) => ({
                                   localRecordKey: rec.localKey,
                                   date: a4TanggalCetak,
-                                  description: `Honorarium Fasilitator ${row.lokasi} (${row.nama || "Fasilitator SNT"}) - ${getMonthLabelId(a4Month)}`,
+                                  description: formatBkuAlignedUraian(
+                                    `Honorarium Fasilitator KKA & Robotika ${row.lokasi} bulan ${getMonthLabelId(a4Month)}`,
+                                    row.nama || ""
+                                  ),
                                   amount: Number(row.totalHonor) || 0,
                                   dedupeTokens: [row.lokasi, getMonthLabelId(a4Month)],
                                 })),
@@ -2885,20 +3101,34 @@ export function EvidenceDocsTab({
                       >
                         Gabungan 6 Lokasi
                       </button>
-                      {SNT_WILAYAH_2_LOCATIONS.map((loc) => (
-                        <button
-                          key={loc.id}
-                          type="button"
-                          onClick={() => setSewaLocationFilter(loc.id)}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
-                            sewaLocationFilter === loc.id
-                              ? "bg-slate-900 text-white border-slate-900"
-                              : "bg-white text-slate-700 border-slate-200 hover:bg-indigo-50"
-                          }`}
-                        >
-                          {loc.label}
-                        </button>
-                      ))}
+                      {SNT_WILAYAH_2_LOCATIONS.map((loc) => {
+                        const locSewa = sewaDraftsByLoc[loc.id];
+                        const fasilLabel =
+                          locSewa?.namaPemilik?.trim() || locSewa?.namaFasilitator?.trim() || "";
+                        return (
+                          <button
+                            key={loc.id}
+                            type="button"
+                            onClick={() => setSewaLocationFilter(loc.id)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors text-left ${
+                              sewaLocationFilter === loc.id
+                                ? "bg-slate-900 text-white border-slate-900"
+                                : "bg-white text-slate-700 border-slate-200 hover:bg-indigo-50"
+                            }`}
+                          >
+                            <span>{loc.label}</span>
+                            {fasilLabel ? (
+                              <span
+                                className={`block text-[10px] font-normal ${
+                                  sewaLocationFilter === loc.id ? "text-indigo-200" : "text-slate-500"
+                                }`}
+                              >
+                                {fasilLabel}
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -3055,6 +3285,256 @@ export function EvidenceDocsTab({
                           />
                         </div>
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Form Khusus Berita Acara Serah Terima (BAST) Hardisk Eksternal 1 TB — Pos B.7c */}
+                {activeRabCode === "7c" && hddIncludeBast && (
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold text-indigo-950 flex items-center gap-1.5">
+                        <FileText className="w-3.5 h-3.5" /> Berita Acara Serah Terima (BAST) — Hardisk Eksternal 1 TB (Pos B.7c)
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setHddBastDraft(getDefaultBastHddDraft(fasilitators))}
+                          className="h-7 px-2 text-[11px] bg-white gap-1"
+                        >
+                          <RotateCcw className="w-3 h-3" /> Reset BAST
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            openHtmlWindow(
+                              renderBastHddPdfHtml({
+                                draft: hddBastDraft,
+                                profile,
+                                kopSurat: currentDraft.kopSurat,
+                                showRabCode: currentDraft.showRabCode,
+                                fasilitators,
+                                includeSignatures: currentDraft.includeSignatures !== false,
+                              })
+                            )
+                          }
+                          className="h-7 px-2.5 text-[11px] bg-indigo-700 hover:bg-indigo-800 text-white gap-1"
+                        >
+                          <Printer className="w-3 h-3" /> Cetak BAST Saja
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Switch Mode BAST: Gabungan Pengadaan vs Distribusi Per Lokasi SNT */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          {
+                            id: "GABUNGAN_PENGADAAN" as BastBarangMode,
+                            label: "BAST Gabungan Pengadaan (1 Lembar · 6 Unit)",
+                          },
+                          {
+                            id: "PER_LOKASI_FASIL" as BastBarangMode,
+                            label: "BAST Distribusi Per Lokasi SNT (6 Lembar · Per Fasilitator)",
+                          },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            setHddBastDraft((prev) => ({ ...prev, bastMode: m.id }))
+                          }
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                            hddBastDraft.bastMode === m.id
+                              ? "bg-indigo-700 text-white border-indigo-800"
+                              : "bg-white text-slate-700 border-indigo-200 hover:bg-indigo-100"
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Nomor BAST</label>
+                        <Input
+                          value={hddBastDraft.nomorBast}
+                          onChange={(e) =>
+                            setHddBastDraft((p) => ({ ...p, nomorBast: e.target.value }))
+                          }
+                          className="h-8 text-xs bg-white font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Tanggal BAST</label>
+                        <Input
+                          type="date"
+                          value={hddBastDraft.tanggalBast}
+                          onChange={(e) =>
+                            setHddBastDraft((p) => ({ ...p, tanggalBast: e.target.value }))
+                          }
+                          className="h-8 text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Tempat Penandatanganan</label>
+                        <Input
+                          value={hddBastDraft.tempatBast}
+                          onChange={(e) =>
+                            setHddBastDraft((p) => ({ ...p, tempatBast: e.target.value }))
+                          }
+                          className="h-8 text-xs bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                          {hddBastDraft.bastMode === "PER_LOKASI_FASIL"
+                            ? "Pihak Pertama (Korwil — Menyerahkan)"
+                            : "Pihak Pertama (Penyedia — Menyerahkan)"}
+                        </label>
+                        <Input
+                          value={
+                            hddBastDraft.bastMode === "PER_LOKASI_FASIL"
+                              ? hddBastDraft.pihakKeduaNama
+                              : hddBastDraft.pihakPertamaNama
+                          }
+                          onChange={(e) =>
+                            setHddBastDraft((p) =>
+                              p.bastMode === "PER_LOKASI_FASIL"
+                                ? { ...p, pihakKeduaNama: e.target.value }
+                                : { ...p, pihakPertamaNama: e.target.value }
+                            )
+                          }
+                          className="h-8 text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                          {hddBastDraft.bastMode === "PER_LOKASI_FASIL"
+                            ? "Jabatan Pihak Pertama"
+                            : "Pihak Kedua (Pelaksana — Menerima)"}
+                        </label>
+                        <Input
+                          value={
+                            hddBastDraft.bastMode === "PER_LOKASI_FASIL"
+                              ? hddBastDraft.pihakKeduaJabatan
+                              : hddBastDraft.pihakKeduaNama
+                          }
+                          onChange={(e) =>
+                            setHddBastDraft((p) =>
+                              p.bastMode === "PER_LOKASI_FASIL"
+                                ? { ...p, pihakKeduaJabatan: e.target.value }
+                                : { ...p, pihakKeduaNama: e.target.value }
+                            )
+                          }
+                          className="h-8 text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                          Mengetahui (Ketua Tim Pelaksana)
+                        </label>
+                        <Input
+                          value={hddBastDraft.mengetahuiNama}
+                          onChange={(e) =>
+                            setHddBastDraft((p) => ({ ...p, mengetahuiNama: e.target.value }))
+                          }
+                          placeholder="Kosongkan untuk garis titik-titik..."
+                          className="h-8 text-xs bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Tabel Rincian 6 Unit Hardisk Eksternal 1 TB */}
+                    <div className="overflow-x-auto rounded border border-indigo-200 bg-white">
+                      <table className="w-full text-[11px] border-collapse">
+                        <thead>
+                          <tr className="bg-indigo-100/70 text-indigo-950 border-b border-indigo-200">
+                            <th className="py-1.5 px-2 text-center w-8">No</th>
+                            <th className="py-1.5 px-2 text-left">Lokasi SNT</th>
+                            <th className="py-1.5 px-2 text-left">Fasilitator / PIC</th>
+                            <th className="py-1.5 px-2 text-left">Spesifikasi</th>
+                            <th className="py-1.5 px-2 text-left w-28">No. Seri (S/N)</th>
+                            <th className="py-1.5 px-2 text-left w-28">Kondisi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {hddBastDraft.items.map((bItem, bIdx) => (
+                            <tr key={bItem.id}>
+                              <td className="py-1 px-2 text-center font-semibold text-slate-500">
+                                {bIdx + 1}
+                              </td>
+                              <td className="py-1 px-2 font-semibold text-slate-800 whitespace-nowrap">
+                                {bItem.lokasi}
+                              </td>
+                              <td className="py-1 px-1.5">
+                                <Input
+                                  value={bItem.penerimaLokasi}
+                                  onChange={(e) =>
+                                    setHddBastDraft((p) => ({
+                                      ...p,
+                                      items: p.items.map((x, xi) =>
+                                        xi === bIdx ? { ...x, penerimaLokasi: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  placeholder="Nama fasilitator..."
+                                  className="h-7 text-[11px] bg-white"
+                                />
+                              </td>
+                              <td className="py-1 px-1.5">
+                                <Input
+                                  value={bItem.spesifikasi}
+                                  onChange={(e) =>
+                                    setHddBastDraft((p) => ({
+                                      ...p,
+                                      items: p.items.map((x, xi) =>
+                                        xi === bIdx ? { ...x, spesifikasi: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  className="h-7 text-[11px] bg-white"
+                                />
+                              </td>
+                              <td className="py-1 px-1.5">
+                                <Input
+                                  value={bItem.nomorSeri}
+                                  onChange={(e) =>
+                                    setHddBastDraft((p) => ({
+                                      ...p,
+                                      items: p.items.map((x, xi) =>
+                                        xi === bIdx ? { ...x, nomorSeri: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  placeholder="Opsional S/N"
+                                  className="h-7 text-[11px] bg-white font-mono"
+                                />
+                              </td>
+                              <td className="py-1 px-1.5">
+                                <Input
+                                  value={bItem.kondisi}
+                                  onChange={(e) =>
+                                    setHddBastDraft((p) => ({
+                                      ...p,
+                                      items: p.items.map((x, xi) =>
+                                        xi === bIdx ? { ...x, kondisi: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  className="h-7 text-[11px] bg-white"
+                                />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 )}
@@ -3706,7 +4186,7 @@ export function EvidenceDocsTab({
                               genericPendingRows.map(({ it, desc, rec }) => ({
                                 localRecordKey: rec.localKey,
                                 date: it.tanggal || currentDraft.tanggalDokumen,
-                                description: desc,
+                                description: formatBkuAlignedUraian(desc, it.penerima),
                                 amount: Number(it.nominal) || 0,
                               })),
                               `${genericPendingRows.length} baris Pos ${activeMeta.displayCode}`

@@ -237,6 +237,49 @@ export function matchWilayah2LocationId(rawLokasi?: string | null): string | nul
   return null;
 }
 
+const CANONICAL_PRIMARY_FASIL_KEYWORDS: Record<string, string[]> = {
+  "buton-tengah": ["muliyadi"],
+  tidore: ["hanifudin", "agung ramadhan"],
+  kupang: ["almido"],
+  tebo: ["cahyana"],
+  tanjabtim: ["chindra"],
+  "minahasa-utara": ["rocky", "riva"],
+};
+
+/**
+ * Memilih fasilitator utama Wilayah 2 untuk suatu lokasi SNT, memprioritaskan
+ * fasilitator utama yang memiliki TTD digital dan sesuai penugasan aktif Wilayah 2.
+ */
+export function pickPrimaryWilayah2Facilitator(
+  fasilitators: SntFasilitatorRecord[],
+  locationId: string
+): SntFasilitatorRecord | undefined {
+  const inLoc = (fasilitators || []).filter(
+    (f) => matchWilayah2LocationId(f.lokasiSNT) === locationId
+  );
+  if (inLoc.length === 0) return undefined;
+  const activePool = inLoc.filter((f) => f.isActive !== false);
+  const candidates = activePool.length > 0 ? activePool : inLoc;
+  const preferred = CANONICAL_PRIMARY_FASIL_KEYWORDS[locationId] || [];
+
+  const scoreOf = (f: SntFasilitatorRecord): number => {
+    const nameLower = (f.namaLengkap || "").toLowerCase();
+    const prefIdx = preferred.findIndex((kw) => nameLower.includes(kw));
+    const prefScore = prefIdx >= 0 ? (10 - prefIdx) * 100 : 0;
+    const ttdScore = f.ttdUrl && f.ttdUrl.trim() ? 20 : 0;
+    return prefScore + ttdScore;
+  };
+
+  return [...candidates].sort((a, b) => {
+    const diff = scoreOf(b) - scoreOf(a);
+    if (diff !== 0) return diff;
+    return (a.namaLengkap || "").localeCompare(b.namaLengkap || "");
+  })[0];
+}
+
+import { extractRecipientFromUraian } from "./snt-rab-scope";
+export { extractRecipientFromUraian };
+
 const MONTH_LABELS: Record<string, string> = {
   "2026-09": "September 2026",
   "2026-10": "Oktober 2026",
@@ -402,6 +445,41 @@ export interface SewaRumahContractDraft {
   tarifPerBulan: number;
   daftarBulan: string[];
   nomorKontrak: string;
+}
+
+export type BastBarangMode = "GABUNGAN_PENGADAAN" | "PER_LOKASI_FASIL";
+
+export interface BastBarangItem {
+  id: string;
+  namaBarang: string;
+  spesifikasi: string;
+  nomorSeri: string;
+  lokasi: string;
+  penerimaLokasi: string;
+  volume: number;
+  satuan: string;
+  kondisi: string;
+  keterangan: string;
+}
+
+export interface BastBarangDraft {
+  bastMode: BastBarangMode;
+  nomorBast: string;
+  tanggalBast: string;
+  tempatBast: string;
+  programLabel: string;
+  referensiKontrak: string;
+  pihakPertamaNama: string;
+  pihakPertamaJabatan: string;
+  pihakPertamaInstansi: string;
+  pihakKeduaNama: string;
+  pihakKeduaJabatan: string;
+  pihakKeduaInstansi: string;
+  mengetahuiNama: string;
+  mengetahuiJabatan: string;
+  mengetahuiInstansi: string;
+  catatanTambahan: string;
+  items: BastBarangItem[];
 }
 
 export type MonthlyPrintFilter =
@@ -1515,6 +1593,47 @@ export function getDefaultSewaRumahDraft(): SewaRumahContractDraft {
     tarifPerBulan: 2000000,
     daftarBulan: ["September 2026", "Oktober 2026", "November 2026", "Desember 2026"],
     nomorKontrak: "PKS-SEWA/SNT-W2/2026/001",
+  };
+}
+
+export function getDefaultBastHddDraft(
+  fasilitators: SntFasilitatorRecord[] = []
+): BastBarangDraft {
+  return {
+    bastMode: "GABUNGAN_PENGADAAN",
+    nomorBast: "001/BAST/HDD-W2/MTC/XII/2026",
+    tanggalBast: "2026-12-03",
+    tempatBast: "Jakarta",
+    programLabel:
+      "Program Penyediaan Fasilitator Koding, Kecerdasan Artifisial (KKA) & Robotika Sekolah Nasional Terintegrasi (SNT) Wilayah 2 Tahun 2026",
+    referensiKontrak:
+      "Kontrak Swakelola Tipe III No. 0438/PPK1.3/PR/2026 tanggal 8 September 2026",
+    pihakPertamaNama: "Maleo Teknologi Indonesia",
+    pihakPertamaJabatan: "Penyedia / Pemasok Perangkat",
+    pihakPertamaInstansi: "Maleo Teknologi Indonesia",
+    pihakKeduaNama: "Jully Tjindrawan, MBA",
+    pihakKeduaJabatan: "Koordinator Wilayah 2",
+    pihakKeduaInstansi: "Yayasan Maleo Talenta Cendekia",
+    mengetahuiNama: "Mutiara Hikma Mahendradatta, BBA., MBA",
+    mengetahuiJabatan: "Ketua Tim Pelaksana",
+    mengetahuiInstansi: "Yayasan Maleo Talenta Cendekia",
+    catatanTambahan:
+      "Perangkat penyimpanan eksternal digunakan untuk arsip modul, data kegiatan, dokumentasi foto/video, dan laporan SNT Wilayah 2.",
+    items: SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => {
+      const fasil = pickPrimaryWilayah2Facilitator(fasilitators, loc.id);
+      return {
+        id: `bast-hdd-${loc.id}`,
+        namaBarang: "Hardisk Eksternal 1 TB",
+        spesifikasi: "USB 3.0 · 1 TB · Backup Dokumentasi & Modul SNT",
+        nomorSeri: "",
+        lokasi: loc.label,
+        penerimaLokasi: fasil?.namaLengkap || "",
+        volume: 1,
+        satuan: "unit",
+        kondisi: "Baik & Lengkap",
+        keterangan: `Alokasi SNT Wilayah 2 (${idx + 1}/6)`,
+      };
+    }),
   };
 }
 

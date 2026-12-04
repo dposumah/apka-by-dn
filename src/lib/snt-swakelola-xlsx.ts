@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import {
+  resolveEffectiveSwakelolaConfig,
   SwakelolaBkuMonthSheet,
   SwakelolaRealisasiBundle,
   SwakelolaRealisasiSheetModel,
@@ -78,7 +79,7 @@ export function buildBkuWorkbook(
   config: SwakelolaReportConfig
 ): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
-  const meta = config.metadata;
+  const meta = resolveEffectiveSwakelolaConfig(config).metadata;
   const prevSheetTotalRowMap = new Map<number, { sheetName: string; totalRow1: number }>();
 
   months.forEach((sheetData, mIdx) => {
@@ -265,7 +266,7 @@ function buildSingleRealisasiSheet(
 ): XLSX.WorkSheet {
   const ws: XLSX.WorkSheet = {};
   const merges: XLSX.Range[] = [];
-  const meta = config.metadata;
+  const meta = resolveEffectiveSwakelolaConfig(config).metadata;
   const includeTax =
     (sheet.realisasiTaxMode || config.realisasiTaxMode || "WITH_TAX") === "WITH_TAX";
   const colsPerMonth = includeTax ? 2 : 1;
@@ -491,7 +492,7 @@ export function buildRekapPajakWorkbook(
   const wb = XLSX.utils.book_new();
   const ws: XLSX.WorkSheet = {};
   const merges: XLSX.Range[] = [];
-  const meta = config.metadata;
+  const meta = resolveEffectiveSwakelolaConfig(config).metadata;
 
   setCell(ws, 0, 0, `REKAPITULASI PAJAK ${meta.judulKegiatanPajak}`);
   merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 10 } });

@@ -1,4 +1,5 @@
 import { formatCurrency, terbilangRupiah } from "./format";
+import { formatBkuAlignedUraian } from "./snt-rab-scope";
 import type { KopSuratOption, SntReportProfile } from "./snt-report-templates";
 
 export const DEFAULT_ROBOTIC_PREPARER_LABEL = "PT Jully Tjindrawan Robotik (Robotic Explorer)";
@@ -433,6 +434,10 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
   const formattedAmt = grandTotal > 0 ? grandTotal.toLocaleString("id-ID") : "........................";
   const terbilangText =
     grandTotal > 0 ? `# ${terbilangRupiah(grandTotal)} #` : "................................................................";
+  const alignedUntukPembayaran = formatBkuAlignedUraian(
+    params.untukPembayaran,
+    params.penerimaDisplay
+  );
 
   if (params.kopSurat === "maleo") {
     const ketuaYayasan =
@@ -532,7 +537,7 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
             <td style="padding:9px 10px; font-weight:700; background:#f8fafc; vertical-align:top; border-bottom:1px solid #e2e8f0;">Untuk Pembayaran</td>
             <td style="padding:9px 4px; text-align:center; vertical-align:top; border-bottom:1px solid #e2e8f0;">:</td>
             <td colspan="2" style="padding:9px 10px; line-height:1.45; border-bottom:1px solid #e2e8f0;">
-              <div style="font-weight:600; color:#0f172a;">${esc(params.untukPembayaran)}</div>
+              <div style="font-weight:600; color:#0f172a;">${esc(alignedUntukPembayaran)}</div>
               ${params.subLabel ? `<div style="font-size:10.5px; color:#64748b; margin-top:2px;">${esc(params.subLabel)}</div>` : ""}
               ${params.showRabCode && params.rabCode ? `<div style="font-size:10.5px; color:#009999; font-weight:700; margin-top:2px;">Kode RAB: ${esc(params.rabCode)}</div>` : ""}
             </td>
@@ -597,7 +602,7 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
           <td style="padding:8px 4px; font-weight:700; color:#1e293b; border:none; vertical-align:top;">Untuk pembayaran</td>
           <td style="padding:8px 2px; border:none; vertical-align:top;">:</td>
           <td style="padding:8px 8px; color:#166534; font-weight:500; border:none; border-bottom:1px dotted #94a3b8; line-height:1.45;">
-            <div>${esc(params.untukPembayaran)}</div>
+            <div>${esc(alignedUntukPembayaran)}</div>
             ${params.subLabel ? `<div style="font-size:10.5px; color:#64748b; margin-top:2px;">${esc(params.subLabel)}</div>` : ""}
           </td>
         </tr>
@@ -677,15 +682,17 @@ export function renderMaleoTandaTerimaHtml(params: MaleoTandaTerimaInput): strin
   const primary = params.kopSurat === "maleo" ? "#00ADB5" : theme.primaryColor;
   const grandTotal = params.items.reduce((s, it) => s + (Number(it.total) || 0), 0);
   const minRows = Math.max(params.items.length, 4);
+  const defaultRecipient = params.diterimaOleh || params.kepadaYth;
   const rowsHtml = Array.from({ length: minRows }, (_, idx) => {
     const it = params.items[idx];
     if (!it) {
       return `<tr><td style="height:24px; border:1px solid #cbd5e1; text-align:center;">&nbsp;</td><td style="border:1px solid #cbd5e1;"></td><td style="border:1px solid #cbd5e1;"></td></tr>`;
     }
+    const alignedDeskripsi = formatBkuAlignedUraian(it.deskripsi, defaultRecipient);
     return `
       <tr>
         <td style="border:1px solid #cbd5e1; padding:7px 8px; text-align:center;">${idx + 1}</td>
-        <td style="border:1px solid #cbd5e1; padding:7px 10px; color:#0f172a;">${esc(it.deskripsi)}</td>
+        <td style="border:1px solid #cbd5e1; padding:7px 10px; color:#0f172a;">${esc(alignedDeskripsi)}</td>
         <td style="border:1px solid #cbd5e1; padding:7px 10px; text-align:right; font-weight:600; white-space:nowrap;">${esc(formatCurrency(it.total))}</td>
       </tr>
     `;
@@ -715,7 +722,7 @@ export function renderMaleoTandaTerimaHtml(params: MaleoTandaTerimaInput): strin
         <thead>
           <tr style="background:${primary}; color:#fff;">
             <th style="border:1px solid ${primary}; padding:7px 8px; text-align:center; width:44px;">NO</th>
-            <th style="border:1px solid ${primary}; padding:7px 10px; text-align:left;">DESKRIPSI</th>
+            <th style="border:1px solid ${primary}; padding:7px 10px; text-align:left;">NAMA PENERIMA DAN URAIAN</th>
             <th style="border:1px solid ${primary}; padding:7px 10px; text-align:right; width:155px;">TOTAL</th>
           </tr>
         </thead>
@@ -915,13 +922,19 @@ export function buildTandaTerimaInputFromSlip(slip: SlipHonorariumInput): MaleoT
             .filter(Boolean)
             .join(" · ");
           return {
-            deskripsi: `${c.komponen} ${slip.peranJabatan} — ${slip.kegiatan} (Periode ${slip.periode}${detail ? ` · ${detail}` : ""})`,
+            deskripsi: formatBkuAlignedUraian(
+              `${c.komponen} ${slip.peranJabatan} — ${slip.kegiatan} (Periode ${slip.periode}${detail ? ` · ${detail}` : ""})`,
+              slip.namaPenerima
+            ),
             total: Number(c.pendapatan) || 0,
           };
         })
       : [
           {
-            deskripsi: `Honorarium Bersih ${slip.peranJabatan} — ${slip.kegiatan} (Periode ${slip.periode})`,
+            deskripsi: formatBkuAlignedUraian(
+              `Honorarium Bersih ${slip.peranJabatan} — ${slip.kegiatan} (Periode ${slip.periode})`,
+              slip.namaPenerima
+            ),
             total: honorBersih,
           },
         ];

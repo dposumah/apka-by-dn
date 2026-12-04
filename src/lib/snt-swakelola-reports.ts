@@ -1,6 +1,7 @@
 import { getExpenseReceiptUrls, normalizeReceiptUrlList } from "./expense-receipts";
 import { computeKwitansiTaxBreakdown, KwitansiTaxConfig } from "./snt-brand-kop";
-import { RAB_POS_CATALOG } from "./snt-rab-pos-catalog";
+import { RAB_POS_CATALOG, isWilayah2ExclusiveRabCode } from "./snt-rab-pos-catalog";
+import { extractRecipientFromUraian, formatBkuAlignedUraian } from "./snt-rab-scope";
 import {
   getValidKwitansiNumber,
   isPelaporanOnlyReportRabCode,
@@ -108,10 +109,31 @@ export interface SwakelolaBkuClosing {
 }
 
 export type SwakelolaBkuTaxMode = "WITH_TAX" | "NON_TAX";
+export type SwakelolaBkuVersionMode = "MALEO_W2" | "WILAYAH_2";
+
+export const DEFAULT_SWAKELOLA_KONTRAK_HEADER =
+  "Kontrak Swakelola Tipe III No. 0438/PPK1.3/PR/2026 tanggal 8 September 2026 — Rek. Bank Mandiri 1640009711146 a.n. Yayasan Maleo Talenta";
+
+export const SWAKELOLA_MALEO_SIGNERS = {
+  jabatanMengetahui: "Ketua Tim Pelaksana",
+  ketuaTimPelaksana: "Mutiara Hikma Mahendradatta, BBA., MBA",
+  nipKetua: "-",
+  tenagaAdministrasi: "Rika Anggia, S.Ak., M.Ak.",
+  nipAdmin: "-",
+} as const;
+
+export const SWAKELOLA_WILAYAH2_SIGNERS = {
+  jabatanMengetahui: "Koordinator Wilayah 2",
+  ketuaTimPelaksana: "Jully Tjindrawan, MBA",
+  nipKetua: "3173055009710007",
+  tenagaAdministrasi: "Galvin Amaris Limbrawan",
+  nipAdmin: "3173050304000006",
+} as const;
 
 export interface SwakelolaReportConfig {
   metadata: SwakelolaMetadata;
   includeAugust: boolean;
+  bkuVersion?: SwakelolaBkuVersionMode;
   bkuTaxMode?: SwakelolaBkuTaxMode;
   realisasiTaxMode?: SwakelolaBkuTaxMode;
   termin1Percent: number;
@@ -274,16 +296,20 @@ export function getDefaultSwakelolaConfig(
         "(693220) Sekretariat Direktorat Jenderal Pendidikan Anak Usia Dini, Pendidikan Dasar dan Pendidikan Menengah",
       tahunAnggaran: "2026",
       kppn: "KPPN Jakarta III",
-      spDipa: profile?.nomorPks?.trim() || "-",
+      spDipa:
+        profile?.nomorPks?.trim() && profile.nomorPks.trim() !== "-"
+          ? profile.nomorPks.trim()
+          : DEFAULT_SWAKELOLA_KONTRAK_HEADER,
       mak: "522191",
       kotaPengesahan: profile?.kotaPengesahan?.trim() || "Jakarta",
-      jabatanMengetahui: "Koordinator Wilayah 2",
-      ketuaTimPelaksana: profile?.ketuaTimPelaksana?.trim() || "Jully Tjindrawan, MBA",
-      nipKetua: "3173055009710007",
-      tenagaAdministrasi: "Galvin Amaris Limbrawan",
-      nipAdmin: "3173050304000006",
+      jabatanMengetahui: SWAKELOLA_WILAYAH2_SIGNERS.jabatanMengetahui,
+      ketuaTimPelaksana: profile?.ketuaTimPelaksana?.trim() || SWAKELOLA_WILAYAH2_SIGNERS.ketuaTimPelaksana,
+      nipKetua: SWAKELOLA_WILAYAH2_SIGNERS.nipKetua,
+      tenagaAdministrasi: SWAKELOLA_WILAYAH2_SIGNERS.tenagaAdministrasi,
+      nipAdmin: SWAKELOLA_WILAYAH2_SIGNERS.nipAdmin,
     },
     includeAugust: false,
+    bkuVersion: "WILAYAH_2",
     bkuTaxMode: "WITH_TAX",
     realisasiTaxMode: "WITH_TAX",
     termin1Percent: profile?.termin1Persen || 70,
@@ -309,6 +335,9 @@ export function mergeSwakelolaConfig(
     ...base.metadata,
     ...(s.metadata || {}),
   };
+  if (!mergedMeta.spDipa?.trim() || mergedMeta.spDipa.trim() === "-") {
+    mergedMeta.spDipa = base.metadata.spDipa;
+  }
   if (!mergedMeta.jabatanMengetahui?.trim()) {
     mergedMeta.jabatanMengetahui = base.metadata.jabatanMengetahui;
   }
@@ -326,6 +355,39 @@ export function mergeSwakelolaConfig(
     manualTaxRows: Array.isArray(s.manualTaxRows) ? s.manualTaxRows : [],
     manualBkuEntries: Array.isArray(s.manualBkuEntries) ? s.manualBkuEntries : [],
     closingByMonth: s.closingByMonth && typeof s.closingByMonth === "object" ? s.closingByMonth : {},
+  };
+}
+
+/**
+ * Mengembalikan konfigurasi efektif (termasuk penandatangan & header kontrak)
+ * sesuai `bkuVersion` aktif ("MALEO_W2" vs "WILAYAH_2").
+ */
+export function resolveEffectiveSwakelolaConfig(
+  config: SwakelolaReportConfig
+): SwakelolaReportConfig {
+  const version: SwakelolaBkuVersionMode = config.bkuVersion || "WILAYAH_2";
+  const meta = { ...config.metadata };
+  if (!meta.spDipa?.trim() || meta.spDipa.trim() === "-") {
+    meta.spDipa = DEFAULT_SWAKELOLA_KONTRAK_HEADER;
+  }
+  if (version === "MALEO_W2") {
+    return {
+      ...config,
+      bkuVersion: "MALEO_W2",
+      metadata: {
+        ...meta,
+        jabatanMengetahui: SWAKELOLA_MALEO_SIGNERS.jabatanMengetahui,
+        ketuaTimPelaksana: SWAKELOLA_MALEO_SIGNERS.ketuaTimPelaksana,
+        nipKetua: SWAKELOLA_MALEO_SIGNERS.nipKetua,
+        tenagaAdministrasi: SWAKELOLA_MALEO_SIGNERS.tenagaAdministrasi,
+        nipAdmin: SWAKELOLA_MALEO_SIGNERS.nipAdmin,
+      },
+    };
+  }
+  return {
+    ...config,
+    bkuVersion: "WILAYAH_2",
+    metadata: meta,
   };
 }
 
@@ -451,7 +513,8 @@ export function extractSwakelolaExpenses(
         const noBukti = noKwt || noInv || exp.vendorReceiptNo?.trim() || "-";
         const penerima =
           exp.fasilitator?.namaLengkap?.trim() ||
-          meta.shortTitle;
+          extractRecipientFromUraian(exp.description) ||
+          "";
 
         expenses.push({
           id: exp.id,
@@ -502,6 +565,27 @@ function describeTaxPieces(t: SwakelolaTaxEntry): string {
   return parts.join(", ");
 }
 
+function formatBkuSequentialVoucher(seq: number, isoDate: string): string {
+  const romanMonths = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"];
+  const m = String(isoDate || "").match(/^(\d{4})-(\d{2})-/);
+  const year = m ? m[1] : "2026";
+  const monthIdx = m ? Math.max(0, Math.min(11, Number(m[2]) - 1)) : 8;
+  const seqStr = String(seq).padStart(3, "0");
+  return `${seqStr}/BKU-SNT/MTC/${romanMonths[monthIdx]}/${year}`;
+}
+
+export function formatSwakelolaBkuDescription(
+  exp: Pick<NormalizedSwakelolaExpense, "description" | "penerima" | "rabName" | "rabDisplayCode">
+): string {
+  const rawDesc = (exp.description || "").trim();
+  const cleanPenerima =
+    exp.penerima && exp.penerima !== "-" && exp.penerima !== exp.rabName
+      ? exp.penerima.trim()
+      : "";
+  const descWithRecipient = formatBkuAlignedUraian(rawDesc, cleanPenerima);
+  return `${descWithRecipient} (${exp.rabDisplayCode})`;
+}
+
 /**
  * Membangun Buku Kas Umum (BKU) berurutan per bulan dengan saldo awal tersambung
  * antar bulan, baris belanja RAB, baris otomatis potong/setor pajak (PJK P / PJK S),
@@ -512,6 +596,10 @@ export function buildSwakelolaBkuMonths(
   config: SwakelolaReportConfig,
   options?: { bkuTaxMode?: SwakelolaBkuTaxMode }
 ): SwakelolaBkuMonthSheet[] {
+  const isMaleoVersion = config.bkuVersion === "MALEO_W2";
+  const scopedExpenses = isMaleoVersion
+    ? expenses.filter((e) => isWilayah2ExclusiveRabCode(e.rabCode))
+    : expenses;
   const bkuTaxMode: SwakelolaBkuTaxMode =
     options?.bkuTaxMode || config.bkuTaxMode || "WITH_TAX";
   const includeTaxInBku = bkuTaxMode === "WITH_TAX";
@@ -520,6 +608,7 @@ export function buildSwakelolaBkuMonths(
   let runningCarryOver = 0;
   let cumulativeUnpaidTax = 0;
   let cumulativeBankInterest = 0;
+  let bkuVoucherSeq = 0;
 
   for (let mIdx = 0; mIdx < months.length; mIdx++) {
     const month = months[mIdx];
@@ -561,7 +650,7 @@ export function buildSwakelolaBkuMonths(
       });
     }
 
-    for (const exp of expenses) {
+    for (const exp of scopedExpenses) {
       if (exp.monthKey !== month.key) continue;
       events.push({
         sortDate: exp.date,
@@ -606,11 +695,17 @@ export function buildSwakelolaBkuMonths(
         const exp = ev.item;
         const kredit = Math.max(0, Number(exp.amount) || 0);
         saldo = saldo - kredit;
-        const uraianLabel = `${exp.description} (${exp.rabDisplayCode})`;
+        bkuVoucherSeq += 1;
+        const seqStr = String(bkuVoucherSeq).padStart(3, "0");
+        const resolvedNoBukti =
+          exp.noBukti && exp.noBukti !== "-"
+            ? exp.noBukti
+            : formatBkuSequentialVoucher(bkuVoucherSeq, exp.date);
+        const uraianLabel = formatSwakelolaBkuDescription(exp);
         rows.push({
           id: `exp-${exp.id}`,
           tanggal: exp.date,
-          noBukti: exp.noBukti === "-" ? "" : exp.noBukti,
+          noBukti: resolvedNoBukti,
           uraian: uraianLabel,
           debit: 0,
           kredit,
@@ -629,12 +724,16 @@ export function buildSwakelolaBkuMonths(
           saldo = saldo + totalTax;
           cumulativeUnpaidTax += totalTax;
           const taxLabel = describeTaxPieces(tax);
-          const taxNameSuffix = tax.namaOverride?.trim() ? ` - ${tax.namaOverride.trim()}` : "";
+          const taxNameSuffix = tax.namaOverride?.trim()
+            ? ` - ${tax.namaOverride.trim()}`
+            : exp.penerima?.trim()
+              ? ` (${exp.penerima.trim()})`
+              : "";
           rows.push({
             id: `pjkp-${exp.id}`,
             tanggal: exp.date,
-            noBukti: "PJK P",
-            uraian: `Potong ${taxLabel} untuk ${exp.noBukti !== "-" ? `Bukti ${exp.noBukti}` : exp.rabDisplayCode}${taxNameSuffix}`,
+            noBukti: isMaleoVersion ? `PJK-P/${seqStr}` : "PJK P",
+            uraian: `Potong ${taxLabel} untuk ${resolvedNoBukti ? `Bukti ${resolvedNoBukti}` : exp.rabDisplayCode}${taxNameSuffix}`,
             debit: totalTax,
             kredit: 0,
             saldo,
@@ -726,6 +825,17 @@ export function buildSwakelolaRealisasiBundle(
   officialPaguTotal: number,
   config: SwakelolaReportConfig
 ): SwakelolaRealisasiBundle {
+  const isMaleoVersion = config.bkuVersion === "MALEO_W2";
+  const catalogItems = isMaleoVersion
+    ? RAB_POS_CATALOG.filter((m) => isWilayah2ExclusiveRabCode(m.code))
+    : RAB_POS_CATALOG;
+  const scopedExpenses = isMaleoVersion
+    ? expenses.filter((e) => isWilayah2ExclusiveRabCode(e.rabCode))
+    : expenses;
+  const effectiveOfficialPagu = isMaleoVersion
+    ? catalogItems.reduce((s, m) => s + (budgetByCode[m.code.toLowerCase()] ?? m.rabBudget), 0)
+    : officialPaguTotal;
+
   const realisasiTaxMode: SwakelolaBkuTaxMode = config.realisasiTaxMode || "WITH_TAX";
   const activeMonths = getActiveSwakelolaMonths(config.includeAugust);
   // Tahap 1 mencakup September sampai Desember (opsional Agustus) agar kolom Desember langsung tampil
@@ -733,7 +843,7 @@ export function buildSwakelolaRealisasiBundle(
   const tahap2Months = activeMonths.filter((m) => m.tahap === 2);
 
   const paguTotal =
-    Number(config.customPaguTotal) > 0 ? Number(config.customPaguTotal) : officialPaguTotal;
+    Number(config.customPaguTotal) > 0 ? Number(config.customPaguTotal) : effectiveOfficialPagu;
   const termin1Transfer =
     Number(config.customTermin1Amount) > 0
       ? Number(config.customTermin1Amount)
@@ -763,7 +873,7 @@ export function buildSwakelolaRealisasiBundle(
     }
 
     let runningSaldoTransfer = danaDitransfer;
-    const rows: SwakelolaRealisasiRow[] = RAB_POS_CATALOG.map((meta, idx) => {
+    const rows: SwakelolaRealisasiRow[] = catalogItems.map((meta, idx) => {
       const codeKey = meta.code.toLowerCase();
       const pagu = budgetByCode[codeKey] ?? meta.rabBudget;
       const byMonthAmount: Record<string, number> = {};
@@ -774,7 +884,7 @@ export function buildSwakelolaRealisasiBundle(
       }
 
       const posReceipts: string[] = [];
-      for (const exp of expenses) {
+      for (const exp of scopedExpenses) {
         if (exp.rabCode.toLowerCase() !== codeKey) continue;
         if (!monthSet.has(exp.monthKey)) continue;
         byMonthAmount[exp.monthKey] += exp.amount;
@@ -890,6 +1000,10 @@ export function buildSwakelolaRekapPajak(
   periodFilter: string = "ALL",
   includeZeroTaxExpenses = false
 ): SwakelolaRekapPajakModel {
+  const isMaleoVersion = config.bkuVersion === "MALEO_W2";
+  const scopedExpenses = isMaleoVersion
+    ? expenses.filter((e) => isWilayah2ExclusiveRabCode(e.rabCode))
+    : expenses;
   const activeMonths = getActiveSwakelolaMonths(config.includeAugust);
   const tahap1Set = new Set(activeMonths.filter((m) => m.tahap === 1).map((m) => m.key));
   const tahap2Set = new Set(activeMonths.filter((m) => m.tahap === 2).map((m) => m.key));
@@ -915,7 +1029,7 @@ export function buildSwakelolaRekapPajak(
 
   const rows: SwakelolaTaxRowComputed[] = [];
 
-  for (const exp of expenses) {
+  for (const exp of scopedExpenses) {
     if (!matchesPeriod(exp.monthKey)) continue;
     const t = config.taxByExpenseId[exp.id];
     const jumlahPajak = sumTaxEntry(t);
@@ -926,8 +1040,8 @@ export function buildSwakelolaRekapPajak(
       id: `exp-tax-${exp.id}`,
       monthKey: exp.monthKey,
       tanggal: exp.date,
-      nama: t?.namaOverride?.trim() || exp.penerima,
-      uraian: `${exp.description} (${exp.rabDisplayCode})`,
+      nama: t?.namaOverride?.trim() || exp.penerima || exp.rabName,
+      uraian: formatSwakelolaBkuDescription(exp),
       jumlahDana: exp.amount,
       golongan: t?.golongan?.trim() || "-",
       ppn: Number(t?.ppn) || 0,

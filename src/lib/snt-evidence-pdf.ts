@@ -1,5 +1,6 @@
 import { formatCurrency, terbilangRupiah } from "./format";
 import { normalizeReceiptUrlList } from "./expense-receipts";
+import { formatBkuAlignedUraian } from "./snt-rab-scope";
 import {
   DEFAULT_KWITANSI_BOOKING_RANGE,
   formatKwitansiNumber,
@@ -29,6 +30,7 @@ import {
   resolvePersonnelRoleFromRab,
 } from "./snt-brand-kop";
 import {
+  BastBarangDraft,
   EvidenceDocType,
   expandDraftIntoMonthlySlices,
   formatBulanFractionLabel,
@@ -430,7 +432,10 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           ppnBasis: input.kwitansiTax?.ppnBasis,
           pphType: input.kwitansiTax?.pphType,
           pphPct: input.kwitansiTax?.pphPct,
-          untukPembayaran: `Honorarium Fasilitator KKA & Robotika Bulan ${sheet.monthLabel}${blnNote} — Lokasi SNT ${r.lokasi}`,
+          untukPembayaran: formatBkuAlignedUraian(
+            `Honorarium Fasilitator KKA & Robotika ${r.lokasi} bulan ${sheet.monthLabel}${blnNote}`,
+            displayName
+          ),
           rabCode: "A.4",
           showRabCode: false,
           kota: profile.kotaPengesahan || "Jakarta",
@@ -458,15 +463,21 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
         const bulanLabel = formatBulanFractionLabel(frac);
         const items: Array<{ deskripsi: string; total: number }> = [
           {
-            deskripsi: isRabSatuan
-              ? `Honorarium Fasilitator KKA & Robotika — SNT 2026, Bulan ${sheet.monthLabel} (${bulanLabel} × ${formatCurrency(r.hargaSatuanReal)}) (${r.lokasi})`
-              : `Honorarium Fasilitator KKA & Robotika — SNT 2026, Bulan ${sheet.monthLabel} (${r.totalJP} JP × ${formatCurrency(r.hargaSatuanReal)}/JP) (${r.lokasi})`,
+            deskripsi: formatBkuAlignedUraian(
+              isRabSatuan
+                ? `Honorarium Fasilitator KKA & Robotika ${r.lokasi} bulan ${sheet.monthLabel} (${bulanLabel} × ${formatCurrency(r.hargaSatuanReal)})`
+                : `Honorarium Fasilitator KKA & Robotika ${r.lokasi} bulan ${sheet.monthLabel} (${r.totalJP} JP × ${formatCurrency(r.hargaSatuanReal)}/JP)`,
+              displayName
+            ),
             total: r.totalHonor,
           },
         ];
         if (includeTransportColumn && r.totalTransport > 0) {
           items.push({
-            deskripsi: `Tambahan Transport Mengajar — ${r.lokasi}`,
+            deskripsi: formatBkuAlignedUraian(
+              `Tambahan Transport Mengajar — ${r.lokasi}`,
+              displayName
+            ),
             total: r.totalTransport,
           });
         }
@@ -530,7 +541,9 @@ export function buildSewaRumahContractPageHtml(
   }
 ): string {
   const pemilikDisplay = resolveRecipientDisplay(draft.recipientMode, draft.namaPemilik);
-  const fasilDisplay = resolveRecipientDisplay(draft.recipientMode, draft.namaFasilitator);
+  const fasilDisplay = draft.namaFasilitator?.trim()
+    ? draft.namaFasilitator.trim()
+    : resolveRecipientDisplay(draft.recipientMode, "");
   const fasilSigUrl = resolveDigitalSignatureUrl(fasilDisplay, {
     fasilitators: options?.fasilitators,
     profile,
@@ -586,6 +599,269 @@ export function buildSewaRumahContractPageHtml(
   `;
 }
 
+function getIndonesianDayName(iso?: string): string {
+  if (!iso) return "................";
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return "................";
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const days = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+  return days[dt.getUTCDay()] || "................";
+}
+
+function formatBastNumberForIndex(baseNo: string, idx: number, total: number): string {
+  const clean = (baseNo || "001/BAST/HDD-W2/MTC/XII/2026").trim();
+  if (total <= 1) return clean;
+  const seqStr = String(idx + 1).padStart(3, "0");
+  if (/^\d{1,4}\//.test(clean)) {
+    return clean.replace(/^\d{1,4}\//, `${seqStr}/`);
+  }
+  return `${clean}-${seqStr}`;
+}
+
+/**
+ * Membangun halaman HTML Berita Acara Serah Terima (BAST) Barang untuk Pos B.7c
+ * (Penyimpanan Hardisk Eksternal 1 TB — 6 Unit Wilayah 2).
+ * Mendukung 2 mode:
+ * - GABUNGAN_PENGADAAN: 1 lembar BAST gabungan 6 unit (Penyedia -> Pelaksana Wilayah 2)
+ * - PER_LOKASI_FASIL: 6 lembar BAST distribusi per lokasi SNT (Korwil 2 -> Fasilitator)
+ */
+export function buildBastHddPagesHtml(
+  draft: BastBarangDraft,
+  profile: SntReportProfile,
+  options?: {
+    kopSurat?: KopSuratOption;
+    showRabCode?: boolean;
+    fasilitators?: SntFasilitatorRecord[];
+    includeSignatures?: boolean;
+  }
+): string[] {
+  const activeKop: KopSuratOption = options?.kopSurat || profile.kopSurat || "maleo";
+  const showRabCode = options?.showRabCode !== false;
+  const sigOpts = {
+    fasilitators: options?.fasilitators,
+    profile,
+    includeSignatures: options?.includeSignatures ?? true,
+  };
+  const items = draft.items && draft.items.length > 0 ? draft.items : [];
+  const hariStr = getIndonesianDayName(draft.tanggalBast);
+  const tanggalStr = formatDateId(draft.tanggalBast);
+
+  const renderSinglePage = (params: {
+    nomor: string;
+    subtitle: string;
+    tempat: string;
+    pihak1Nama: string;
+    pihak1Jabatan: string;
+    pihak1Instansi: string;
+    pihak2Nama: string;
+    pihak2Jabatan: string;
+    pihak2Instansi: string;
+    mengetahuiNama: string;
+    mengetahuiJabatan: string;
+    mengetahuiInstansi: string;
+    pageItems: BastBarangDraft["items"];
+    closingScope: string;
+  }): string => {
+    const totalUnit = params.pageItems.reduce((s, it) => s + (Number(it.volume) || 0), 0);
+    const p1Sig = resolveDigitalSignatureUrl(params.pihak1Nama, sigOpts);
+    const p2Sig = resolveDigitalSignatureUrl(params.pihak2Nama, sigOpts);
+    const menSig = resolveDigitalSignatureUrl(params.mengetahuiNama, sigOpts);
+    const hasMengetahui = Boolean(params.mengetahuiJabatan?.trim() || params.mengetahuiNama?.trim());
+
+    const rowsHtml = params.pageItems
+      .map(
+        (it, i) => `
+          <tr>
+            <td class="ctr">${i + 1}</td>
+            <td>
+              <strong>${esc(it.namaBarang || "Hardisk Eksternal 1 TB")}</strong>
+              ${it.spesifikasi ? `<div style="font-size:9.5px; color:#475569; margin-top:2px;">${esc(it.spesifikasi)}</div>` : ""}
+            </td>
+            <td>
+              <div><strong>${esc(it.lokasi || "-")}</strong></div>
+              ${it.penerimaLokasi ? `<div style="font-size:9.5px; color:#334155;">PIC: ${esc(it.penerimaLokasi)}</div>` : ""}
+            </td>
+            <td class="ctr" style="font-family:Consolas,monospace; font-size:9.5px;">${esc(it.nomorSeri || "-")}</td>
+            <td class="ctr"><strong>${Number(it.volume) || 1} ${esc(it.satuan || "unit")}</strong></td>
+            <td class="ctr" style="color:#047857; font-weight:700;">${esc(it.kondisi || "Baik & Lengkap")}</td>
+            <td>${esc(it.keterangan || "-")}</td>
+          </tr>
+        `
+      )
+      .join("");
+
+    return `
+      ${renderKop(activeKop, profile)}
+      <div class="doc-head">
+        ${showRabCode ? `<div class="badge">POS RAB B.7c · BERITA ACARA SERAH TERIMA (BAST)</div>` : ""}
+        <h1>BERITA ACARA SERAH TERIMA BARANG</h1>
+        <p class="subtitle">Nomor: ${esc(params.nomor)}${params.subtitle ? ` · ${esc(params.subtitle)}` : ""}</p>
+      </div>
+
+      <p style="margin:8px 0 10px;">
+        Pada hari ini, <strong>${esc(hariStr)}</strong>, tanggal <strong>${esc(tanggalStr)}</strong>, bertempat di <strong>${esc(params.tempat)}</strong>, dalam rangka pelaksanaan <strong>${esc(draft.programLabel)}</strong> (${esc(draft.referensiKontrak)}), kami yang bertanda tangan di bawah ini:
+      </p>
+
+      <table class="meta-table" style="margin-bottom:10px;">
+        <tr>
+          <td class="meta-k"><strong>PIHAK PERTAMA<br/><span style="font-weight:400; color:#475569;">(Yang Menyerahkan)</span></strong></td>
+          <td>
+            Nama : <strong>${esc(params.pihak1Nama || "................................................")}</strong><br/>
+            Jabatan : ${esc(params.pihak1Jabatan || "-")}<br/>
+            Instansi / Perusahaan : ${esc(params.pihak1Instansi || "-")}
+          </td>
+        </tr>
+        <tr>
+          <td class="meta-k"><strong>PIHAK KEDUA<br/><span style="font-weight:400; color:#475569;">(Yang Menerima)</span></strong></td>
+          <td>
+            Nama : <strong>${esc(params.pihak2Nama || "................................................")}</strong><br/>
+            Jabatan : ${esc(params.pihak2Jabatan || "-")}<br/>
+            Instansi / Lokasi : ${esc(params.pihak2Instansi || "-")}
+          </td>
+        </tr>
+      </table>
+
+      <p style="margin:6px 0 8px;">
+        Dengan ini menyatakan bahwa <strong>PIHAK PERTAMA</strong> telah menyerahkan kepada <strong>PIHAK KEDUA</strong>, dan <strong>PIHAK KEDUA</strong> telah memeriksa serta menerima dengan baik, lengkap, dan berfungsi normal barang berupa perangkat penyimpanan data dengan rincian sebagai berikut:
+      </p>
+
+      <table class="grid">
+        <thead>
+          <tr>
+            <th style="width:28px;">No</th>
+            <th>Nama Barang &amp; Spesifikasi</th>
+            <th style="width:145px;">Lokasi SNT / PIC</th>
+            <th style="width:86px;">No. Seri (S/N)</th>
+            <th style="width:54px;">Qty</th>
+            <th style="width:76px;">Kondisi</th>
+            <th style="width:92px;">Keterangan</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+          <tr class="total-row">
+            <td colspan="4" class="ctr">TOTAL BARANG DISERAHTERIMAKAN</td>
+            <td class="ctr">${totalUnit} unit</td>
+            <td colspan="2" class="ctr">Diterima Lengkap &amp; Baik</td>
+          </tr>
+        </tbody>
+      </table>
+
+      ${
+        draft.catatanTambahan?.trim()
+          ? `<div style="margin-top:8px; padding:7px 10px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; font-size:10px; color:#334155;"><strong>Catatan Pemanfaatan:</strong> ${esc(draft.catatanTambahan.trim())}</div>`
+          : ""
+      }
+
+      <p style="margin:10px 0 6px;">
+        Sejak tanggal penandatanganan Berita Acara Serah Terima ini, perangkat tersebut menjadi tanggung jawab <strong>PIHAK KEDUA</strong> untuk disimpan, dirawat, dan dimanfaatkan guna mendukung dokumentasi serta operasional pembelajaran Koding, Kecerdasan Artifisial, dan Robotika pada ${esc(params.closingScope)}.
+      </p>
+      <p style="margin:4px 0 12px;">
+        Demikian Berita Acara Serah Terima (BAST) ini dibuat dengan sebenarnya dalam rangkap secukupnya untuk dipergunakan sebagai bukti pertanggungjawaban administrasi dan keuangan sebagaimana mestinya.
+      </p>
+
+      <div class="sign-date">${esc(params.tempat)}, ${esc(tanggalStr)}</div>
+      <table class="sign-table">
+        <tr>
+          <td style="width:50%;">
+            <div class="sign-role">PIHAK PERTAMA,<br/>Yang Menyerahkan</div>
+            ${p1Sig ? renderSignatureBoxHtml(p1Sig, 54) : `<div class="sign-space"></div>`}
+            <div class="sign-name">${esc(params.pihak1Nama || "................................................")}</div>
+            <div style="font-size:10px; color:#475569; margin-top:2px;">${esc(params.pihak1Jabatan || "")}</div>
+            <div style="font-size:9.5px; color:#64748b;">${esc(params.pihak1Instansi || "")}</div>
+          </td>
+          <td style="width:50%;">
+            <div class="sign-role">PIHAK KEDUA,<br/>Yang Menerima</div>
+            ${p2Sig ? renderSignatureBoxHtml(p2Sig, 54) : `<div class="sign-space"></div>`}
+            <div class="sign-name">${esc(params.pihak2Nama || "................................................")}</div>
+            <div style="font-size:10px; color:#475569; margin-top:2px;">${esc(params.pihak2Jabatan || "")}</div>
+            <div style="font-size:9.5px; color:#64748b;">${esc(params.pihak2Instansi || "")}</div>
+          </td>
+        </tr>
+      </table>
+
+      ${
+        hasMengetahui
+          ? `<table class="sign-table" style="margin-top:12px;">
+              <tr>
+                <td style="width:100%; text-align:center;">
+                  <div class="sign-role">Mengetahui,<br/>${esc(params.mengetahuiJabatan || "Ketua Tim Pelaksana")}</div>
+                  ${menSig ? renderSignatureBoxHtml(menSig, 54) : `<div class="sign-space"></div>`}
+                  <div class="sign-name">${esc(params.mengetahuiNama || "................................................")}</div>
+                  ${params.mengetahuiInstansi ? `<div style="font-size:9.5px; color:#64748b; margin-top:2px;">${esc(params.mengetahuiInstansi)}</div>` : ""}
+                </td>
+              </tr>
+            </table>`
+          : ""
+      }
+    `;
+  };
+
+  if (draft.bastMode === "PER_LOKASI_FASIL" && items.length > 0) {
+    return items.map((it, idx) =>
+      renderSinglePage({
+        nomor: formatBastNumberForIndex(draft.nomorBast, idx, items.length),
+        subtitle: `Distribusi ${it.lokasi || `Lokasi ${idx + 1}`}`,
+        tempat: it.lokasi || draft.tempatBast || profile.kotaPengesahan || "Jakarta",
+        pihak1Nama: draft.pihakKeduaNama || "Jully Tjindrawan, MBA",
+        pihak1Jabatan: draft.pihakKeduaJabatan || "Koordinator Wilayah 2",
+        pihak1Instansi: draft.pihakKeduaInstansi || "Yayasan Maleo Talenta Cendekia",
+        pihak2Nama: it.penerimaLokasi?.trim() || "................................................",
+        pihak2Jabatan: "Fasilitator KKA & Robotika",
+        pihak2Instansi: `SNT ${it.lokasi || "Wilayah 2"}`,
+        mengetahuiNama: "",
+        mengetahuiJabatan: "Kepala Sekolah / Penanggung Jawab Satuan Pendidikan",
+        mengetahuiInstansi: it.lokasi || "",
+        pageItems: [it],
+        closingScope: `lokasi SNT ${it.lokasi || "Wilayah 2"}`,
+      })
+    );
+  }
+
+  return [
+    renderSinglePage({
+      nomor: draft.nomorBast || "001/BAST/HDD-W2/MTC/XII/2026",
+      subtitle: "Pengadaan Penyimpanan Hardisk Eksternal 1 TB (6 Lokasi SNT Wilayah 2)",
+      tempat: draft.tempatBast || profile.kotaPengesahan || "Jakarta",
+      pihak1Nama: draft.pihakPertamaNama,
+      pihak1Jabatan: draft.pihakPertamaJabatan,
+      pihak1Instansi: draft.pihakPertamaInstansi,
+      pihak2Nama: draft.pihakKeduaNama,
+      pihak2Jabatan: draft.pihakKeduaJabatan,
+      pihak2Instansi: draft.pihakKeduaInstansi,
+      mengetahuiNama: draft.mengetahuiNama,
+      mengetahuiJabatan: draft.mengetahuiJabatan,
+      mengetahuiInstansi: draft.mengetahuiInstansi,
+      pageItems: items,
+      closingScope: "Program SNT Wilayah 2 (6 Lokasi)",
+    }),
+  ];
+}
+
+export function renderBastHddPdfHtml(input: {
+  draft: BastBarangDraft;
+  profile: SntReportProfile;
+  kopSurat?: KopSuratOption;
+  showRabCode?: boolean;
+  fasilitators?: SntFasilitatorRecord[];
+  includeSignatures?: boolean;
+}): string {
+  const pages = buildBastHddPagesHtml(input.draft, input.profile, {
+    kopSurat: input.kopSurat,
+    showRabCode: input.showRabCode,
+    fasilitators: input.fasilitators,
+    includeSignatures: input.includeSignatures,
+  });
+  const combined = pages
+    .map((p, idx) => (idx === 0 ? p : `<div class="page-break">${p}</div>`))
+    .join("\n");
+  const titleSuffix =
+    input.draft.bastMode === "PER_LOKASI_FASIL"
+      ? "Per Lokasi SNT (6 Lembar)"
+      : "Gabungan Pengadaan (6 Unit)";
+  return wrapPrintableHtml(`BAST Hardisk Eksternal 1 TB — ${titleSuffix}`, combined);
+}
+
 export function renderSewaRumahPdfHtml(input: {
   draft: SewaRumahContractDraft;
   profile: SntReportProfile;
@@ -599,7 +875,9 @@ export function renderSewaRumahPdfHtml(input: {
   const sudahTerimaDari =
     profile.kopSurat === "maleo" ? "Yayasan Maleo Talenta Cendekia" : profile.namaYayasan;
   const pemilikDisplay = resolveRecipientDisplay(draft.recipientMode, draft.namaPemilik);
-  const fasilDisplay = resolveRecipientDisplay(draft.recipientMode, draft.namaFasilitator);
+  const fasilDisplay = draft.namaFasilitator?.trim()
+    ? draft.namaFasilitator.trim()
+    : resolveRecipientDisplay(draft.recipientMode, "");
   const pemilikSigUrl = resolveDigitalSignatureUrl(pemilikDisplay, sigOpts);
   const ketuaSigUrl = resolveDigitalSignatureUrl(
     profile.ketuaYayasanMaleo || "Mutiara Hikma Mahendradatta, BBA., MBA.",
@@ -625,7 +903,10 @@ export function renderSewaRumahPdfHtml(input: {
             ),
             sudahTerimaDari,
             amount: draft.tarifPerBulan,
-            untukPembayaran: `Pembayaran Bantuan Sewa Rumah/Kost Fasilitator SNT (${draft.lokasiSnt}) — Periode ${bulanLabel}`,
+            untukPembayaran: formatBkuAlignedUraian(
+              `Pembayaran Bantuan Sewa Rumah/Kost Fasilitator SNT (${draft.lokasiSnt}) — Periode ${bulanLabel}`,
+              draft.namaPemilik?.trim() || draft.namaFasilitator?.trim() || ""
+            ),
             subLabel: `Alamat Sewa: ${draft.alamatRumahSewa || "................................"} · Penghuni: ${fasilDisplay}`,
             kota: draft.lokasiSnt || profile.kotaPengesahan || "Jakarta",
             tanggal: "",
@@ -795,6 +1076,7 @@ function buildGenericEvidencePages(
   );
   const isPerjadinTransportPos = (draft.rabCode || "").trim().toLowerCase() === "2a";
   const isPindahFasilPos = (draft.rabCode || "").trim().toLowerCase() === "3a";
+  const isSewaRumahPosGlobal = (draft.rabCode || "").trim().toLowerCase() === "3b";
 
   const groupItemsByFacilitator = (items: GenericEvidenceDraft["items"]) => {
     const map = new Map<
@@ -856,6 +1138,11 @@ function buildGenericEvidencePages(
     return Array.from(map.values());
   };
 
+  const multiSewaFasilGroups =
+    isSewaRumahPosGlobal && draft.items.length > 0 ? groupItemsByFacilitator(draft.items) : [];
+  const shouldSplitByFacilitator =
+    isPindahFasilPos || (isSewaRumahPosGlobal && multiSewaFasilGroups.length > 1);
+
   if (includeDaftar && activeKop === "maleo" && !includePph) {
     const firstRecipient =
       draft.tandaTerimaPenerima !== undefined
@@ -866,10 +1153,11 @@ function buildGenericEvidencePages(
           );
     const firstRecipientSigUrl = resolveDigitalSignatureUrl(firstRecipient, sigOpts);
 
-    if (isPindahFasilPos && draft.items.length > 0) {
-      // Pos B.3a (Transport Pindah Fasilitator): dicetak terpisah per fasilitator (dipasangkan bersama Kwitansi per fasilitator di blok bawah jika Kwitansi juga dicentang)
+    if (shouldSplitByFacilitator && draft.items.length > 0) {
+      // Pos B.3a (Transport Pindah) & B.3b multi-fasilitator: dicetak terpisah per fasilitator
       const fasilGroups = groupItemsByFacilitator(draft.items);
       const willPairWithKwitansi =
+        isPindahFasilPos &&
         (draft.includeSlipGaji !== undefined || draft.includeKwitansi !== undefined
           ? Boolean(draft.includeKwitansi)
           : includeKwitansiSlips && !isSlipHonorariumRabCode(draft.rabCode, draft.judulDokumen)) &&
@@ -908,8 +1196,9 @@ function buildGenericEvidencePages(
                 const hasLocAlready =
                   Boolean(it.lokasi) &&
                   uraianStr.toLowerCase().includes(String(it.lokasi || "").trim().toLowerCase());
+                const baseDesc = `${uraianStr}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`;
                 return {
-                  deskripsi: `${uraianStr}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`,
+                  deskripsi: formatBkuAlignedUraian(baseDesc, it.penerima || groupRec),
                   total: Number(it.nominal) || 0,
                 };
               }),
@@ -949,8 +1238,9 @@ function buildGenericEvidencePages(
               const hasLocAlready =
                 Boolean(it.lokasi) &&
                 cleanUraian.toLowerCase().includes(String(it.lokasi || "").trim().toLowerCase());
+              const baseDesc = `${cleanUraian}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`;
               return {
-                deskripsi: `${cleanUraian}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`,
+                deskripsi: formatBkuAlignedUraian(baseDesc, it.penerima || firstRecipient),
                 total: Number(it.nominal) || 0,
               };
             }),
@@ -969,10 +1259,17 @@ function buildGenericEvidencePages(
           profile,
           tanggal: draft.tanggalDokumen,
           kepadaYth: firstRecipient,
-          items: draft.items.map((it) => ({
-            deskripsi: `${it.uraian}${it.lokasi ? ` (${it.lokasi})` : ""}`,
-            total: Number(it.nominal) || 0,
-          })),
+          items: draft.items.map((it) => {
+            const uraianStr = String(it.uraian || "").trim();
+            const hasLocAlready =
+              Boolean(it.lokasi) &&
+              uraianStr.toLowerCase().includes(String(it.lokasi || "").trim().toLowerCase());
+            const baseDesc = `${uraianStr}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`;
+            return {
+              deskripsi: formatBkuAlignedUraian(baseDesc, it.penerima || firstRecipient),
+              total: Number(it.nominal) || 0,
+            };
+          }),
           dibayarkanOleh: tandaTerimaPayer,
           diterimaOleh: firstRecipient,
           dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
@@ -1019,7 +1316,7 @@ function buildGenericEvidencePages(
             <td class="ctr">${idx + 1}</td>
             <td>${esc(formatDateId(it.tanggal))}</td>
             <td>${esc(it.lokasi || "-")}</td>
-            <td>${esc(it.uraian)}</td>
+            <td>${esc(formatBkuAlignedUraian(it.uraian, recDisplay))}</td>
             <td>${esc(recDisplay)}</td>
             <td class="ctr">${it.volume} ${esc(it.satuan)}</td>
             <td class="num">${esc(formatCurrency(it.hargaSatuan))}</td>
@@ -1301,8 +1598,9 @@ function buildGenericEvidencePages(
                 const hasLocAlready =
                   Boolean(it.lokasi) &&
                   uraianStr.toLowerCase().includes(String(it.lokasi || "").trim().toLowerCase());
+                const baseDesc = `${uraianStr}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`;
                 return {
-                  deskripsi: `${uraianStr}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`,
+                  deskripsi: formatBkuAlignedUraian(baseDesc, it.penerima || recDisplay),
                   total: Number(it.nominal) || 0,
                 };
               }),
@@ -1333,9 +1631,10 @@ function buildGenericEvidencePages(
         const singleHasLoc =
           Boolean(group.lokasi) &&
           singleUraian.toLowerCase().includes(group.lokasi.toLowerCase());
-        const untukPembayaran = singleItem
-          ? `${singleUraian}${group.lokasi && !singleHasLoc ? ` (${group.lokasi})` : ""}${invRef}`
-          : `Biaya Transport / Perjalanan Pindah Fasilitator${group.lokasi ? ` (${group.lokasi})` : ""} — ${recDisplay}${invRef}`;
+        const baseUntuk = singleItem
+          ? `${singleUraian}${group.lokasi && !singleHasLoc ? ` (${group.lokasi})` : ""}`
+          : `Biaya Transport / Perjalanan Pindah Fasilitator${group.lokasi ? ` (${group.lokasi})` : ""}`;
+        const untukPembayaran = `${formatBkuAlignedUraian(baseUntuk, recDisplay)}${invRef}`;
         const detailSummary =
           group.items.length > 1
             ? `Rincian (${group.items.length} item): ${group.items.map((it) => it.uraian).join(" · ")}`
@@ -1400,10 +1699,11 @@ function buildGenericEvidencePages(
           group.items.length > 1
             ? `Rincian (${group.items.length} item): ${group.items.map((it) => it.uraian).join(" · ")}`
             : undefined;
-        const untukPembayaran =
+        const baseUntuk =
           group.items.length === 1
-            ? `${group.items[0].uraian} (${group.label})${invRef}`
-            : `Biaya Transportasi Perjalanan Dinas Korwil (Tiket & Transport) — ${group.label}${invRef}`;
+            ? `${group.items[0].uraian} (${group.label})`
+            : `Biaya Transportasi Perjalanan Dinas Korwil (Tiket & Transport) — ${group.label}`;
+        const untukPembayaran = `${formatBkuAlignedUraian(baseUntuk, recDisplay)}${invRef}`;
 
         const effectiveDibuatOleh =
           draft.kwitansiDibuatOleh !== undefined
@@ -1452,10 +1752,11 @@ function buildGenericEvidencePages(
             : resolveRecipientDisplay(draft.recipientMode, draft.items[0]?.penerima || draft.signerName || "")
           : resolveRecipientDisplay(draft.recipientMode, draft.signerName || draft.items[0]?.penerima);
       const invRef = draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
-      const kwtUntuk =
+      const baseKwtUntuk =
         draft.items.length === 1
-          ? `${draft.items[0].uraian}${showRabCode ? ` (Kode RAB ${rabLabel})` : ""}${invRef}`
-          : `${draft.judulDokumen}${showRabCode ? ` (Kode RAB ${rabLabel})` : ""}${invRef}`;
+          ? `${draft.items[0].uraian}${showRabCode ? ` (Kode RAB ${rabLabel})` : ""}`
+          : `${draft.judulDokumen}${showRabCode ? ` (Kode RAB ${rabLabel})` : ""}`;
+      const kwtUntuk = `${formatBkuAlignedUraian(baseKwtUntuk, firstRec)}${invRef}`;
       const effectiveDibuatOleh =
         draft.kwitansiDibuatOleh !== undefined
           ? draft.kwitansiDibuatOleh
@@ -1533,7 +1834,7 @@ function buildGenericEvidencePages(
             ppnBasis: kwtPpnBasis,
             pphType: kwtTaxMode === "WITH_TAX" ? kwtPphType : "NONE",
             pphPct: kwtTaxMode === "WITH_TAX" ? kwtPphPct : 0,
-            untukPembayaran: `${it.uraian}${invRef}`,
+            untukPembayaran: `${formatBkuAlignedUraian(it.uraian, recDisplay)}${invRef}`,
             rabCode: rabLabel,
             showRabCode,
             kota: profile.kotaPengesahan || "Jakarta",
@@ -1626,11 +1927,20 @@ export function renderGenericEvidencePdfHtml(input: {
   profile: SntReportProfile;
   includeKwitansiSlips: boolean;
   prependPagesHtml?: string[];
+  appendPagesHtml?: string[];
   fasilitators?: SntFasilitatorRecord[];
   slipRangeStart?: number;
 }): string {
-  const { type, draft, profile, includeKwitansiSlips, prependPagesHtml, fasilitators, slipRangeStart } =
-    input;
+  const {
+    type,
+    draft,
+    profile,
+    includeKwitansiSlips,
+    prependPagesHtml,
+    appendPagesHtml,
+    fasilitators,
+    slipRangeStart,
+  } = input;
   const slices = expandDraftIntoMonthlySlices(draft, draft.monthlyPrintFilter || "ALL");
   const allPages: string[] = [...(prependPagesHtml || [])];
   for (const slice of slices) {
@@ -1644,6 +1954,9 @@ export function renderGenericEvidencePdfHtml(input: {
         slipRangeStart
       )
     );
+  }
+  if (appendPagesHtml && appendPagesHtml.length > 0) {
+    allPages.push(...appendPagesHtml);
   }
 
   const combinedHtml = allPages

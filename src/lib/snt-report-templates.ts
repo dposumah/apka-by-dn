@@ -296,6 +296,7 @@ export interface SntFasilitatorRecord {
   id: string;
   namaLengkap: string;
   lokasiSNT?: string | null;
+  isActive?: boolean | null;
   jabatan?: string | null;
   instansi?: string | null;
   pendidikan?: string | null;

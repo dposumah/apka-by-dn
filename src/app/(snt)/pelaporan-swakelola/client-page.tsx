@@ -42,7 +42,9 @@ import {
   extractSwakelolaExpenses,
   getActiveSwakelolaMonths,
   mergeSwakelolaConfig,
+  resolveEffectiveSwakelolaConfig,
   sumTaxEntry,
+  SwakelolaBkuVersionMode,
   SwakelolaManualBkuKind,
   SwakelolaReportConfig,
   SwakelolaTaxEntry,
@@ -137,19 +139,34 @@ export function PelaporanSwakelolaClientPage({
     [categories, basis]
   );
 
+  const activeBkuVersion: SwakelolaBkuVersionMode = config.bkuVersion || "WILAYAH_2";
+  const effectiveConfig = useMemo(() => resolveEffectiveSwakelolaConfig(config), [config]);
+
+  const scopedExtractedExpenses = useMemo(
+    () =>
+      activeBkuVersion === "MALEO_W2"
+        ? extracted.expenses.filter((e) =>
+            ["3", "4", "5", "1a", "1b", "1c", "2a", "2b", "2c", "3a", "3b", "4a", "4b", "4c", "6a", "6b", "7a", "7c"].includes(
+              e.rabCode.toLowerCase()
+            )
+          )
+        : extracted.expenses,
+    [extracted.expenses, activeBkuVersion]
+  );
+
   const extractedSummary = useMemo(() => {
     let spjCount = 0;
     let realCount = 0;
     let withReceiptCount = 0;
     let totalAmount = 0;
-    for (const e of extracted.expenses) {
+    for (const e of scopedExtractedExpenses) {
       totalAmount += e.amount;
       if (e.realizationType === "PELAPORAN") spjCount += 1;
       else realCount += 1;
       if (e.receiptUrls.length > 0) withReceiptCount += 1;
     }
     return { spjCount, realCount, withReceiptCount, totalAmount };
-  }, [extracted.expenses]);
+  }, [scopedExtractedExpenses]);
 
   const bkuMonths = useMemo(
     () => buildSwakelolaBkuMonths(extracted.expenses, config),
@@ -179,7 +196,7 @@ export function PelaporanSwakelolaClientPage({
 
   const taxEditorExpenses = useMemo(() => {
     const q = taxSearch.trim().toLowerCase();
-    return extracted.expenses.filter((e) => {
+    return scopedExtractedExpenses.filter((e) => {
       if (taxPeriodFilter === "TAHAP_1") {
         const t1Keys = activeMonths.filter((m) => m.tahap === 1).map((m) => m.key);
         if (!t1Keys.includes(e.monthKey)) return false;
@@ -196,7 +213,7 @@ export function PelaporanSwakelolaClientPage({
         e.noBukti.toLowerCase().includes(q)
       );
     });
-  }, [extracted.expenses, taxPeriodFilter, taxSearch, activeMonths]);
+  }, [scopedExtractedExpenses, taxPeriodFilter, taxSearch, activeMonths]);
 
   // ==================== HANDLERS ====================
   const openHtmlPrint = (html: string) => {
@@ -416,49 +433,99 @@ export function PelaporanSwakelolaClientPage({
         </div>
       </div>
 
-      {/* Bar Switch Basis Data & Opsi Periode */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-bold text-slate-700">Basis Data Transaksi RAB:</span>
-          {(
-            [
-              { id: "PELAPORAN_ONLY" as const, label: "Pelaporan SPJ (Default)" },
-              { id: "PELAPORAN_SMART" as const, label: "Pelaporan Smart (Gabung Real)" },
-              { id: "REAL" as const, label: "Real Kas" },
-            ]
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setBasis(opt.id)}
-              className={`px-2.5 py-1.5 rounded-md font-semibold border transition-colors ${
-                basis === opt.id
-                  ? opt.id === "REAL"
-                    ? "bg-emerald-700 text-white border-emerald-800"
-                    : "bg-slate-900 text-white border-slate-900"
-                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+      {/* Bar Switch Basis Data, Versi BKU & Opsi Periode */}
+      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-slate-700">Basis Data Transaksi RAB:</span>
+            {(
+              [
+                { id: "PELAPORAN_ONLY" as const, label: "Pelaporan SPJ (Default)" },
+                { id: "PELAPORAN_SMART" as const, label: "Pelaporan Smart (Gabung Real)" },
+                { id: "REAL" as const, label: "Real Kas" },
+              ]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setBasis(opt.id)}
+                className={`px-2.5 py-1.5 rounded-md font-semibold border transition-colors ${
+                  basis === opt.id
+                    ? opt.id === "REAL"
+                      ? "bg-emerald-700 text-white border-emerald-800"
+                      : "bg-slate-900 text-white border-slate-900"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+            <Badge variant="outline" className="text-[11px] bg-teal-50 text-teal-900 border-teal-200">
+              {scopedExtractedExpenses.length} transaksi
+              {basis === "PELAPORAN_SMART"
+                ? ` (${extractedSummary.spjCount} SPJ + ${extractedSummary.realCount} Real · B.3b khusus SPJ)`
+                : ""}
+              {" · "}
+              {extractedSummary.withReceiptCount} berbukti · {formatCurrency(extractedSummary.totalAmount)}
+            </Badge>
+          </div>
+          <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={config.includeAugust}
+              onChange={(e) => setConfig((p) => ({ ...p, includeAugust: e.target.checked }))}
+            />
+            <span>Sertakan Bulan Agustus 2026 (Persiapan / Penerimaan Awal)</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-slate-700">Versi Laporan BKU:</span>
+            {(
+              [
+                {
+                  id: "MALEO_W2" as const,
+                  label: "Versi BKU Maleo (18 Pos W2)",
+                },
+                {
+                  id: "WILAYAH_2" as const,
+                  label: "BKU Wilayah 2 (Standard)",
+                },
+              ]
+            ).map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => setConfig((prev) => ({ ...prev, bkuVersion: v.id }))}
+                className={`px-2.5 py-1.5 rounded-md font-semibold border transition-colors ${
+                  activeBkuVersion === v.id
+                    ? v.id === "MALEO_W2"
+                      ? "bg-indigo-700 text-white border-indigo-800"
+                      : "bg-slate-900 text-white border-slate-900"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+            <Badge
+              variant="outline"
+              className={`text-[11px] ${
+                activeBkuVersion === "MALEO_W2"
+                  ? "bg-indigo-50 text-indigo-900 border-indigo-200"
+                  : "bg-slate-50 text-slate-700 border-slate-200"
               }`}
             >
-              {opt.label}
-            </button>
-          ))}
-          <Badge variant="outline" className="text-[11px] bg-teal-50 text-teal-900 border-teal-200">
-            {extracted.expenses.length} transaksi
-            {basis === "PELAPORAN_SMART"
-              ? ` (${extractedSummary.spjCount} SPJ + ${extractedSummary.realCount} Real · B.3b khusus SPJ)`
-              : ""}
-            {" · "}
-            {extractedSummary.withReceiptCount} berbukti · {formatCurrency(extractedSummary.totalAmount)}
-          </Badge>
+              Penandatangan: {effectiveConfig.metadata.ketuaTimPelaksana} &amp; {effectiveConfig.metadata.tenagaAdministrasi}
+            </Badge>
+          </div>
+          {activeBkuVersion === "MALEO_W2" && (
+            <span className="text-[11px] text-indigo-800 font-medium">
+              Pos pusat (A.1, A.2, B.5a, B.7b, B.7d) dikeluarkan dari BKU, Realisasi &amp; Rekap Pajak
+            </span>
+          )}
         </div>
-        <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
-          <input
-            type="checkbox"
-            checked={config.includeAugust}
-            onChange={(e) => setConfig((p) => ({ ...p, includeAugust: e.target.checked }))}
-          />
-          <span>Sertakan Bulan Agustus 2026 (Persiapan / Penerimaan Awal)</span>
-        </label>
       </div>
 
       {banner && (

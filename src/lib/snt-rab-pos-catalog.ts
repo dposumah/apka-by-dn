@@ -50,6 +50,43 @@ export type RabPosCode =
   | "7c"
   | "7d";
 
+/**
+ * 18 Pos RAB khusus lingkup Wilayah 2 (mengeluarkan 5 pos pusat/lintas-wilayah A.1, A.2, B.5a, B.7b, B.7d).
+ */
+export const WILAYAH_2_EXCLUSIVE_RAB_CODES: ReadonlySet<string> = new Set([
+  "3",
+  "4",
+  "5",
+  "1a",
+  "1b",
+  "1c",
+  "2a",
+  "2b",
+  "2c",
+  "3a",
+  "3b",
+  "4a",
+  "4b",
+  "4c",
+  "6a",
+  "6b",
+  "7a",
+  "7c",
+]);
+
+export const CENTRAL_SHARED_RAB_CODES: ReadonlySet<string> = new Set([
+  "1",
+  "2",
+  "5a",
+  "7b",
+  "7d",
+]);
+
+export function isWilayah2ExclusiveRabCode(code?: string | null): boolean {
+  const normalized = String(code || "").trim().toLowerCase();
+  return WILAYAH_2_EXCLUSIVE_RAB_CODES.has(normalized);
+}
+
 export interface RabPosDocDefaults {
   includeInvoice: boolean;
   includeTandaTerima: boolean;
@@ -858,7 +895,7 @@ export function buildDefaultRabPosDraft(
       ppnPct: 0,
       signerName,
       signerTitle: "Ketua Tim Pelaksana",
-      recipientMode: "BLANK",
+      recipientMode: "MANUAL",
       judulDokumen: meta.fullTitle,
       periodeLabel: "September – Desember 2026 (4 Bulan)",
       tanggalDokumen: "2026-09-30",

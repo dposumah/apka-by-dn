@@ -1,5 +1,6 @@
 import { formatCurrency } from "./format";
 import {
+  resolveEffectiveSwakelolaConfig,
   SwakelolaBkuMonthSheet,
   SwakelolaRealisasiSheetModel,
   SwakelolaRekapPajakModel,
@@ -94,7 +95,7 @@ export function renderSwakelolaBkuPdfHtml(
   months: SwakelolaBkuMonthSheet[],
   config: SwakelolaReportConfig
 ): string {
-  const meta = config.metadata;
+  const meta = resolveEffectiveSwakelolaConfig(config).metadata;
   const pages = months
     .map((m, idx) => {
       const rowsHtml =
@@ -202,7 +203,7 @@ export function renderSwakelolaRealisasiPdfHtml(
   sheets: SwakelolaRealisasiSheetModel[],
   config: SwakelolaReportConfig
 ): string {
-  const meta = config.metadata;
+  const meta = resolveEffectiveSwakelolaConfig(config).metadata;
   const pages = sheets
     .map((sheet, idx) => {
       const includeTax =
@@ -347,7 +348,7 @@ export function renderSwakelolaRekapPajakPdfHtml(
   model: SwakelolaRekapPajakModel,
   config: SwakelolaReportConfig
 ): string {
-  const meta = config.metadata;
+  const meta = resolveEffectiveSwakelolaConfig(config).metadata;
   const rowsHtml =
     model.rows.length === 0
       ? `<tr><td colspan="11" class="ctr">Belum ada potongan pajak pada periode ini.</td></tr>`

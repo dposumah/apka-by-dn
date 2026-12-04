@@ -102,3 +102,46 @@ export function detectSntLocationLabel(params: {
     null
   );
 }
+
+/**
+ * Mengekstrak nama penerima setelah penanda "— a.n. <Nama>" atau "- a.n. <Nama>" pada uraian transaksi.
+ */
+export function extractRecipientFromUraian(text?: string | null): string {
+  const raw = String(text || "").trim();
+  if (!raw) return "";
+  const match = raw.match(/(?:—|-|\|)?\s*\ba\.?n\.?\s+([^(\n]+?)\s*$/i);
+  if (!match) return "";
+  let candidate = match[1].trim();
+  if (!candidate || candidate.startsWith("[")) return "";
+  const viaMatch = candidate.match(/\bvia\s+(.+)$/i);
+  if (viaMatch && viaMatch[1]?.trim()) {
+    candidate = viaMatch[1].trim();
+  }
+  return candidate;
+}
+
+/**
+ * Menyelaraskan teks uraian pada BKU, Tanda Terima, dan Kwitansi agar seragam
+ * mengikuti format "Nama Penerima dan Uraian" BKU: `<Uraian> — a.n. <Nama Penerima>`.
+ * Tidak menduplikasi penanda "a.n." bila sudah ada dan mengabaikan placeholder kosong/titik-titik.
+ */
+export function formatBkuAlignedUraian(
+  uraian?: string | null,
+  penerima?: string | null
+): string {
+  const raw = String(uraian || "").trim();
+  if (!raw) return "";
+  if (/(?:—|-|\|)?\s*\ba\.?n\.?\s+/i.test(raw)) {
+    return raw;
+  }
+  const rec = String(penerima || "").trim();
+  if (
+    !rec ||
+    rec === "-" ||
+    /^\.{3,}$/.test(rec.replace(/\s+/g, "")) ||
+    raw.toLowerCase().includes(rec.toLowerCase())
+  ) {
+    return raw;
+  }
+  return `${raw} — a.n. ${rec}`;
+}

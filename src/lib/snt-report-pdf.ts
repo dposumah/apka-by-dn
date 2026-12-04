@@ -1,5 +1,6 @@
 import { formatCurrency, terbilangRupiah } from "./format";
 import { getExpenseReceiptUrls, renderReceiptAttachmentPagesHtml } from "./expense-receipts";
+import { formatBkuAlignedUraian } from "./snt-rab-scope";
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
   DEFAULT_SLIP_ADMIN_NAME,
@@ -1239,7 +1240,7 @@ export function renderStandaloneKwitansiPdfHtml(input: {
             ppnBasis: input.kwitansiTax?.ppnBasis,
             pphType: input.kwitansiTax?.pphType,
             pphPct: input.kwitansiTax?.pphPct,
-            untukPembayaran: item.perihal,
+            untukPembayaran: formatBkuAlignedUraian(item.perihal, item.penerima),
             rabCode: item.rabLabel || undefined,
             showRabCode: Boolean(item.rabLabel),
             kota: input.kotaPengesahan || "Jakarta",

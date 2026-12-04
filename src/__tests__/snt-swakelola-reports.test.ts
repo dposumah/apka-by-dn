@@ -358,4 +358,123 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     expect(b3bReal).toHaveLength(1);
     expect(b3bReal[0].amount).toBe(850000);
   });
+
+  it("supports Versi BKU Maleo (18 Pos W2), sequential voucher fallback, a.n. descriptions, and Maleo signatories", () => {
+    const categoriesMixed: SntRabCategoryRecord[] = [
+      {
+        id: "cat-a",
+        name: "A. BIAYA PERSONEL",
+        items: [
+          {
+            id: "i-a1",
+            code: "1",
+            name: "Ketua Tim Pelaksana",
+            totalBudget: 15000000,
+            expenses: [
+              {
+                id: "exp-a1-pusat",
+                rabItemId: "i-a1",
+                amount: 3600000,
+                description: "Honorarium Ketua Tim — a.n. Mutiara",
+                date: "2026-10-09",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+              },
+            ],
+          },
+          {
+            id: "i-a4",
+            code: "4",
+            name: "Fasilitator",
+            totalBudget: 120327396,
+            expenses: [
+              {
+                id: "exp-a4-1",
+                rabItemId: "i-a4",
+                amount: 5729876,
+                description: "Honorarium Fasilitator Kab. Buton Tengah bulan Oktober 2026",
+                date: "2026-10-30",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+                fasilitator: { id: "f1", namaLengkap: "Muliyadi, S.Kom., M.Cs.", lokasiSNT: "Kab. Buton Tengah" },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "cat-b",
+        name: "B. BIAYA NONPERSONEL",
+        items: [
+          {
+            id: "i-b4b",
+            code: "4b",
+            name: "Sertifikasi Master of Trainer",
+            totalBudget: 24000000,
+            expenses: [
+              {
+                id: "exp-b4b-1",
+                rabItemId: "i-b4b",
+                amount: 24000000,
+                description: "Biaya sertifikasi STEM.org — a.n. STEM.org",
+                date: "2026-09-15",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const extracted = extractSwakelolaExpenses(categoriesMixed, "PELAPORAN_ONLY");
+    const cfgMaleo = getDefaultSwakelolaConfig();
+    cfgMaleo.bkuVersion = "MALEO_W2";
+    cfgMaleo.taxByExpenseId["exp-a4-1"] = {
+      golongan: "-",
+      ppn: 0,
+      pph21: 28649,
+      pph22: 0,
+      pph23: 0,
+      sspb: 0,
+      sudahDisetor: false,
+    };
+
+    const bku = buildSwakelolaBkuMonths(extracted.expenses, cfgMaleo);
+    const sepRows = bku[0].rows;
+    const oktRows = bku[1].rows;
+
+    // A.1 excluded in MALEO_W2 mode; B.4b in Sep uses sequential voucher & avoids duplicate a.n.
+    expect(oktRows.some((r) => r.sourceExpenseId === "exp-a1-pusat")).toBe(false);
+    expect(sepRows[0].noBukti).toBe("001/BKU-SNT/MTC/IX/2026");
+    expect(sepRows[0].uraian).toBe("Biaya sertifikasi STEM.org — a.n. STEM.org (B.4b)");
+
+    // A.4 in Okt appends — a.n. Muliyadi and emits PJK-P/002
+    const a4Row = oktRows.find((r) => r.sourceExpenseId === "exp-a4-1");
+    expect(a4Row?.noBukti).toBe("002/BKU-SNT/MTC/X/2026");
+    expect(a4Row?.uraian).toBe(
+      "Honorarium Fasilitator Kab. Buton Tengah bulan Oktober 2026 — a.n. Muliyadi, S.Kom., M.Cs. (A.4)"
+    );
+    expect(oktRows.some((r) => r.noBukti === "PJK-P/002")).toBe(true);
+
+    // Realisasi Anggaran scopes to 18 Wilayah 2 pos in MALEO_W2 mode
+    const realisasiMaleo = buildSwakelolaRealisasiBundle(
+      extracted.expenses,
+      extracted.budgetByCode,
+      extracted.officialPaguTotal,
+      cfgMaleo
+    );
+    expect(realisasiMaleo.total.rows).toHaveLength(18);
+    expect(realisasiMaleo.total.rows.some((r) => r.code === "1")).toBe(false);
+
+    // PDF output reflects Maleo signatories in MALEO_W2 mode vs Wilayah 2 in WILAYAH_2 mode
+    const maleoPdf = renderSwakelolaBkuPdfHtml(bku, cfgMaleo);
+    expect(maleoPdf).toContain("Mutiara Hikma Mahendradatta, BBA., MBA");
+    expect(maleoPdf).toContain("Rika Anggia, S.Ak., M.Ak.");
+
+    const cfgW2 = { ...cfgMaleo, bkuVersion: "WILAYAH_2" as const };
+    const w2Pdf = renderSwakelolaBkuPdfHtml(buildSwakelolaBkuMonths(extracted.expenses, cfgW2), cfgW2);
+    expect(w2Pdf).toContain("Jully Tjindrawan, MBA");
+    expect(w2Pdf).toContain("Galvin Amaris Limbrawan");
+  });
 });

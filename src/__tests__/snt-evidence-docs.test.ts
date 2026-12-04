@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { formatBkuAlignedUraian } from "../lib/snt-rab-scope";
 import {
   BLANK_SIGNATURE_LINE,
   buildDraftFromDriveMockupPreset,
@@ -10,10 +11,13 @@ import {
   computeTarget80Strategy,
   DRIVE_MOCKUP_PRESETS,
   expandDraftIntoMonthlySlices,
+  extractRecipientFromUraian,
+  getDefaultBastHddDraft,
   getDefaultGenericEvidenceDraft,
   getDefaultSewaRumahDraft,
   getHonorTimPresetByRabCode,
   matchGenericSpjRecordedExpenses,
+  pickPrimaryWilayah2Facilitator,
   resolveRecipientDisplay,
   SNT_RAB_HONOR_FASIL_UNIT_PRICE,
   SNT_RAB_TENAGA_ADMIN_UNIT_PRICE,
@@ -26,9 +30,11 @@ import {
   renderSlipHonorariumPdfDocumentHtml,
 } from "../lib/snt-brand-kop";
 import {
+  buildBastHddPagesHtml,
   buildSewaRumahContractPageHtml,
   getRoboticPackageKeyForRabCode,
   RE_PACKAGE_INVOICE_PRESETS,
+  renderBastHddPdfHtml,
   renderGenericEvidencePdfHtml,
   renderMonthlyFacilitatorHonorPdfHtml,
   renderRoboticPackageInvoicePdfHtml,
@@ -1517,5 +1523,230 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(html).toContain(fasilitators[1].ttdUrl!);
     expect(html).toMatch(/Dibuat oleh,[\s\S]*?Muh\. Hanifudin H, S\.Pd/);
     expect(html).toMatch(/Dibuat oleh,[\s\S]*?Agung Ramadhan/);
+  });
+
+  it("picks primary W2 facilitator, extracts a.n. recipients, and renders B.3b facilitator signatures even when landlord is blank", () => {
+    const profile = getDefaultSntReportProfile();
+    const fasilitators = [
+      { id: "f-ahmad", namaLengkap: "Ahmad", lokasiSNT: "Kab. Tanjung Jabung Timur", ttdUrl: null, isActive: true },
+      {
+        id: "f-chindra",
+        namaLengkap: "Chindra Saputra, S.Kom., M.S.I.",
+        lokasiSNT: "Kab. Tanjung Jabung Timur",
+        ttdUrl: "https://example.com/ttd-chindra.png",
+        isActive: true,
+      },
+      {
+        id: "f-muliyadi",
+        namaLengkap: "Muliyadi, S.Kom., M.Cs.",
+        lokasiSNT: "Kab. Buton Tengah",
+        ttdUrl: "https://example.com/ttd-muliyadi.png",
+        isActive: true,
+      },
+    ];
+
+    expect(pickPrimaryWilayah2Facilitator(fasilitators, "tanjabtim")?.namaLengkap).toBe(
+      "Chindra Saputra, S.Kom., M.S.I."
+    );
+    expect(
+      extractRecipientFromUraian("Bantuan sewa rumah bulan Okt 2026 — a.n. Muliyadi, S.Kom., M.Cs.")
+    ).toBe("Muliyadi, S.Kom., M.Cs.");
+
+    // Kontrak Sewa with BLANK landlord keeps PIHAK KEDUA facilitator name + digital signature
+    const sewaBlankOwner = {
+      ...getDefaultSewaRumahDraft(),
+      recipientMode: "BLANK" as const,
+      namaPemilik: "",
+      namaFasilitator: "Chindra Saputra, S.Kom., M.S.I.",
+      lokasiSnt: "Kab. Tanjung Jabung Timur",
+    };
+    const contractHtml = buildSewaRumahContractPageHtml(sewaBlankOwner, profile, {
+      fasilitators,
+      includeSignatures: true,
+    });
+    expect(contractHtml).toContain("Chindra Saputra, S.Kom., M.S.I.");
+    expect(contractHtml).toContain("https://example.com/ttd-chindra.png");
+
+    // Multi-facilitator Pos B.3b splits Tanda Terima per facilitator with digital signatures
+    const b3bMulti = {
+      ...buildDefaultRabPosDraft("3b", profile),
+      kopSurat: "maleo" as const,
+      recipientMode: "MANUAL" as const,
+      includeDaftarTandaTerima: true,
+      includeKwitansi: true,
+      includeSignatures: true,
+      items: [
+        {
+          id: "b3b-1",
+          tanggal: "2026-10-01",
+          lokasi: "Kab. Tanjung Jabung Timur",
+          uraian: "Bantuan sewa rumah Oktober 2026",
+          penerima: "Chindra Saputra, S.Kom., M.S.I.",
+          volume: 1,
+          satuan: "bulan",
+          hargaSatuan: 2000000,
+          nominal: 2000000,
+        },
+        {
+          id: "b3b-2",
+          tanggal: "2026-10-01",
+          lokasi: "Kab. Buton Tengah",
+          uraian: "Bantuan sewa rumah Oktober 2026",
+          penerima: "Muliyadi, S.Kom., M.Cs.",
+          volume: 1,
+          satuan: "bulan",
+          hargaSatuan: 2000000,
+          nominal: 2000000,
+        },
+      ],
+    };
+    const b3bMultiHtml = renderGenericEvidencePdfHtml({
+      type: "SEWA_RUMAH",
+      draft: b3bMulti,
+      profile,
+      includeKwitansiSlips: true,
+      fasilitators,
+    });
+    expect(b3bMultiHtml.match(/>\s*TANDA TERIMA\s*</g)).toHaveLength(2);
+    expect(b3bMultiHtml).toContain("https://example.com/ttd-chindra.png");
+    expect(b3bMultiHtml).toContain("https://example.com/ttd-muliyadi.png");
+  });
+
+  it("renders Pos B.7c BAST Hardisk Eksternal 1 TB in both combined procurement and per-location distribution modes", () => {
+    const profile = {
+      ...getDefaultSntReportProfile(),
+      ttdKorwilUrl: "https://example.com/ttd-korwil.png",
+      ttdKetuaYayasanUrl: "https://example.com/ttd-ketua.png",
+    };
+    const fasilitators = [
+      {
+        id: "f1",
+        namaLengkap: "Muliyadi, S.Kom., M.Cs.",
+        lokasiSNT: "Kab. Buton Tengah",
+        ttdUrl: "https://example.com/ttd-muliyadi.png",
+        isActive: true,
+      },
+      {
+        id: "f2",
+        namaLengkap: "Chindra Saputra, S.Kom., M.S.I.",
+        lokasiSNT: "Kab. Tanjung Jabung Timur",
+        ttdUrl: "https://example.com/ttd-chindra.png",
+        isActive: true,
+      },
+    ];
+
+    const bastDraft = getDefaultBastHddDraft(fasilitators);
+    expect(bastDraft.items).toHaveLength(6);
+    expect(bastDraft.items.reduce((s, it) => s + it.volume, 0)).toBe(6);
+    expect(bastDraft.items[0].penerimaLokasi).toBe("Muliyadi, S.Kom., M.Cs.");
+    expect(bastDraft.items[4].penerimaLokasi).toBe("Chindra Saputra, S.Kom., M.S.I.");
+
+    // 1. Mode GABUNGAN_PENGADAAN (1 lembar, 6 unit)
+    const combinedHtml = renderBastHddPdfHtml({
+      draft: bastDraft,
+      profile,
+      kopSurat: "lpd",
+      fasilitators,
+      includeSignatures: true,
+    });
+    expect(combinedHtml.match(/BERITA ACARA SERAH TERIMA BARANG/g)).toHaveLength(1);
+    expect(combinedHtml).toContain("POS RAB B.7c");
+    expect(combinedHtml).toContain("Maleo Teknologi Indonesia");
+    expect(combinedHtml).toContain("Jully Tjindrawan, MBA");
+    expect(combinedHtml).toContain("Mutiara Hikma Mahendradatta, BBA., MBA");
+    expect(combinedHtml).toContain("6 unit");
+    expect(combinedHtml).toContain("https://example.com/ttd-korwil.png");
+    expect(combinedHtml).toContain("https://example.com/ttd-ketua.png");
+
+    // 2. Mode PER_LOKASI_FASIL (6 lembar, 1 per lokasi SNT + TTD digital fasilitator)
+    const perLocHtml = renderBastHddPdfHtml({
+      draft: { ...bastDraft, bastMode: "PER_LOKASI_FASIL" },
+      profile,
+      kopSurat: "maleo",
+      fasilitators,
+      includeSignatures: true,
+    });
+    expect(perLocHtml.match(/BERITA ACARA SERAH TERIMA BARANG/g)).toHaveLength(6);
+    expect(perLocHtml).toContain("001/BAST/HDD-W2/MTC/XII/2026");
+    expect(perLocHtml).toContain("006/BAST/HDD-W2/MTC/XII/2026");
+    expect(perLocHtml).toContain("https://example.com/ttd-muliyadi.png");
+    expect(perLocHtml).toContain("https://example.com/ttd-chindra.png");
+
+    // 3. Bundle Pos B.7c menggabungkan Invoice/Kwitansi + BAST melalui appendPagesHtml
+    const b7cDraft = { ...buildDefaultRabPosDraft("7c", profile), includeSignatures: false };
+    const bundledHtml = renderGenericEvidencePdfHtml({
+      type: "INVOICE_KUITANSI_MITRA",
+      draft: b7cDraft,
+      profile,
+      includeKwitansiSlips: true,
+      appendPagesHtml: buildBastHddPagesHtml(bastDraft, profile, {
+        kopSurat: b7cDraft.kopSurat,
+        fasilitators,
+        includeSignatures: false,
+      }),
+      fasilitators,
+    });
+    expect(bundledHtml).toContain("INVOICE");
+    expect(bundledHtml).toContain("BERITA ACARA SERAH TERIMA BARANG");
+    expect(bundledHtml).not.toContain('data-signature-img="true"');
+  });
+
+  it("aligns Tanda Terima and Kwitansi descriptions to BKU Nama Penerima dan Uraian format without duplicating a.n.", () => {
+    expect(
+      formatBkuAlignedUraian("Bantuan sewa rumah bulan Oktober 2026 Fasilitator Kab. Tebo", "Cahyana Putra Pratama, S.Kom.")
+    ).toBe("Bantuan sewa rumah bulan Oktober 2026 Fasilitator Kab. Tebo — a.n. Cahyana Putra Pratama, S.Kom.");
+    expect(
+      formatBkuAlignedUraian(
+        "Bantuan sewa rumah bulan Oktober 2026 — a.n. Cahyana Putra Pratama, S.Kom.",
+        "Cahyana Putra Pratama, S.Kom."
+      )
+    ).toBe("Bantuan sewa rumah bulan Oktober 2026 — a.n. Cahyana Putra Pratama, S.Kom.");
+    expect(
+      formatBkuAlignedUraian("Bantuan sewa rumah bulan Oktober 2026", "................................................")
+    ).toBe("Bantuan sewa rumah bulan Oktober 2026");
+
+    const profile = getDefaultSntReportProfile();
+    const ttHtml = renderMaleoTandaTerimaHtml({
+      kopSurat: "maleo",
+      profile,
+      tanggal: "2026-10-30",
+      kepadaYth: "Muliyadi, S.Kom., M.Cs.",
+      diterimaOleh: "Muliyadi, S.Kom., M.Cs.",
+      items: [{ deskripsi: "Honorarium Fasilitator Kab. Buton Tengah bulan Oktober 2026", total: 5729876 }],
+    });
+    expect(ttHtml).toContain("NAMA PENERIMA DAN URAIAN");
+    expect(ttHtml).toContain(
+      "Honorarium Fasilitator Kab. Buton Tengah bulan Oktober 2026 — a.n. Muliyadi, S.Kom., M.Cs."
+    );
+
+    const kwtHtml = renderModernKuitansiHtml({
+      kopSurat: "maleo",
+      profile,
+      noKwitansi: "KWT.2026.10.30.001",
+      sudahTerimaDari: "Yayasan Maleo Talenta Cendekia",
+      amount: 2000000,
+      untukPembayaran: "Bantuan sewa rumah bulan Oktober 2026 Fasilitator Kab. Buton Tengah",
+      kota: "Jakarta",
+      tanggal: "2026-10-30",
+      penerimaDisplay: "Muliyadi, S.Kom., M.Cs.",
+      penerimaRole: "Yang menerima,",
+    });
+    expect(kwtHtml).toContain(
+      "Bantuan sewa rumah bulan Oktober 2026 Fasilitator Kab. Buton Tengah — a.n. Muliyadi, S.Kom., M.Cs."
+    );
+
+    const blankKwtHtml = renderModernKuitansiHtml({
+      kopSurat: "maleo",
+      profile,
+      noKwitansi: "KWT.2026.10.30.002",
+      sudahTerimaDari: "Yayasan Maleo Talenta Cendekia",
+      amount: 2000000,
+      untukPembayaran: "Bantuan sewa rumah bulan Oktober 2026",
+      kota: "Jakarta",
+      tanggal: "2026-10-30",
+      penerimaDisplay: "................................................",
+      penerimaRole: "Yang menerima,",
+    });
+    expect(blankKwtHtml).not.toContain("a.n. ......");
   });
 });
