@@ -177,9 +177,10 @@ export function EvidenceDocsTab({
   const [a4TanggalCetak, setA4TanggalCetak] = useState<string>("2026-10-31");
   const [customA4RowsByKey, setCustomA4RowsByKey] = useState<Record<string, MonthlyHonorReceiptRow[]>>({});
 
-  // ==================== STATE KHUSUS KONTRAK & PER LOKASI SEWA RUMAH (POS B.3b) ====================
+  // ==================== STATE KHUSUS KONTRAK & PER LOKASI SEWA RUMAH (POS B.3b) & PER FASIL (POS B.3a) ====================
   const [sewaIncludeKontrak, setSewaIncludeKontrak] = useState<boolean>(true);
   const [sewaLocationFilter, setSewaLocationFilter] = useState<string>("SPLIT_ALL_LOCATIONS");
+  const [pindahFasilFilter, setPindahFasilFilter] = useState<string>("SPLIT_ALL_FASIL");
   const [sewaDraftsByLoc, setSewaDraftsByLoc] = useState<Record<string, SewaRumahContractDraft>>(() => {
     const savedByLoc = evidenceDrafts["EVIDENCE_SEWA_RUMAH_BY_LOC"] as
       | Record<string, Partial<SewaRumahContractDraft>>
@@ -1153,6 +1154,35 @@ export function EvidenceDocsTab({
       openHtmlWindow(
         renderMultiBundleGenericEvidencePdfHtml(bundles, profile, title, fasilitators)
       );
+      return;
+    }
+
+    // Khusus Pos B.3a (Transport Pindah Fasilitator): filter ke 1 fasilitator jika dipilih, atau pisah otomatis per fasilitator
+    if (activeRabCode === "3a" && pindahFasilFilter !== "SPLIT_ALL_FASIL") {
+      const targetNorm = pindahFasilFilter.trim().toLowerCase();
+      const filteredItems = currentDraft.items.filter(
+        (it) => (it.penerima || "").trim().toLowerCase() === targetNorm
+      );
+      if (filteredItems.length === 0) {
+        setBanner({
+          type: "err",
+          text: `Tidak ada baris transaksi Pos B.3a untuk fasilitator "${pindahFasilFilter}".`,
+        });
+        return;
+      }
+      const singleDraft: GenericEvidenceDraft = {
+        ...currentDraft,
+        judulDokumen: `Transport Pindah Fasilitator — ${pindahFasilFilter}`,
+        items: filteredItems,
+      };
+      const html = renderGenericEvidencePdfHtml({
+        type: activeMeta.pdfDocType,
+        draft: singleDraft,
+        profile,
+        includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
+        fasilitators,
+      });
+      openHtmlWindow(html);
       return;
     }
 
@@ -2862,6 +2892,60 @@ export function EvidenceDocsTab({
                   </div>
                 )}
 
+                {/* Selector Per Fasilitator khusus Pos B.3a (Transport Pindah Fasilitator) */}
+                {activeRabCode === "3a" && (() => {
+                  const fasilMap = new Map<string, { name: string; count: number }>();
+                  for (const it of currentDraft.items) {
+                    const name = (it.penerima || "").trim();
+                    if (!name) continue;
+                    const key = name.toLowerCase();
+                    const prev = fasilMap.get(key);
+                    if (prev) prev.count += 1;
+                    else fasilMap.set(key, { name, count: 1 });
+                  }
+                  const fasilEntries = Array.from(fasilMap.values());
+                  if (fasilEntries.length === 0) return null;
+                  return (
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-2.5 text-xs">
+                      <div>
+                        <div className="font-bold text-indigo-950">
+                          Cetak Per Fasilitator — Transport Pindah Fasilitator (Pos B.3a)
+                        </div>
+                        <p className="text-[11px] text-indigo-800/80">
+                          Tanda Terima &amp; Kwitansi otomatis dipisah per fasilitator beserta TTD digital masing-masing (seperti Bantuan Sewa Rumah). Pilih satu fasilitator bila ingin menyaring atau mencetak khusus 1 orang.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPindahFasilFilter("SPLIT_ALL_FASIL")}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                            pindahFasilFilter === "SPLIT_ALL_FASIL"
+                              ? "bg-indigo-700 text-white border-indigo-800"
+                              : "bg-white text-slate-700 border-indigo-200 hover:bg-indigo-100"
+                          }`}
+                        >
+                          Semua Fasilitator ({fasilEntries.length} Fasil · Pisah Per Fasil)
+                        </button>
+                        {fasilEntries.map((fe) => (
+                          <button
+                            key={fe.name}
+                            type="button"
+                            onClick={() => setPindahFasilFilter(fe.name)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                              pindahFasilFilter.toLowerCase() === fe.name.toLowerCase()
+                                ? "bg-slate-900 text-white border-slate-900"
+                                : "bg-white text-slate-700 border-slate-200 hover:bg-indigo-50"
+                            }`}
+                          >
+                            {fe.name} ({fe.count})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Form Khusus Kontrak Sewa Rumah (muncul bila Pos B.3b & Kontrak Sewa dicentang) */}
                 {activeRabCode === "3b" && sewaIncludeKontrak && (
                   <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5 text-xs">
@@ -3555,11 +3639,22 @@ export function EvidenceDocsTab({
                   const isSingleSewaLoc =
                     activeRabCode === "3b" &&
                     SNT_WILAYAH_2_LOCATIONS.some((l) => l.id === sewaLocationFilter);
+                  const isSinglePindahFasil =
+                    activeRabCode === "3a" && pindahFasilFilter !== "SPLIT_ALL_FASIL";
                   const visibleIndexedItems = currentDraft.items
                     .map((it, origIdx) => ({ it, origIdx }))
-                    .filter(({ it }) =>
-                      isSingleSewaLoc ? matchWilayah2LocationId(it.lokasi) === sewaLocationFilter : true
-                    );
+                    .filter(({ it }) => {
+                      if (isSingleSewaLoc) {
+                        return matchWilayah2LocationId(it.lokasi) === sewaLocationFilter;
+                      }
+                      if (isSinglePindahFasil) {
+                        return (
+                          (it.penerima || "").trim().toLowerCase() ===
+                          pindahFasilFilter.trim().toLowerCase()
+                        );
+                      }
+                      return true;
+                    });
                   const visibleTotal = visibleIndexedItems.reduce(
                     (s, { it }) => s + (Number(it.nominal) || 0),
                     0

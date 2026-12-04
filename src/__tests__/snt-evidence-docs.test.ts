@@ -1426,4 +1426,96 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(a5SignedHtml).toContain(profileWithSigs.ttdAdminUrl);
     expect(a5SignedHtml).toContain(profileWithSigs.ttdKetuaYayasanUrl);
   });
+
+  it("splits Pos B.3a (Transport Pindah Fasilitator) Tanda Terima and Kwitansi per facilitator with matching digital signatures", () => {
+    const profile = getDefaultSntReportProfile();
+    const fasilitators: SntFasilitatorRecord[] = [
+      {
+        id: "f-hanif",
+        namaLengkap: "Muh. Hanifudin H, S.Pd",
+        lokasiSNT: "Kota Tidore Kepulauan",
+        bankName: "BRI",
+        bankAccount: "111",
+        npwpNik: "111",
+        ttdUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/hanif.png",
+      },
+      {
+        id: "f-agung",
+        namaLengkap: "Agung Ramadhan",
+        lokasiSNT: "Kota Tidore Kepulauan",
+        bankName: "BRI",
+        bankAccount: "222",
+        npwpNik: "222",
+        ttdUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/agung.png",
+      },
+    ];
+
+    const b3aDraft = {
+      ...buildDefaultRabPosDraft("3a", profile),
+      kopSurat: "maleo" as const,
+      recipientMode: "MANUAL" as const,
+      includeInvoice: false,
+      includeDaftarTandaTerima: true,
+      includeKwitansi: true,
+      includeSignatures: true,
+      items: [
+        {
+          id: "real-1",
+          tanggal: "2026-10-04",
+          lokasi: "Kota Tidore Kepulauan",
+          uraian: "Tiket Fasil Fulltimer a.n MUHAMMAD HANIFUDIN HAMMAM",
+          penerima: "Muh. Hanifudin H, S.Pd",
+          volume: 1,
+          satuan: "paket",
+          hargaSatuan: 4502560,
+          nominal: 4502560,
+        },
+        {
+          id: "real-2",
+          tanggal: "2026-10-07",
+          lokasi: "Kota Tidore Kepulauan",
+          uraian: "Transport Fasilitator Ternate - Jakarta",
+          penerima: "Agung Ramadhan",
+          volume: 1,
+          satuan: "paket",
+          hargaSatuan: 3577600,
+          nominal: 3577600,
+        },
+        {
+          id: "real-3",
+          tanggal: "2026-10-24",
+          lokasi: "Kota Tidore Kepulauan",
+          uraian: "Sriwijaya Air (Adult) TTE - CGK | 26 Oct 2026 Fasil Agung Ramadhan",
+          penerima: "Agung Ramadhan",
+          volume: 1,
+          satuan: "paket",
+          hargaSatuan: 3268000,
+          nominal: 3268000,
+        },
+      ],
+    };
+
+    const html = renderGenericEvidencePdfHtml({
+      type: "PINDAH_FASIL",
+      draft: b3aDraft,
+      profile,
+      includeKwitansiSlips: true,
+      fasilitators,
+    });
+
+    // Harus menghasilkan 2 halaman Tanda Terima (1 per fasil) + 2 halaman Kwitansi (1 per fasil)
+    const ttMatches = html.match(/>\s*TANDA TERIMA\s*</g) || [];
+    const kwtMatches = html.match(/>\s*KWITANSI\s*</g) || [];
+    expect(ttMatches).toHaveLength(2);
+    expect(kwtMatches).toHaveLength(2);
+
+    // Masing-masing fasilitator mendapat nominal sendiri (bukan digabung Rp 11.348.160) & TTD masing-masing
+    expect(html).toContain("4.502.560");
+    expect(html).toContain("6.845.600");
+    expect(html).not.toContain("11.348.160");
+    expect(html).toContain(fasilitators[0].ttdUrl!);
+    expect(html).toContain(fasilitators[1].ttdUrl!);
+    expect(html).toMatch(/Dibuat oleh,[\s\S]*?Muh\. Hanifudin H, S\.Pd/);
+    expect(html).toMatch(/Dibuat oleh,[\s\S]*?Agung Ramadhan/);
+  });
 });

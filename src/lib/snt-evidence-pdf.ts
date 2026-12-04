@@ -791,6 +791,43 @@ function buildGenericEvidencePages(
     (draft.rabCode || "").trim().toLowerCase()
   );
   const isPerjadinTransportPos = (draft.rabCode || "").trim().toLowerCase() === "2a";
+  const isPindahFasilPos = (draft.rabCode || "").trim().toLowerCase() === "3a";
+
+  const groupItemsByFacilitator = (items: GenericEvidenceDraft["items"]) => {
+    const map = new Map<
+      string,
+      { penerima: string; lokasi: string; items: GenericEvidenceDraft["items"] }
+    >();
+    items.forEach((it, idx) => {
+      let penerimaName = (it.penerima || "").trim();
+      if (!penerimaName && fasilitators && fasilitators.length > 0) {
+        const hay = `${it.uraian || ""} ${it.catatan || ""}`.toLowerCase();
+        const byName = fasilitators.find((f) => {
+          const base = f.namaLengkap.split(",")[0].trim().toLowerCase();
+          return base.length >= 4 && hay.includes(base);
+        });
+        if (byName) penerimaName = byName.namaLengkap;
+      }
+      const locLabel = (it.lokasi || "").trim();
+      const key = penerimaName
+        ? `fasil:${penerimaName.toLowerCase()}`
+        : locLabel
+          ? `loc:${locLabel.toLowerCase()}`
+          : `row:${idx}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(it);
+        if (!existing.lokasi && locLabel) existing.lokasi = locLabel;
+      } else {
+        map.set(key, {
+          penerima: penerimaName,
+          lokasi: locLabel,
+          items: [it],
+        });
+      }
+    });
+    return Array.from(map.values());
+  };
 
   const groupItemsBySnt = (items: GenericEvidenceDraft["items"]) => {
     const map = new Map<string, { label: string; items: GenericEvidenceDraft["items"] }>();
@@ -826,7 +863,63 @@ function buildGenericEvidencePages(
           );
     const firstRecipientSigUrl = resolveDigitalSignatureUrl(firstRecipient, sigOpts);
 
-    if (isPerjadinKorwilPos && draft.items.length > 0) {
+    if (isPindahFasilPos && draft.items.length > 0) {
+      // Pos B.3a (Transport Pindah Fasilitator): dicetak terpisah per fasilitator (dipasangkan bersama Kwitansi per fasilitator di blok bawah jika Kwitansi juga dicentang)
+      const fasilGroups = groupItemsByFacilitator(draft.items);
+      const willPairWithKwitansi =
+        (draft.includeSlipGaji !== undefined || draft.includeKwitansi !== undefined
+          ? Boolean(draft.includeKwitansi)
+          : includeKwitansiSlips && !isSlipHonorariumRabCode(draft.rabCode, draft.judulDokumen)) &&
+        !(includeInvoice && !includeDaftar);
+
+      if (!willPairWithKwitansi) {
+        for (const group of fasilGroups) {
+          const groupDates = group.items
+            .map((it) => (it.tanggal || "").trim())
+            .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
+            .sort();
+          const groupTanggal =
+            groupDates.length > 0 ? groupDates[groupDates.length - 1] : draft.tanggalDokumen;
+          const groupRec =
+            fasilGroups.length === 1 && draft.tandaTerimaPenerima !== undefined
+              ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+              : resolveRecipientDisplay(
+                  draft.recipientMode,
+                  group.penerima || (fasilGroups.length === 1 ? draft.tandaTerimaPenerima : "") || ""
+                );
+          const groupRecSigUrl = resolveDigitalSignatureUrl(groupRec, sigOpts);
+          const groupCatatan = group.lokasi
+            ? draft.catatan
+              ? `Lokasi SNT: ${group.lokasi} · ${draft.catatan}`
+              : `Lokasi SNT: ${group.lokasi}`
+            : draft.catatan;
+
+          pages.push(
+            renderMaleoTandaTerimaHtml({
+              kopSurat: activeKop,
+              profile,
+              tanggal: groupTanggal,
+              kepadaYth: groupRec,
+              items: group.items.map((it) => {
+                const uraianStr = String(it.uraian || "").trim();
+                const hasLocAlready =
+                  Boolean(it.lokasi) &&
+                  uraianStr.toLowerCase().includes(String(it.lokasi || "").trim().toLowerCase());
+                return {
+                  deskripsi: `${uraianStr}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`,
+                  total: Number(it.nominal) || 0,
+                };
+              }),
+              dibayarkanOleh: tandaTerimaPayer,
+              diterimaOleh: groupRec,
+              dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
+              diterimaOlehSignatureUrl: groupRecSigUrl,
+              catatan: groupCatatan,
+            })
+          );
+        }
+      }
+    } else if (isPerjadinKorwilPos && draft.items.length > 0) {
       const sntGroups = groupItemsBySnt(draft.items);
 
       for (const group of sntGroups) {
@@ -1165,7 +1258,115 @@ function buildGenericEvidencePages(
 
     const isSewaRumahPos = draft.rabCode.trim().toLowerCase() === "3b";
 
-    if (isPerjadinTransportPos && draft.items.length > 0) {
+    if (isPindahFasilPos && draft.items.length > 0 && !(includeInvoice && !includeDaftar)) {
+      // Pos B.3a (Transport Pindah Fasilitator): pasangkan 1 Tanda Terima + 1 Kwitansi per fasilitator (seperti Pos B.3b)
+      const fasilGroups = groupItemsByFacilitator(draft.items);
+      const invRef = includeInvoice && draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
+      const emitPairedTandaTerima = includeDaftar && activeKop === "maleo" && !includePph;
+
+      fasilGroups.forEach((group, groupIdx) => {
+        const groupDates = group.items
+          .map((it) => (it.tanggal || "").trim())
+          .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
+          .sort();
+        const groupDate =
+          groupDates.length > 0 ? groupDates[groupDates.length - 1] : draft.tanggalDokumen;
+        const recDisplay =
+          fasilGroups.length === 1 && draft.tandaTerimaPenerima !== undefined
+            ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+            : resolveRecipientDisplay(
+                draft.recipientMode,
+                group.penerima || (fasilGroups.length === 1 ? draft.tandaTerimaPenerima : "") || ""
+              );
+        const recSigUrl = resolveDigitalSignatureUrl(recDisplay, sigOpts);
+        const groupCatatan = group.lokasi
+          ? draft.catatan
+            ? `Lokasi SNT: ${group.lokasi} · ${draft.catatan}`
+            : `Lokasi SNT: ${group.lokasi}`
+          : draft.catatan;
+
+        if (emitPairedTandaTerima) {
+          pages.push(
+            renderMaleoTandaTerimaHtml({
+              kopSurat: activeKop,
+              profile,
+              tanggal: groupDate,
+              kepadaYth: recDisplay,
+              items: group.items.map((it) => {
+                const uraianStr = String(it.uraian || "").trim();
+                const hasLocAlready =
+                  Boolean(it.lokasi) &&
+                  uraianStr.toLowerCase().includes(String(it.lokasi || "").trim().toLowerCase());
+                return {
+                  deskripsi: `${uraianStr}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`,
+                  total: Number(it.nominal) || 0,
+                };
+              }),
+              dibayarkanOleh: tandaTerimaPayer,
+              diterimaOleh: recDisplay,
+              dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
+              diterimaOlehSignatureUrl: recSigUrl,
+              catatan: groupCatatan,
+            })
+          );
+        }
+
+        const rawTotal = group.items.reduce((sum, it) => sum + (Number(it.nominal) || 0), 0);
+        const groupTotal =
+          kwtTaxMode === "WITH_TAX"
+            ? rawTotal
+            : includePph
+              ? rawTotal - Math.round((rawTotal * pphPct) / 100)
+              : rawTotal;
+        const firstExplicitNo = group.items
+          .map((it) => (it.noDokumen || "").trim())
+          .find((no) => no && !/^KWT?\//i.test(no));
+        const kwtNo = firstExplicitNo
+          ? resolveKwitansiNumberForRow(firstExplicitNo, groupDate, 0)
+          : resolveKwitansiNumberForRow(draft.kuitansiNoPrefix, groupDate, groupIdx);
+        const singleItem = group.items.length === 1 ? group.items[0] : null;
+        const singleUraian = singleItem ? String(singleItem.uraian || "").trim() : "";
+        const singleHasLoc =
+          Boolean(group.lokasi) &&
+          singleUraian.toLowerCase().includes(group.lokasi.toLowerCase());
+        const untukPembayaran = singleItem
+          ? `${singleUraian}${group.lokasi && !singleHasLoc ? ` (${group.lokasi})` : ""}${invRef}`
+          : `Biaya Transport / Perjalanan Pindah Fasilitator${group.lokasi ? ` (${group.lokasi})` : ""} — ${recDisplay}${invRef}`;
+        const detailSummary =
+          group.items.length > 1
+            ? `Rincian (${group.items.length} item): ${group.items.map((it) => it.uraian).join(" · ")}`
+            : undefined;
+        const effectiveDibuatOleh =
+          draft.kwitansiDibuatOleh !== undefined ? draft.kwitansiDibuatOleh : recDisplay;
+
+        pages.push(
+          renderKwitansiSlipHtml({
+            kopSurat: activeKop,
+            profile,
+            noKwitansi: kwtNo,
+            sudahTerimaDari: draft.sudahTerimaDari || profile.namaYayasan,
+            amount: groupTotal,
+            taxMode: kwtTaxMode,
+            ppnPct: kwtTaxMode === "WITH_TAX" ? kwtPpnPct : 0,
+            ppnBasis: kwtPpnBasis,
+            pphType: kwtTaxMode === "WITH_TAX" ? kwtPphType : "NONE",
+            pphPct: kwtTaxMode === "WITH_TAX" ? kwtPphPct : 0,
+            untukPembayaran,
+            subLabel: detailSummary,
+            rabCode: rabLabel,
+            showRabCode,
+            kota: profile.kotaPengesahan || "Jakarta",
+            tanggal: groupDate,
+            penerimaDisplay: recDisplay,
+            penerimaRole: "Yang menerima,",
+            dibuatOleh: effectiveDibuatOleh,
+            dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(effectiveDibuatOleh, sigOpts),
+            disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+            penerimaSignatureUrl: recSigUrl,
+          })
+        );
+      });
+    } else if (isPerjadinTransportPos && draft.items.length > 0) {
       // Pos B.2a (Transportasi Korwil): satukan tiket, transport lokal, dll menjadi 1 Kwitansi per SNT
       // (Lampiran bukti dukung/nota tetap dicetak terpisah per transaksi di bagian lampiran)
       const sntGroups = groupItemsBySnt(draft.items);
@@ -1240,11 +1441,12 @@ function buildGenericEvidencePages(
         kwtTaxMode === "WITH_TAX"
           ? totalNominal
           : totalNominal + Math.round((totalNominal * invPpnPct) / 100);
-      const firstRec = isSewaRumahPos
-        ? draft.tandaTerimaPenerima !== undefined
-          ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
-          : resolveRecipientDisplay(draft.recipientMode, draft.items[0]?.penerima || draft.signerName || "")
-        : resolveRecipientDisplay(draft.recipientMode, draft.signerName || draft.items[0]?.penerima);
+      const firstRec =
+        isSewaRumahPos || isPindahFasilPos
+          ? draft.tandaTerimaPenerima !== undefined
+            ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+            : resolveRecipientDisplay(draft.recipientMode, draft.items[0]?.penerima || draft.signerName || "")
+          : resolveRecipientDisplay(draft.recipientMode, draft.signerName || draft.items[0]?.penerima);
       const invRef = draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
       const kwtUntuk =
         draft.items.length === 1
@@ -1253,7 +1455,7 @@ function buildGenericEvidencePages(
       const effectiveDibuatOleh =
         draft.kwitansiDibuatOleh !== undefined
           ? draft.kwitansiDibuatOleh
-          : isSewaRumahPos
+          : isSewaRumahPos || isPindahFasilPos
             ? firstRec
             : DEFAULT_ROBOTIC_PREPARER_LABEL;
       pages.push(
@@ -1281,7 +1483,7 @@ function buildGenericEvidencePages(
           penerimaRole: "Yang menerima,",
           ...(draft.kwitansiDibuatOleh !== undefined
             ? { dibuatOleh: draft.kwitansiDibuatOleh }
-            : isSewaRumahPos
+            : isSewaRumahPos || isPindahFasilPos
               ? { dibuatOleh: firstRec }
               : {}),
           dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(effectiveDibuatOleh, sigOpts),
