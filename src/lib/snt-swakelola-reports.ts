@@ -130,6 +130,13 @@ export const SWAKELOLA_WILAYAH2_SIGNERS = {
   nipAdmin: "3173050304000006",
 } as const;
 
+export interface SwakelolaBkuDriveLink {
+  id: string;
+  label: string;
+  url: string;
+  docType?: string;
+}
+
 export interface SwakelolaReportConfig {
   metadata: SwakelolaMetadata;
   includeAugust: boolean;
@@ -145,6 +152,7 @@ export interface SwakelolaReportConfig {
   manualTaxRows: SwakelolaManualTaxRow[];
   manualBkuEntries: SwakelolaManualBkuEntry[];
   closingByMonth: Record<string, SwakelolaBkuClosing>;
+  driveLinksByRowKey?: Record<string, SwakelolaBkuDriveLink[]>;
 }
 
 export interface NormalizedSwakelolaExpense {
@@ -177,6 +185,37 @@ export interface SwakelolaBkuRow {
   rabDisplayCode?: string;
   realizationType?: "REAL" | "PELAPORAN";
   receiptUrls?: string[];
+  linkRowKey?: string;
+  driveLinks?: SwakelolaBkuDriveLink[];
+  excelTag?: string;
+  excelNote?: string;
+}
+
+export function isValidSwakelolaLinkUrl(raw?: string | null): boolean {
+  const s = String(raw || "").trim();
+  return /^https?:\/\/\S+$/i.test(s);
+}
+
+export function sanitizeSwakelolaDriveLinks(
+  rawList: unknown
+): SwakelolaBkuDriveLink[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: SwakelolaBkuDriveLink[] = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Partial<SwakelolaBkuDriveLink>;
+    const url = String(obj.url || "").trim();
+    if (!isValidSwakelolaLinkUrl(url)) continue;
+    const label = String(obj.label || "").trim() || `Bukti Dokumen ${i + 1}`;
+    out.push({
+      id: String(obj.id || "").trim() || `drv-${i + 1}`,
+      label,
+      url,
+      docType: obj.docType ? String(obj.docType).trim() : undefined,
+    });
+  }
+  return out;
 }
 
 export interface SwakelolaBkuClosingComputed {
@@ -321,6 +360,7 @@ export function getDefaultSwakelolaConfig(
     manualTaxRows: [],
     manualBkuEntries: [],
     closingByMonth: {},
+    driveLinksByRowKey: {},
   };
 }
 
@@ -355,6 +395,14 @@ export function mergeSwakelolaConfig(
     manualTaxRows: Array.isArray(s.manualTaxRows) ? s.manualTaxRows : [],
     manualBkuEntries: Array.isArray(s.manualBkuEntries) ? s.manualBkuEntries : [],
     closingByMonth: s.closingByMonth && typeof s.closingByMonth === "object" ? s.closingByMonth : {},
+    driveLinksByRowKey:
+      s.driveLinksByRowKey && typeof s.driveLinksByRowKey === "object"
+        ? Object.fromEntries(
+            Object.entries(s.driveLinksByRowKey)
+              .map(([k, v]) => [k, sanitizeSwakelolaDriveLinks(v)] as const)
+              .filter(([, v]) => v.length > 0)
+          )
+        : {},
   };
 }
 
@@ -679,6 +727,19 @@ export function buildSwakelolaBkuMonths(
         } else if (it.kind === "SETOR_PAJAK") {
           cumulativeUnpaidTax = Math.max(0, cumulativeUnpaidTax - kredit);
         }
+        const manualRowKey = `manual:${it.id}`;
+        const manualDriveLinks = sanitizeSwakelolaDriveLinks(
+          config.driveLinksByRowKey?.[manualRowKey]
+        );
+        const manualTagMap: Record<SwakelolaManualBkuKind, string> = {
+          TRANSFER_PUSAT: "TERMIN",
+          BUNGA_BANK: "JASA GIRO",
+          PAJAK_BUNGA: "PJK GIRO",
+          TARIK_TUNAI: "KAS TUNAI",
+          PERGESERAN_BANK: "MUTASI",
+          SETOR_PAJAK: "SETOR PAJAK",
+          LAINNYA: "MANUAL",
+        };
         rows.push({
           id: `manual-${it.id}`,
           tanggal: it.tanggal || `${month.key}-01`,
@@ -689,7 +750,11 @@ export function buildSwakelolaBkuMonths(
           saldo,
           rowKind: "MANUAL",
           sourceManualId: it.id,
+          rabDisplayCode: it.kind === "TRANSFER_PUSAT" ? "FIN" : undefined,
           receiptUrls: it.receiptUrl ? [it.receiptUrl] : undefined,
+          linkRowKey: manualRowKey,
+          driveLinks: manualDriveLinks.length > 0 ? manualDriveLinks : undefined,
+          excelTag: manualTagMap[it.kind] || "MANUAL",
         });
       } else {
         const exp = ev.item;
@@ -702,6 +767,10 @@ export function buildSwakelolaBkuMonths(
             ? exp.noBukti
             : formatBkuSequentialVoucher(bkuVoucherSeq, exp.date);
         const uraianLabel = formatSwakelolaBkuDescription(exp);
+        const expRowKey = `exp:${exp.id}`;
+        const expDriveLinks = sanitizeSwakelolaDriveLinks(
+          config.driveLinksByRowKey?.[expRowKey]
+        );
         rows.push({
           id: `exp-${exp.id}`,
           tanggal: exp.date,
@@ -715,6 +784,9 @@ export function buildSwakelolaBkuMonths(
           rabDisplayCode: exp.rabDisplayCode,
           realizationType: exp.realizationType,
           receiptUrls: exp.receiptUrls,
+          linkRowKey: expRowKey,
+          driveLinks: expDriveLinks.length > 0 ? expDriveLinks : undefined,
+          excelTag: "BELANJA",
         });
 
         const tax = config.taxByExpenseId[exp.id];
@@ -724,11 +796,23 @@ export function buildSwakelolaBkuMonths(
           saldo = saldo + totalTax;
           cumulativeUnpaidTax += totalTax;
           const taxLabel = describeTaxPieces(tax);
+          const taxTag =
+            Number(tax.pph21) > 0 && Number(tax.pph23) === 0 && Number(tax.ppn) === 0
+              ? "POT PPh21"
+              : Number(tax.pph23) > 0 && Number(tax.pph21) === 0 && Number(tax.ppn) === 0
+                ? "POT PPh23"
+                : Number(tax.ppn) > 0 && Number(tax.pph21) === 0 && Number(tax.pph23) === 0
+                  ? "POT PPN"
+                  : "POT PAJAK";
           const taxNameSuffix = tax.namaOverride?.trim()
             ? ` - ${tax.namaOverride.trim()}`
             : exp.penerima?.trim()
               ? ` (${exp.penerima.trim()})`
               : "";
+          const pjkpRowKey = `pjkp:${exp.id}`;
+          const pjkpDriveLinks = sanitizeSwakelolaDriveLinks(
+            config.driveLinksByRowKey?.[pjkpRowKey]
+          );
           rows.push({
             id: `pjkp-${exp.id}`,
             tanggal: exp.date,
@@ -740,11 +824,19 @@ export function buildSwakelolaBkuMonths(
             rowKind: "PAJAK_POTONG",
             sourceExpenseId: exp.id,
             rabDisplayCode: exp.rabDisplayCode,
+            linkRowKey: pjkpRowKey,
+            driveLinks: pjkpDriveLinks.length > 0 ? pjkpDriveLinks : undefined,
+            excelTag: taxTag,
+            excelNote: tax.sudahDisetor ? "Sudah disetor" : "Belum disetor",
           });
 
           if (tax.sudahDisetor) {
             saldo = saldo - totalTax;
             cumulativeUnpaidTax = Math.max(0, cumulativeUnpaidTax - totalTax);
+            const pjksRowKey = `pjks:${exp.id}`;
+            const pjksDriveLinks = sanitizeSwakelolaDriveLinks(
+              config.driveLinksByRowKey?.[pjksRowKey]
+            );
             rows.push({
               id: `pjks-${exp.id}`,
               tanggal: tax.tanggalSetor || exp.date,
@@ -756,6 +848,10 @@ export function buildSwakelolaBkuMonths(
               rowKind: "PAJAK_SETOR",
               sourceExpenseId: exp.id,
               rabDisplayCode: exp.rabDisplayCode,
+              linkRowKey: pjksRowKey,
+              driveLinks: pjksDriveLinks.length > 0 ? pjksDriveLinks : undefined,
+              excelTag: "SETOR PAJAK",
+              excelNote: tax.noBuktiSetor?.trim() ? `NTPN: ${tax.noBuktiSetor.trim()}` : "Disetor",
             });
           }
         }

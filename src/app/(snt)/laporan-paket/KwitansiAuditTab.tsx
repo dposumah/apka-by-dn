@@ -66,6 +66,7 @@ import {
   KwitansiAuditRow,
   RabRealizationSummary,
   RealizationBasisMode,
+  SntFasilitatorRecord,
   SntRabCategoryRecord,
   SntReportProfile,
 } from "@/lib/snt-report-templates";
@@ -73,13 +74,24 @@ import {
   renderStandaloneKwitansiPdfHtml,
   StandaloneKwitansiPdfItem,
 } from "@/lib/snt-report-pdf";
+import { formatBkuPdfTitle } from "@/lib/snt-rab-scope";
+import { generateAndAttachEvidencePdf } from "@/lib/snt-pdf-evidence-upload";
 import type { KwitansiTaxConfig } from "@/lib/snt-brand-kop";
 import { KwitansiTaxControls } from "@/components/snt/KwitansiTaxControls";
+
+const AUDIT_MONTH_FILTER_OPTIONS = [
+  { key: "ALL", label: "Semua Bulan", fullLabel: "" },
+  { key: "2026-09", label: "Sept 2026", fullLabel: "September 2026" },
+  { key: "2026-10", label: "Okt 2026", fullLabel: "Oktober 2026" },
+  { key: "2026-11", label: "Nov 2026", fullLabel: "November 2026" },
+  { key: "2026-12", label: "Des 2026", fullLabel: "Desember 2026" },
+] as const;
 
 interface KwitansiAuditTabProps {
   categories: SntRabCategoryRecord[];
   rabSummary: RabRealizationSummary;
   profile: SntReportProfile;
+  fasilitators?: SntFasilitatorRecord[];
   realizationBasis?: RealizationBasisMode;
   initialKwitansiRange?: KwitansiBookingRange;
   initialKwitansiUsage?: KwitansiRangeUsage;
@@ -108,6 +120,7 @@ export function KwitansiAuditTab({
   categories,
   rabSummary,
   profile,
+  fasilitators = [],
   realizationBasis,
   initialKwitansiRange,
   initialKwitansiUsage,
@@ -138,7 +151,10 @@ export function KwitansiAuditTab({
   const [onlyOfficialRab, setOnlyOfficialRab] = useState(true);
   const [viewMode, setViewMode] = useState<"AUDIT" | "REGISTER">("AUDIT");
   const [typeFilter, setTypeFilter] = useState<"ALL" | "REAL" | "PELAPORAN">("ALL");
+  const [monthFilter, setMonthFilter] = useState<string>("ALL");
   const [filterMode, setFilterMode] = useState<"ALL" | "MISSING_RECEIPT" | "MISSING_KWT" | "READY">("ALL");
+  const [savingPdfEvidenceId, setSavingPdfEvidenceId] = useState<string | null>(null);
+  const [batchPdfProgress, setBatchPdfProgress] = useState<{ done: number; total: number } | null>(null);
   const [entityMode, setEntityMode] = useState<"AUTO" | SntEntityCode>("AUTO");
   const [regEntityFilter, setRegEntityFilter] = useState<"ALL" | SntEntityCode>("ALL");
   const [regKindFilter, setRegKindFilter] = useState<"ALL" | "KW" | "INV" | "NOTA" | "SH">("ALL");
@@ -179,6 +195,10 @@ export function KwitansiAuditTab({
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return audit.rows.filter((r) => {
+      if (monthFilter !== "ALL") {
+        const txDate = String(r.kwitansiTanggal || r.date || "").slice(0, 7);
+        if (txDate !== monthFilter) return false;
+      }
       if (filterMode === "MISSING_RECEIPT" && r.hasReceipt) return false;
       if (filterMode === "MISSING_KWT" && r.hasKwitansi) return false;
       if (filterMode === "READY" && !(r.hasReceipt && r.hasKwitansi)) return false;
@@ -191,7 +211,55 @@ export function KwitansiAuditTab({
         (r.noKwitansi || "").toLowerCase().includes(q)
       );
     });
-  }, [audit.rows, filterMode, search]);
+  }, [audit.rows, monthFilter, filterMode, search]);
+
+  const activeMonthMeta = useMemo(
+    () => AUDIT_MONTH_FILTER_OPTIONS.find((m) => m.key === monthFilter) || AUDIT_MONTH_FILTER_OPTIONS[0],
+    [monthFilter]
+  );
+
+  const filteredRowsWithKwitansi = useMemo(
+    () => filteredRows.filter((r) => r.hasKwitansi),
+    [filteredRows]
+  );
+
+  const resolveRowFasilitator = (row: KwitansiAuditRow): StandaloneKwitansiPdfItem["fasilitator"] => {
+    const rawF = row.rawExpense.fasilitator;
+    const matchByName = (name?: string | null) => {
+      const target = String(name || "").trim().toLowerCase();
+      if (!target || target === "-") return undefined;
+      return fasilitators.find((f) => {
+        const fn = f.namaLengkap.trim().toLowerCase();
+        return fn === target || target.includes(fn.split(",")[0]) || fn.includes(target.split(",")[0]);
+      });
+    };
+    const matched = matchByName(rawF?.namaLengkap) || matchByName(row.penerima);
+    if (!rawF && !matched) return null;
+    return {
+      namaLengkap: rawF?.namaLengkap || matched?.namaLengkap,
+      lokasiSNT: rawF?.lokasiSNT || matched?.lokasiSNT || null,
+      jabatan: rawF?.jabatan || matched?.jabatan || null,
+      npwpNik: rawF?.npwpNik || matched?.npwpNik || null,
+      bankName: rawF?.bankName || matched?.bankName || null,
+      bankAccount: rawF?.bankAccount || matched?.bankAccount || null,
+      ttdUrl: matched?.ttdUrl || null,
+    };
+  };
+
+  const buildPdfItemFromRow = (row: KwitansiAuditRow): StandaloneKwitansiPdfItem => ({
+    noKwitansi: row.noKwitansi || "-",
+    tanggal: row.kwitansiTanggal || row.date,
+    sudahTerimaDari:
+      row.kwitansiOwner ||
+      (profile.kopSurat === "maleo" ? "Yayasan Maleo Talenta Cendekia" : profile.namaYayasan),
+    perihal: row.kwitansiPerihal || row.description,
+    rabCode: row.rabCode,
+    rabLabel: `${row.rabCode} - ${row.rabName}`,
+    penerima: row.penerima,
+    amount: row.amount,
+    receiptUrls: row.receiptUrls,
+    fasilitator: resolveRowFasilitator(row),
+  });
 
   const missingKwitansiIds = useMemo(
     () => audit.rows.filter((r) => !r.hasKwitansi).map((r) => r.expenseId),
@@ -370,7 +438,8 @@ export function KwitansiAuditTab({
   const openPrintKwitansiWindow = (
     items: StandaloneKwitansiPdfItem[],
     kopSurat: KopSuratOption,
-    includeReceipts: boolean
+    includeReceipts: boolean,
+    monthLabel?: string
   ) => {
     if (items.length === 0) {
       setStatusBanner({ type: "err", text: "Belum ada transaksi berkwitansi yang bisa dicetak." });
@@ -383,6 +452,7 @@ export function KwitansiAuditTab({
       includeReceipts,
       profile,
       kwitansiTax,
+      monthLabel,
     });
     const w = window.open("", "_blank");
     if (!w) {
@@ -392,6 +462,110 @@ export function KwitansiAuditTab({
     w.document.open();
     w.document.write(html);
     w.document.close();
+  };
+
+  const handleSaveRowAsPdfEvidence = async (
+    row: KwitansiAuditRow,
+    downloadCopy = false
+  ) => {
+    setSavingPdfEvidenceId(row.expenseId);
+    setStatusBanner(null);
+    try {
+      const item = buildPdfItemFromRow(row);
+      const entityCode = row.kwitansiEntityCode
+        ? normalizeEntityCode(row.kwitansiEntityCode)
+        : resolveEntityCodeFromOwner(item.sudahTerimaDari);
+      const html = renderStandaloneKwitansiPdfHtml({
+        items: [item],
+        kopSurat: resolveKopFromEntityCode(entityCode),
+        kotaPengesahan: profile.kotaPengesahan || "Jakarta",
+        includeReceipts: false,
+        profile,
+        kwitansiTax,
+      });
+      const fileNameBase = formatBkuPdfTitle({
+        uraian: item.perihal,
+        penerima: item.fasilitator?.namaLengkap || item.penerima,
+        rabDisplayCode: item.rabCode,
+        fallbackTitle: item.noKwitansi,
+      });
+      const res = await generateAndAttachEvidencePdf({
+        html,
+        fileNameBase,
+        expenseIds: [row.expenseId],
+        downloadCopy,
+      });
+      if (!res.success) {
+        setStatusBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti." });
+        return;
+      }
+      setStatusBanner({
+        type: "ok",
+        text: `PDF "${res.fileName}" berhasil disimpan otomatis sebagai bukti pendukung tanpa menghapus nota lama.`,
+      });
+      router.refresh();
+    } finally {
+      setSavingPdfEvidenceId(null);
+    }
+  };
+
+  const handleBatchSavePdfEvidence = async (targetRows: KwitansiAuditRow[]) => {
+    if (targetRows.length === 0) {
+      setStatusBanner({ type: "err", text: "Tidak ada transaksi yang dapat digenerate bukti PDF-nya." });
+      return;
+    }
+    const ok = await confirm(
+      `Generate PDF bertanda tangan (TTD Fasil/Korwil/Admin) dan simpan otomatis ke kolom Bukti/Nota untuk ${targetRows.length} transaksi? Foto nota/bukti transfer lama tidak akan dihapus.`
+    );
+    if (!ok) return;
+
+    setBatchPdfProgress({ done: 0, total: targetRows.length });
+    setStatusBanner(null);
+    let successCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < targetRows.length; i++) {
+        const row = targetRows[i];
+        const item = buildPdfItemFromRow(row);
+        const entityCode = row.kwitansiEntityCode
+          ? normalizeEntityCode(row.kwitansiEntityCode)
+          : resolveEntityCodeFromOwner(item.sudahTerimaDari);
+        const html = renderStandaloneKwitansiPdfHtml({
+          items: [item],
+          kopSurat: resolveKopFromEntityCode(entityCode),
+          kotaPengesahan: profile.kotaPengesahan || "Jakarta",
+          includeReceipts: false,
+          profile,
+          kwitansiTax,
+        });
+        const fileNameBase = formatBkuPdfTitle({
+          uraian: item.perihal,
+          penerima: item.fasilitator?.namaLengkap || item.penerima,
+          rabDisplayCode: item.rabCode,
+          fallbackTitle: item.noKwitansi,
+        });
+        const res = await generateAndAttachEvidencePdf({
+          html,
+          fileNameBase,
+          expenseIds: [row.expenseId],
+          downloadCopy: false,
+        });
+        if (res.success) successCount += 1;
+        else failCount += 1;
+        setBatchPdfProgress({ done: i + 1, total: targetRows.length });
+      }
+      setStatusBanner({
+        type: failCount === 0 ? "ok" : "err",
+        text:
+          failCount === 0
+            ? `Berhasil menyimpan ${successCount} berkas PDF bukti bertanda tangan ke database & kelengkapan audit.`
+            : `Tersimpan ${successCount} PDF bukti, ${failCount} gagal. Silakan coba ulang baris yang gagal.`,
+      });
+      setSelectedIds([]);
+      router.refresh();
+    } finally {
+      setBatchPdfProgress(null);
+    }
   };
 
   const openQuickPdfModalFromRow = (
@@ -429,28 +603,20 @@ export function KwitansiAuditTab({
       kopSurat: resolveKopFromEntityCode(entityCode),
       includeReceipts: row.receiptUrls.length > 0,
       receiptUrls: row.receiptUrls,
-      fasilitator: row.rawExpense.fasilitator || null,
+      fasilitator: resolveRowFasilitator(row),
     });
   };
 
   const handleBulkPrintKwitansi = (targetRows: KwitansiAuditRow[]) => {
     const items: StandaloneKwitansiPdfItem[] = targetRows
       .filter((r) => r.noKwitansi)
-      .map((r) => ({
-        noKwitansi: r.noKwitansi as string,
-        tanggal: r.kwitansiTanggal || r.date,
-        sudahTerimaDari:
-          r.kwitansiOwner ||
-          (profile.kopSurat === "maleo" ? "Yayasan Maleo Talenta Cendekia" : profile.namaYayasan),
-        perihal: r.kwitansiPerihal || `${r.description} - ${r.rabName}`,
-        rabCode: r.rabCode,
-        rabLabel: `${r.rabCode} - ${r.rabName}`,
-        penerima: r.penerima,
-        amount: r.amount,
-        receiptUrls: r.receiptUrls,
-        fasilitator: r.rawExpense.fasilitator || null,
-      }));
-    openPrintKwitansiWindow(items, profile.kopSurat, bulkIncludeReceipts);
+      .map((r) => buildPdfItemFromRow(r));
+    openPrintKwitansiWindow(
+      items,
+      profile.kopSurat,
+      bulkIncludeReceipts,
+      activeMonthMeta.fullLabel || undefined
+    );
   };
 
   const handleBulkGenerate = async (idsToGenerate: string[]) => {
@@ -699,6 +865,65 @@ export function KwitansiAuditTab({
       pdfModal.includeReceipts
     );
     setPdfModal(null);
+  };
+
+  const handleModalPrintAndAttachEvidence = async () => {
+    if (!pdfModal || !pdfModal.expenseId) return;
+    setIsSavingModal(true);
+    try {
+      if (pdfModal.kwitansiId) {
+        await updateKwitansiRecordDetails({
+          kwitansiId: pdfModal.kwitansiId,
+          tanggal: pdfModal.tanggal,
+          owner: pdfModal.sudahTerimaDari,
+          perihal: pdfModal.perihal,
+        });
+      }
+      const item: StandaloneKwitansiPdfItem = {
+        noKwitansi: pdfModal.noKwitansi,
+        tanggal: pdfModal.tanggal,
+        sudahTerimaDari: pdfModal.sudahTerimaDari,
+        perihal: pdfModal.perihal,
+        rabCode: pdfModal.rabCode,
+        rabLabel: pdfModal.rabLabel,
+        penerima: pdfModal.penerima,
+        amount: pdfModal.amount,
+        receiptUrls: [],
+        fasilitator: pdfModal.fasilitator || null,
+      };
+      const html = renderStandaloneKwitansiPdfHtml({
+        items: [item],
+        kopSurat: pdfModal.kopSurat,
+        kotaPengesahan: profile.kotaPengesahan || "Jakarta",
+        includeReceipts: false,
+        profile,
+        kwitansiTax,
+      });
+      const fileNameBase = formatBkuPdfTitle({
+        uraian: item.perihal,
+        penerima: item.fasilitator?.namaLengkap || item.penerima,
+        rabDisplayCode: item.rabCode,
+        fallbackTitle: item.noKwitansi,
+      });
+      const res = await generateAndAttachEvidencePdf({
+        html,
+        fileNameBase,
+        expenseIds: [pdfModal.expenseId],
+        downloadCopy: true,
+      });
+      if (!res.success) {
+        setStatusBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti." });
+        return;
+      }
+      setStatusBanner({
+        type: "ok",
+        text: `PDF "${res.fileName}" berhasil diunduh dan langsung terpasang di kolom Bukti/Nota.`,
+      });
+      setPdfModal(null);
+      router.refresh();
+    } finally {
+      setIsSavingModal(false);
+    }
   };
 
   const handleUploadReceipt = async (expenseId: string, fileList: FileList | null) => {
@@ -1140,40 +1365,104 @@ export function KwitansiAuditTab({
             </div>
           )}
 
-          {/* Baris Cetak PDF Kwitansi Masal */}
+          {/* Baris Cetak PDF Kwitansi & Simpan Bukti Otomatis per Bulan */}
           {viewMode === "AUDIT" && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/60 px-3.5 py-2">
-            <label className="flex items-center gap-2 text-xs font-medium text-blue-900 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={bulkIncludeReceipts}
-                onChange={(e) => setBulkIncludeReceipts(e.target.checked)}
-              />
-              <span>Sertakan lampiran foto/PDF bukti nota saat cetak masal PDF Kwitansi</span>
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              {selectedReadyKwtRows.length > 0 && (
+          <div className="space-y-2.5 rounded-lg border border-blue-200 bg-blue-50/60 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-blue-950 mr-1">Filter Bulan:</span>
+                {AUDIT_MONTH_FILTER_OPTIONS.map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setMonthFilter(m.key)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      monthFilter === m.key
+                        ? "bg-blue-700 text-white shadow-xs"
+                        : "bg-white border border-blue-200 text-blue-900 hover:bg-blue-100"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium text-blue-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkIncludeReceipts}
+                  onChange={(e) => setBulkIncludeReceipts(e.target.checked)}
+                />
+                <span>Sertakan lampiran bukti saat cetak masal</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-200/70">
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedReadyKwtRows.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => handleBulkPrintKwitansi(selectedReadyKwtRows)}
+                    className="bg-blue-700 hover:bg-blue-800 text-white text-xs h-8 gap-1.5"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Cetak PDF Terpilih ({selectedReadyKwtRows.length})
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => handleBulkPrintKwitansi(selectedReadyKwtRows)}
-                  className="bg-blue-700 hover:bg-blue-800 text-white text-xs h-8 gap-1.5"
+                  variant="outline"
+                  disabled={filteredRowsWithKwitansi.length === 0}
+                  onClick={() => handleBulkPrintKwitansi(filteredRowsWithKwitansi)}
+                  className="bg-white border-blue-300 text-blue-800 hover:bg-blue-100 text-xs h-8 gap-1.5"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Cetak PDF Kwt Terpilih ({selectedReadyKwtRows.length})
+                  Cetak PDF {monthFilter === "ALL" ? "Semua" : activeMonthMeta.label} ({filteredRowsWithKwitansi.length})
                 </Button>
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={rowsWithKwitansi.length === 0}
-                onClick={() => handleBulkPrintKwitansi(rowsWithKwitansi)}
-                className="bg-white border-blue-300 text-blue-800 hover:bg-blue-100 text-xs h-8 gap-1.5"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Cetak Semua PDF Kwitansi ({rowsWithKwitansi.length})
-              </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedIds.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={Boolean(batchPdfProgress)}
+                    onClick={() =>
+                      handleBatchSavePdfEvidence(
+                        filteredRows.filter((r) => selectedIds.includes(r.expenseId))
+                      )
+                    }
+                    className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs h-8 gap-1.5"
+                  >
+                    {batchPdfProgress ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FileCheck2 className="w-3.5 h-3.5" />
+                    )}
+                    {batchPdfProgress
+                      ? `Menyimpan ${batchPdfProgress.done}/${batchPdfProgress.total}...`
+                      : `Generate & Simpan Bukti Terpilih (${selectedIds.length})`}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={Boolean(batchPdfProgress) || filteredRows.length === 0}
+                  onClick={() => handleBatchSavePdfEvidence(filteredRows)}
+                  className="bg-teal-700 hover:bg-teal-800 text-white text-xs h-8 gap-1.5"
+                  title="Generate PDF bertanda tangan untuk setiap transaksi yang tampil dan simpan langsung ke kolom Bukti/Nota tanpa menghapus nota lama"
+                >
+                  {batchPdfProgress ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  {batchPdfProgress
+                    ? `Menyimpan ${batchPdfProgress.done}/${batchPdfProgress.total}...`
+                    : `Simpan Bukti PDF ${monthFilter === "ALL" ? "Tampil" : activeMonthMeta.label} (${filteredRows.length})`}
+                </Button>
+              </div>
             </div>
           </div>
           )}
@@ -1520,15 +1809,31 @@ export function KwitansiAuditTab({
                         )}
 
                         {row.hasKwitansi ? (
-                          <button
-                            type="button"
-                            onClick={() => openQuickPdfModalFromRow(row)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold transition-colors cursor-pointer"
-                            title="Buka popup koreksi cepat & generate ulang PDF Kwitansi"
-                          >
-                            <Printer className="w-3 h-3" />
-                            <span>PDF Kwt</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openQuickPdfModalFromRow(row)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                              title="Buka popup koreksi cepat & cetak PDF"
+                            >
+                              <Printer className="w-3 h-3" />
+                              <span>PDF Kwt</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingPdfEvidenceId === row.expenseId || Boolean(batchPdfProgress)}
+                              onClick={() => handleSaveRowAsPdfEvidence(row, true)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                              title="Unduh PDF bertanda tangan (nama file = deskripsi BKU) & simpan langsung sebagai bukti transaksi"
+                            >
+                              {savingPdfEvidenceId === row.expenseId ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <FileCheck2 className="w-3 h-3" />
+                              )}
+                              <span>Simpan PDF</span>
+                            </button>
+                          </>
                         ) : (
                           <button
                             type="button"
@@ -1745,15 +2050,31 @@ export function KwitansiAuditTab({
                 size="sm"
                 onClick={() => handleModalPrint(true)}
                 disabled={isSavingModal || !pdfModal.kwitansiId}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs gap-1.5"
+                className="bg-slate-900 hover:bg-slate-800 text-white text-xs gap-1.5"
               >
                 {isSavingModal ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Save className="w-3.5 h-3.5" />
+                  <Printer className="w-3.5 h-3.5" />
                 )}
                 Simpan Detail &amp; Cetak PDF
               </Button>
+              {pdfModal.expenseId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleModalPrintAndAttachEvidence}
+                  disabled={isSavingModal}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs gap-1.5"
+                >
+                  {isSavingModal ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileCheck2 className="w-3.5 h-3.5" />
+                  )}
+                  Unduh PDF &amp; Simpan ke Bukti
+                </Button>
+              )}
             </div>
           </div>
         </div>

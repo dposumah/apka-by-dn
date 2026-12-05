@@ -1,4 +1,6 @@
 import { formatCurrency } from "./format";
+import { sanitizePdfFileName } from "./snt-rab-scope";
+import { renderSignatureBoxHtml, resolveBuiltInSignatureUrl } from "./snt-brand-kop";
 import {
   resolveEffectiveSwakelolaConfig,
   SwakelolaBkuMonthSheet,
@@ -93,17 +95,31 @@ function wrapSwakelolaPrintHtml(
 
 export function renderSwakelolaBkuPdfHtml(
   months: SwakelolaBkuMonthSheet[],
-  config: SwakelolaReportConfig
+  config: SwakelolaReportConfig,
+  options?: { includeDriveLinks?: boolean }
 ): string {
   const meta = resolveEffectiveSwakelolaConfig(config).metadata;
+  const includeDriveLinks = Boolean(options?.includeDriveLinks);
   const pages = months
     .map((m, idx) => {
       const rowsHtml =
         m.rows.length === 0
-          ? `<tr><td colspan="6" class="ctr">Belum ada transaksi pada bulan ${esc(m.month.fullLabel)}.</td></tr>`
+          ? `<tr><td colspan="${includeDriveLinks ? 7 : 6}" class="ctr">Belum ada transaksi pada bulan ${esc(m.month.fullLabel)}.</td></tr>`
           : m.rows
-              .map(
-                (r) => `
+              .map((r) => {
+                const linksCellHtml = includeDriveLinks
+                  ? `<td style="font-size:8px; line-height:1.35;">${
+                      r.driveLinks && r.driveLinks.length > 0
+                        ? r.driveLinks
+                            .map(
+                              (lk) =>
+                                `<a href="${esc(lk.url)}" target="_blank" rel="noopener noreferrer" style="color:#0369a1; text-decoration:underline; display:block; margin-bottom:2px; word-break:break-word;">${esc(lk.label)}</a>`
+                            )
+                            .join("")
+                        : `<span style="color:#94a3b8;">-</span>`
+                    }</td>`
+                  : "";
+                return `
               <tr>
                 <td class="ctr" style="white-space:nowrap;">${esc(fmtDateShort(r.tanggal))}</td>
                 <td class="mono">${esc(r.noBukti || "-")}</td>
@@ -111,8 +127,9 @@ export function renderSwakelolaBkuPdfHtml(
                 <td class="num">${fmtNum(r.debit)}</td>
                 <td class="num">${fmtNum(r.kredit)}</td>
                 <td class="num"><strong>${esc(formatCurrency(r.saldo))}</strong></td>
-              </tr>`
-              )
+                ${linksCellHtml}
+              </tr>`;
+              })
               .join("");
 
       return `
@@ -139,9 +156,10 @@ export function renderSwakelolaBkuPdfHtml(
               <th style="width:95px;">Debit</th>
               <th style="width:95px;">Kredit</th>
               <th style="width:100px;">Saldo</th>
+              ${includeDriveLinks ? `<th style="width:165px;">Link Bukti</th>` : ""}
             </tr>
             <tr class="num-row">
-              <td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td>
+              <td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td>${includeDriveLinks ? `<td>7</td>` : ""}
             </tr>
           </thead>
           <tbody>
@@ -151,6 +169,7 @@ export function renderSwakelolaBkuPdfHtml(
               <td class="num">${esc(formatCurrency(m.totalDebit))}</td>
               <td class="num">${esc(formatCurrency(m.totalKredit))}</td>
               <td class="num">${esc(formatCurrency(m.saldoAkhir))}</td>
+              ${includeDriveLinks ? `<td></td>` : ""}
             </tr>
           </tbody>
         </table>
@@ -174,7 +193,7 @@ export function renderSwakelolaBkuPdfHtml(
               <div>Mengetahui,</div>
               <div>${esc(meta.jabatanMengetahui?.trim() || "Koordinator Wilayah 2")}</div>
               <div>${esc(meta.namaLembaga)}</div>
-              <div class="sign-space"></div>
+              ${renderSignatureBoxHtml(resolveBuiltInSignatureUrl(meta.ketuaTimPelaksana), 54)}
               <div class="sign-name">${esc(meta.ketuaTimPelaksana)}</div>
               ${meta.nipKetua && meta.nipKetua.trim() !== "-" ? `<div>NIK. ${esc(meta.nipKetua)}</div>` : ""}
             </td>
@@ -182,7 +201,7 @@ export function renderSwakelolaBkuPdfHtml(
               <div>${esc(meta.kotaPengesahan)}, ${esc(m.month.fullLabel)}</div>
               <div>Tenaga Administrasi</div>
               <div>${esc(meta.namaLembaga)}</div>
-              <div class="sign-space"></div>
+              ${renderSignatureBoxHtml(resolveBuiltInSignatureUrl(meta.tenagaAdministrasi), 54)}
               <div class="sign-name">${esc(meta.tenagaAdministrasi)}</div>
               ${meta.nipAdmin && meta.nipAdmin.trim() !== "-" ? `<div>NIK. ${esc(meta.nipAdmin)}</div>` : ""}
             </td>
@@ -192,10 +211,15 @@ export function renderSwakelolaBkuPdfHtml(
     })
     .join("\n");
 
+  const bkuTitle =
+    months.length === 1
+      ? `Buku Kas Umum bulan ${months[0].month.fullLabel} - ${meta.namaLembaga}`
+      : `Buku Kas Umum (${months.length} Bulan) - ${meta.namaLembaga}`;
+
   return wrapSwakelolaPrintHtml(
-    `Buku Kas Umum (BKU) — ${meta.namaLembaga}`,
+    sanitizePdfFileName(bkuTitle),
     pages,
-    "portrait"
+    includeDriveLinks ? "landscape" : "portrait"
   );
 }
 
@@ -319,7 +343,7 @@ export function renderSwakelolaRealisasiPdfHtml(
               <div>Mengetahui,</div>
               <div>${esc(meta.jabatanMengetahui?.trim() || "Koordinator Wilayah 2")}</div>
               <div>${esc(meta.namaLembaga)}</div>
-              <div class="sign-space"></div>
+              ${renderSignatureBoxHtml(resolveBuiltInSignatureUrl(meta.ketuaTimPelaksana), 54)}
               <div class="sign-name">${esc(meta.ketuaTimPelaksana)}</div>
               ${meta.nipKetua && meta.nipKetua.trim() !== "-" ? `<div>NIK. ${esc(meta.nipKetua)}</div>` : ""}
             </td>
@@ -327,7 +351,7 @@ export function renderSwakelolaRealisasiPdfHtml(
               <div>${esc(meta.kotaPengesahan)}, ........................ ${esc(meta.tahunAnggaran)}</div>
               <div>Tenaga Administrasi</div>
               <div>${esc(meta.namaLembaga)}</div>
-              <div class="sign-space"></div>
+              ${renderSignatureBoxHtml(resolveBuiltInSignatureUrl(meta.tenagaAdministrasi), 54)}
               <div class="sign-name">${esc(meta.tenagaAdministrasi)}</div>
               ${meta.nipAdmin && meta.nipAdmin.trim() !== "-" ? `<div>NIK. ${esc(meta.nipAdmin)}</div>` : ""}
             </td>
@@ -337,8 +361,13 @@ export function renderSwakelolaRealisasiPdfHtml(
     })
     .join("\n");
 
+  const realTitle =
+    sheets.length === 1
+      ? `Rekapitulasi Realisasi Anggaran ${sheets[0].sheetName} - ${meta.namaLembaga}`
+      : `Rekapitulasi Realisasi Anggaran (${sheets.length} Lembar) - ${meta.namaLembaga}`;
+
   return wrapSwakelolaPrintHtml(
-    `Rekapitulasi Realisasi Anggaran — ${meta.namaLembaga}`,
+    sanitizePdfFileName(realTitle),
     pages,
     "landscape"
   );
@@ -428,7 +457,7 @@ export function renderSwakelolaRekapPajakPdfHtml(
           <div>Mengetahui :</div>
           <div>${esc(meta.jabatanMengetahui?.trim() || "Koordinator Wilayah 2")}</div>
           <div>${esc(meta.namaLembaga)}</div>
-          <div class="sign-space"></div>
+          ${renderSignatureBoxHtml(resolveBuiltInSignatureUrl(meta.ketuaTimPelaksana), 54)}
           <div class="sign-name">${esc(meta.ketuaTimPelaksana)}</div>
           ${meta.nipKetua && meta.nipKetua.trim() !== "-" ? `<div>NIK. ${esc(meta.nipKetua)}</div>` : ""}
         </td>
@@ -436,7 +465,7 @@ export function renderSwakelolaRekapPajakPdfHtml(
           <div>${esc(meta.kotaPengesahan)}, ........................ ${esc(meta.tahunAnggaran)}</div>
           <div>Tenaga Administrasi</div>
           <div>${esc(meta.namaLembaga)}</div>
-          <div class="sign-space"></div>
+          ${renderSignatureBoxHtml(resolveBuiltInSignatureUrl(meta.tenagaAdministrasi), 54)}
           <div class="sign-name">${esc(meta.tenagaAdministrasi)}</div>
           ${meta.nipAdmin && meta.nipAdmin.trim() !== "-" ? `<div>NIK. ${esc(meta.nipAdmin)}</div>` : ""}
         </td>
@@ -445,7 +474,7 @@ export function renderSwakelolaRekapPajakPdfHtml(
   `;
 
   return wrapSwakelolaPrintHtml(
-    `Rekapitulasi Pajak — ${meta.namaLembaga}`,
+    sanitizePdfFileName(`Rekapitulasi Pajak ${model.periodLabel} - ${meta.namaLembaga}`),
     body,
     "landscape"
   );

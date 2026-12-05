@@ -91,8 +91,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Isi file tidak cocok dengan tipe file yang diunggah.' }, { status: 400 });
     }
 
-    // Generate unique filename
-    const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.${fileExt}`;
+    // Generate unique filename while preserving clean readable ASCII slug if provided
+    const rawBase = file.name.replace(/\.[^/.]+$/, '');
+    const safeSlug = rawBase
+      .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 80);
+    const uniqueTag = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+    const fileName = safeSlug ? `${safeSlug}-${uniqueTag}.${fileExt}` : `${uniqueTag}.${fileExt}`;
     const filePath = `receipts/${fileName}`;
 
     // Upload to Supabase Storage bucket named 'attachments'

@@ -145,3 +145,83 @@ export function formatBkuAlignedUraian(
   }
   return `${raw} — a.n. ${rec}`;
 }
+
+/**
+ * Membersihkan teks agar aman dipakai sebagai <title> dan nama file PDF saat "Simpan sebagai PDF"
+ * maupun saat diunggah otomatis ke Supabase Storage (Windows / macOS / Linux safe).
+ */
+export function sanitizePdfFileName(raw?: string | null, maxLength = 150): string {
+  const cleaned = String(raw || "")
+    .replace(/—|–/g, "-")
+    .replace(/[\\/:*?"<>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\s*-\s*-\s*/g, " - ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+
+  if (!cleaned) return "Dokumen_SNT_Wilayah_2";
+  if (cleaned.length <= maxLength) return cleaned;
+  return cleaned.slice(0, maxLength).trim().replace(/[. -]+$/g, "");
+}
+
+/**
+ * Membangun judul/nama file PDF yang 100% mengikuti kolom "Nama Penerima dan Uraian" pada BKU
+ * tanpa prefix jenis dokumen, contoh:
+ * "Honorarium Fasilitator Kab. Buton Tengah bulan September 2026 - a.n. Muliyadi (A.4)"
+ */
+export function formatBkuPdfTitle(params: {
+  uraian?: string | null;
+  penerima?: string | null;
+  rabDisplayCode?: string | null;
+  fallbackTitle?: string | null;
+}): string {
+  const aligned = formatBkuAlignedUraian(params.uraian, params.penerima);
+  const base = aligned || String(params.fallbackTitle || "").trim();
+  if (!base) return "Dokumen SNT Wilayah 2";
+
+  const code = String(params.rabDisplayCode || "").trim();
+  let withCode = base;
+  if (code) {
+    const escapedCode = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const hasCodeAlready = new RegExp(`\\(${escapedCode}\\)`, "i").test(base);
+    if (!hasCodeAlready) {
+      withCode = `${base} (${code})`;
+    }
+  }
+  return sanitizePdfFileName(withCode);
+}
+
+/**
+ * Membangun judul/nama file PDF untuk cetak per bulan atau gabungan Pos RAB mengikuti gaya deskripsi BKU.
+ * Jika hanya ada 1 transaksi pada bulan/pilihan tersebut, langsung menggunakan deskripsi BKU baris itu.
+ */
+export function formatBkuMonthlyPdfTitle(params: {
+  posName?: string | null;
+  rabDisplayCode?: string | null;
+  monthLabel?: string | null;
+  singleItem?: { uraian?: string | null; penerima?: string | null } | null;
+  fallbackTitle?: string | null;
+}): string {
+  if (params.singleItem && String(params.singleItem.uraian || "").trim()) {
+    return formatBkuPdfTitle({
+      uraian: params.singleItem.uraian,
+      penerima: params.singleItem.penerima,
+      rabDisplayCode: params.rabDisplayCode,
+      fallbackTitle: params.fallbackTitle,
+    });
+  }
+
+  const posBase = String(params.posName || params.fallbackTitle || "Dokumen SNT").trim();
+  const month = String(params.monthLabel || "").trim();
+  const monthPart =
+    month && !posBase.toLowerCase().includes(month.toLowerCase())
+      ? ` bulan ${month}`
+      : "";
+  const code = String(params.rabDisplayCode || "").trim();
+  const codePart =
+    code && !posBase.toLowerCase().includes(`(${code.toLowerCase()})`)
+      ? ` (${code})`
+      : "";
+
+  return sanitizePdfFileName(`${posBase}${monthPart}${codePart}`);
+}

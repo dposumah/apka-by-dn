@@ -15,7 +15,7 @@ function setCell(
   r0: number,
   c0: number,
   val: string | number,
-  opts?: { formula?: string; numFmt?: string }
+  opts?: { formula?: string; numFmt?: string; hyperlink?: { Target: string; Tooltip?: string } }
 ) {
   const addr = XLSX.utils.encode_cell({ r: r0, c: c0 });
   if (opts?.formula) {
@@ -35,6 +35,7 @@ function setCell(
     ws[addr] = {
       t: "s",
       v: val,
+      ...(opts?.hyperlink ? { l: opts.hyperlink } : {}),
     };
   }
 }
@@ -110,6 +111,10 @@ export function buildBkuWorkbook(
     });
 
     // Header Tabel (Row 13-15 -> 0-indexed 12-14)
+    const maxLinksOnSheet = Math.max(
+      1,
+      ...sheetData.rows.map((r) => r.driveLinks?.length || 0)
+    );
     setCell(ws, 12, 0, "Tanggal");
     merges.push({ s: { r: 12, c: 0 }, e: { r: 14, c: 0 } });
     setCell(ws, 12, 1, "Nomor Bukti Pembukuan");
@@ -122,6 +127,18 @@ export function buildBkuWorkbook(
     merges.push({ s: { r: 12, c: 5 }, e: { r: 14, c: 5 } });
     setCell(ws, 12, 6, "Saldo");
     merges.push({ s: { r: 12, c: 6 }, e: { r: 14, c: 6 } });
+    // Kolom bantu sesuai format BKU Yayasan Maleo: H=Kode RAB, I=Tag, J=Keterangan, K+=Link Bukti (Hyperlink aktif)
+    setCell(ws, 12, 7, "Kode RAB");
+    merges.push({ s: { r: 12, c: 7 }, e: { r: 14, c: 7 } });
+    setCell(ws, 12, 8, "Jenis / Tag");
+    merges.push({ s: { r: 12, c: 8 }, e: { r: 14, c: 8 } });
+    setCell(ws, 12, 9, "Keterangan");
+    merges.push({ s: { r: 12, c: 9 }, e: { r: 14, c: 9 } });
+    for (let li = 0; li < maxLinksOnSheet; li++) {
+      const colIdx = 10 + li;
+      setCell(ws, 12, colIdx, maxLinksOnSheet > 1 ? `Link Bukti ${li + 1}` : "Link Bukti");
+      merges.push({ s: { r: 12, c: colIdx }, e: { r: 14, c: colIdx } });
+    }
 
     // Baris nomor kolom (Row 16 -> 0-indexed 15)
     setCell(ws, 15, 0, "1");
@@ -166,6 +183,21 @@ export function buildBkuWorkbook(
               ? `E${r1}-F${r1}`
               : `G${r1 - 1}+E${r1}-F${r1}`;
           setCell(ws, r0, 6, row.saldo, { formula: saldoFormula });
+        }
+
+        // Kolom bantu H, I, J & K+ (Hyperlink aktif Google Drive)
+        if (row.rabDisplayCode) setCell(ws, r0, 7, row.rabDisplayCode);
+        if (row.excelTag) setCell(ws, r0, 8, row.excelTag);
+        if (row.excelNote) setCell(ws, r0, 9, row.excelNote);
+        if (row.driveLinks && row.driveLinks.length > 0) {
+          row.driveLinks.forEach((lk, li) => {
+            setCell(ws, r0, 10 + li, lk.label, {
+              hyperlink: {
+                Target: lk.url,
+                Tooltip: `${lk.label} (${lk.url})`,
+              },
+            });
+          });
         }
       });
     }
@@ -252,8 +284,12 @@ export function buildBkuWorkbook(
       { wch: 18 },
       { wch: 18 },
       { wch: 20 },
+      { wch: 10 },
+      { wch: 14 },
+      { wch: 22 },
+      ...Array.from({ length: maxLinksOnSheet }, () => ({ wch: 42 })),
     ];
-    finalizeSheetRange(ws, sigStart0 + 8, 6);
+    finalizeSheetRange(ws, sigStart0 + 8, 9 + maxLinksOnSheet);
     XLSX.utils.book_append_sheet(wb, ws, sheetData.month.sheetName);
   });
 

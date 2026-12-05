@@ -32,6 +32,7 @@ import {
 } from "@/lib/snt-doc-numbering-server";
 import {
   getDefaultSntReportProfile,
+  resolveSntReportProfile,
   SntReportProfile,
 } from "@/lib/snt-report-templates";
 import type { KwitansiTaxConfig } from "@/lib/snt-brand-kop";
@@ -280,7 +281,7 @@ export async function getSntReportWorkspaceData() {
   );
   const savedProfile =
     profileDraft && typeof profileDraft.content === "object" && profileDraft.content !== null
-      ? { ...getDefaultSntReportProfile(), ...(profileDraft.content as Partial<SntReportProfile>) }
+      ? resolveSntReportProfile(profileDraft.content as Partial<SntReportProfile>)
       : getDefaultSntReportProfile();
 
   const [{ range: kwitansiBookingRange, usage: kwitansiRangeUsage }, { range: slipHonorariumRange, usage: slipRangeUsage }] =
@@ -833,6 +834,62 @@ export async function appendExpenseReceipts(expenseId: string, newUrls: string[]
     const msg = err instanceof Error ? err.message : "Gagal menambahkan file bukti";
     console.error("Error in appendExpenseReceipts:", err);
     return { success: false, error: msg };
+  }
+}
+
+/**
+ * Menambahkan URL bukti PDF hasil cetak bertanda tangan ke satu atau banyak ExpenseRequest
+ * sekaligus TANPA menghapus atau menimpa foto nota/bukti transfer lama.
+ */
+export async function appendBulkExpenseReceipts(expenseIds: string[], newUrls: string[]) {
+  try {
+    const { error: authError } = await checkAuth(SNT_MANAGE_ROLES);
+    if (authError) {
+      return { success: false, error: authError, updatedCount: 0 };
+    }
+
+    const uniqueIds = Array.from(
+      new Set((expenseIds || []).map((id) => String(id || "").trim()).filter(Boolean))
+    );
+    const cleanedIncoming = normalizeReceiptUrlList(newUrls || []).filter((u) =>
+      /^https?:\/\/\S+$/i.test(u)
+    );
+    if (uniqueIds.length === 0 || cleanedIncoming.length === 0) {
+      return {
+        success: false,
+        error: "ID pengeluaran atau URL file bukti PDF tidak valid",
+        updatedCount: 0,
+      };
+    }
+
+    const rows = await prisma.expenseRequest.findMany({
+      where: { id: { in: uniqueIds } },
+      select: { id: true, receiptUrl: true, receiptUrls: true },
+    });
+
+    let updatedCount = 0;
+    for (const existing of rows) {
+      const merged = normalizeReceiptUrlList([
+        ...(existing.receiptUrls || []),
+        existing.receiptUrl,
+        ...cleanedIncoming,
+      ]);
+      await prisma.expenseRequest.update({
+        where: { id: existing.id },
+        data: {
+          receiptUrls: merged,
+          receiptUrl: existing.receiptUrl || merged[0] || null,
+        },
+      });
+      updatedCount += 1;
+    }
+
+    revalidateSntReportPaths();
+    return { success: true, updatedCount };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Gagal melampirkan file bukti massal";
+    console.error("Error in appendBulkExpenseReceipts:", err);
+    return { success: false, error: msg, updatedCount: 0 };
   }
 }
 
@@ -2144,7 +2201,7 @@ export async function getSwakelolaWorkspaceData() {
 
   const profile =
     profileDraft && typeof profileDraft.content === "object" && profileDraft.content !== null
-      ? { ...getDefaultSntReportProfile(), ...(profileDraft.content as Partial<SntReportProfile>) }
+      ? resolveSntReportProfile(profileDraft.content as Partial<SntReportProfile>)
       : getDefaultSntReportProfile();
 
   return JSON.parse(

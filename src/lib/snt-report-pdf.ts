@@ -1,6 +1,10 @@
 import { formatCurrency, terbilangRupiah } from "./format";
 import { getExpenseReceiptUrls, renderReceiptAttachmentPagesHtml } from "./expense-receipts";
-import { formatBkuAlignedUraian } from "./snt-rab-scope";
+import {
+  formatBkuAlignedUraian,
+  formatBkuPdfTitle,
+  sanitizePdfFileName,
+} from "./snt-rab-scope";
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
   DEFAULT_SLIP_ADMIN_NAME,
@@ -1170,6 +1174,7 @@ export interface StandaloneKwitansiPdfItem {
     npwpNik?: string | null;
     bankName?: string | null;
     bankAccount?: string | null;
+    ttdUrl?: string | null;
   } | null;
 }
 
@@ -1180,6 +1185,8 @@ export function renderStandaloneKwitansiPdfHtml(input: {
   includeReceipts: boolean;
   profile?: Partial<SntReportProfile>;
   kwitansiTax?: KwitansiTaxConfig;
+  titleOverride?: string;
+  monthLabel?: string;
 }): string {
   const pagesHtml = input.items
     .map((item, idx) => {
@@ -1247,6 +1254,7 @@ export function renderStandaloneKwitansiPdfHtml(input: {
             tanggal: item.tanggal,
             penerimaDisplay: item.penerima,
             penerimaRole: "Yang menerima,",
+            penerimaSignatureUrl: item.fasilitator?.ttdUrl || undefined,
             dibuatOleh:
               (item.rabCode || "").trim().toLowerCase() === "3b" ||
               (item.rabLabel || "").toLowerCase().includes("3b") ||
@@ -1255,6 +1263,12 @@ export function renderStandaloneKwitansiPdfHtml(input: {
                   ? item.penerima.trim()
                   : "........................................"
                 : DEFAULT_ROBOTIC_PREPARER_LABEL,
+            dibuatOlehSignatureUrl:
+              (item.rabCode || "").trim().toLowerCase() === "3b" ||
+              (item.rabLabel || "").toLowerCase().includes("3b") ||
+              (item.perihal || "").toLowerCase().includes("sewa rumah")
+                ? item.fasilitator?.ttdUrl || undefined
+                : undefined,
           });
 
       return `
@@ -1266,10 +1280,20 @@ export function renderStandaloneKwitansiPdfHtml(input: {
     })
     .join("\n");
 
-  const docTitle =
-    input.items.length === 1
-      ? `Kwitansi ${input.items[0].noKwitansi}`
-      : `Kumpulan Kwitansi SNT (${input.items.length} Dokumen)`;
+  const docTitle = input.titleOverride?.trim()
+    ? sanitizePdfFileName(input.titleOverride)
+    : input.items.length === 1
+      ? formatBkuPdfTitle({
+          uraian: input.items[0].perihal,
+          penerima: input.items[0].fasilitator?.namaLengkap || input.items[0].penerima,
+          rabDisplayCode: input.items[0].rabCode,
+          fallbackTitle: input.items[0].noKwitansi,
+        })
+      : sanitizePdfFileName(
+          input.monthLabel
+            ? `Bukti Transaksi SNT bulan ${input.monthLabel} (${input.items.length} Dokumen)`
+            : `Bukti Transaksi SNT (${input.items.length} Dokumen)`
+        );
 
   return `<!DOCTYPE html>
 <html lang="id">

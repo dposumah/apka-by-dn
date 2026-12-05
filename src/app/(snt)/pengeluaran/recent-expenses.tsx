@@ -33,9 +33,12 @@ import {
   MapPin
 } from 'lucide-react'
 import {
+  formatBkuAlignedUraian,
+  formatBkuPdfTitle,
   isIotRabCategory,
   SNT_WILAYAH_2_LOCATION_OPTIONS,
 } from '@/lib/snt-rab-scope'
+import { generateAndAttachEvidencePdf } from '@/lib/snt-pdf-evidence-upload'
 import { uploadFileClient } from '@/lib/upload-client'
 import {
   getEditableExpenseNotaUrls,
@@ -79,6 +82,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
   const [filterStatus, setFilterStatus] = useState('ALL') // 'ALL' | 'APPROVED' | 'PENDING' | 'REJECTED'
   const [filterRealizationType, setFilterRealizationType] = useState<'ALL' | 'REAL' | 'PELAPORAN'>('ALL')
   const [filterLokasiSnt, setFilterLokasiSnt] = useState('ALL')
+  const [filterMonth, setFilterMonth] = useState('ALL')
   const [showIotExpenses, setShowIotExpenses] = useState(false)
 
   // Pagination states (default: 5 transaksi per halaman)
@@ -133,7 +137,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
   // Reset current page when filters or page size change
   useEffect(() => {
     setCurrentPage(1)
-  }, [searchQuery, filterCategory, filterFasilitator, filterLokasiSnt, filterKwitansi, filterStatus, filterRealizationType, showIotExpenses, pageSize])
+  }, [searchQuery, filterCategory, filterFasilitator, filterLokasiSnt, filterMonth, filterKwitansi, filterStatus, filterRealizationType, showIotExpenses, pageSize])
 
   const iotExpensesCount = useMemo(
     () => expenses.filter((e: any) => isIotRabCategory(e.rabItem?.category?.name)).length,
@@ -231,6 +235,13 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
         if (t !== filterRealizationType) return false
       }
 
+      // Month filter (YYYY-MM)
+      if (filterMonth !== 'ALL') {
+        const rawDate = expense.date || expense.createdAt
+        const dStr = rawDate ? new Date(rawDate).toISOString().slice(0, 7) : ''
+        if (dStr !== filterMonth) return false
+      }
+
       // Search query filter
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
@@ -285,6 +296,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
     filterCategory !== 'ALL' || 
     filterFasilitator !== 'ALL' || 
     filterLokasiSnt !== 'ALL' ||
+    filterMonth !== 'ALL' ||
     filterKwitansi !== 'ALL' || 
     filterStatus !== 'ALL' ||
     filterRealizationType !== 'ALL'
@@ -294,6 +306,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
     setFilterCategory('ALL')
     setFilterFasilitator('ALL')
     setFilterLokasiSnt('ALL')
+    setFilterMonth('ALL')
     setFilterKwitansi('ALL')
     setFilterStatus('ALL')
     setFilterRealizationType('ALL')
@@ -415,14 +428,20 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
   }
 
   // HTML Kwitansi / Slip Honorarium Template (A.3, A.4, A.5 pakai Slip Honorarium)
-  const getKwitansiHtml = (expense: any, record: any) => {
+  const getKwitansiHtml = (expense: any, record: any, includeReceipts = true) => {
     const theme = resolveBrandKopTheme(selectedKop)
     const tgl = record.tanggal || expense.date || new Date()
+    const penerimaName = expense.fasilitator?.namaLengkap || record.owner || theme.entityName || '................................'
+    const alignedDesc = formatBkuAlignedUraian(record.perihal || expense.description || '-', penerimaName)
+    const fasilTtdUrl =
+      expense.fasilitator?.ttdUrl ||
+      fasilitators.find((f: any) => f.id === expense.fasilitatorId)?.ttdUrl ||
+      undefined
     const bodyHtml = isSlipHonorariumRabCode(expense.rabItem?.code, expense.rabItem?.name)
       ? renderSlipHonorariumHtml({
           kopSurat: selectedKop,
           periode: formatMonthPeriodId(tgl),
-          namaPenerima: expense.fasilitator?.namaLengkap || record.owner || theme.entityName || '................................',
+          namaPenerima: penerimaName,
           nomorDokumen: record.noKwitansi || '-',
           peranJabatan: resolvePersonnelRoleFromRab(expense.rabItem?.code, expense.rabItem?.name, expense.fasilitator?.lokasiSNT),
           kegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
@@ -436,7 +455,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
               qty: '1 Paket',
               pendapatan: Number(expense.amount) || 0,
               potongan: 0,
-              keterangan: record.perihal || expense.description || '-',
+              keterangan: alignedDesc,
             },
             { komponen: 'Tambahan honorarium', qty: '-', pendapatan: 0, potongan: 0, keterangan: '-' },
             { komponen: 'Pajak / potongan lainnya', qty: '-', pendapatan: 0, potongan: 0, keterangan: '-' },
@@ -454,26 +473,29 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
           ppnBasis: kwitansiTax.ppnBasis,
           pphType: kwitansiTax.pphType,
           pphPct: kwitansiTax.pphPct,
-          untukPembayaran: record.perihal || `${expense.description} - ${expense.rabItem?.name || ''}`,
+          untukPembayaran: alignedDesc,
           rabCode: expense.rabItem?.code || undefined,
           showRabCode: Boolean(expense.rabItem?.code),
           kota: 'Jakarta',
           tanggal: tgl,
-          penerimaDisplay: expense.fasilitator ? expense.fasilitator.namaLengkap : (record.owner || theme.entityName || 'Yayasan Maleo'),
+          penerimaDisplay: penerimaName,
           penerimaRole: 'Yang menerima,',
+          penerimaSignatureUrl: fasilTtdUrl,
           dibuatOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
         })
     return `
       <div>
         ${bodyHtml}
-        ${renderReceiptAttachmentPagesHtml(getExpenseReceiptUrls(expense))}
+        ${includeReceipts ? renderReceiptAttachmentPagesHtml(getExpenseReceiptUrls(expense)) : ''}
       </div>
     `
   }
 
   // HTML Invoice Template (Modern Dual-Tone Kop)
-  const getInvoiceHtml = (expense: any, invRecord?: any, kopType: KopSuratOption = 'maleo') => {
+  const getInvoiceHtml = (expense: any, invRecord?: any, kopType: KopSuratOption = 'maleo', includeReceipts = true) => {
     const tgl = invRecord?.tanggal || expense.date || expense.createdAt
+    const penerimaName = expense.fasilitator?.namaLengkap || ''
+    const alignedDesc = formatBkuAlignedUraian(expense.description || expense.rabItem?.name || '-', penerimaName)
     return `
       <div>
         ${renderModernInvoiceHtml({
@@ -485,7 +507,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
           showRabCode: Boolean(expense.rabItem?.code),
           items: [
             {
-              uraian: `${expense.rabItem?.name ? `${expense.rabItem.name} — ` : ''}${expense.description}`,
+              uraian: alignedDesc,
               qty: 1,
               satuan: 'paket',
               hargaSatuan: Number(expense.amount) || 0,
@@ -494,17 +516,19 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
           ],
           ppnPct: 0,
         })}
-        ${renderReceiptAttachmentPagesHtml(getExpenseReceiptUrls(expense))}
+        ${includeReceipts ? renderReceiptAttachmentPagesHtml(getExpenseReceiptUrls(expense)) : ''}
       </div>
     `
   }
 
-  // Handle Print Action
-  const handlePrintDokumen = async () => {
+  // Handle Print Action (atau Unduh PDF + Simpan Otomatis ke Bukti)
+  const handlePrintDokumen = async (saveAsEvidence = false) => {
     if (!selectedExpense) return
     setIsGeneratingPdf(true)
     try {
       let htmlString = ''
+      let resolvedPerihal = selectedExpense.description || selectedExpense.rabItem?.name || ''
+      let resolvedPenerima = selectedExpense.fasilitator?.namaLengkap || ''
 
       if (printInvoice) {
         const forceNewInv = isUnlockedInvoice
@@ -520,7 +544,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
           setIsGeneratingPdf(false)
           return
         }
-        htmlString += getInvoiceHtml(selectedExpense, invRecord, selectedKop)
+        htmlString += getInvoiceHtml(selectedExpense, invRecord, selectedKop, !saveAsEvidence)
       }
 
       if (printKwitansi) {
@@ -537,10 +561,12 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
           setIsGeneratingPdf(false)
           return
         }
+        if (record?.perihal) resolvedPerihal = record.perihal
+        if (!resolvedPenerima && record?.owner) resolvedPenerima = record.owner
         if (htmlString) {
           htmlString += '<div style="page-break-before: always;"></div>'
         }
-        htmlString += getKwitansiHtml(selectedExpense, record)
+        htmlString += getKwitansiHtml(selectedExpense, record, !saveAsEvidence)
       }
 
       if (!htmlString) {
@@ -549,26 +575,60 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
         return
       }
 
+      const rawCode = String(selectedExpense.rabItem?.code || '').trim()
+      const catUpper = String(selectedExpense.rabItem?.category?.name || '').toUpperCase()
+      const rabDisplayCode = rawCode
+        ? /^[ab]\./i.test(rawCode)
+          ? rawCode
+          : `${catUpper.startsWith('A.') ? 'A' : 'B'}.${rawCode}`
+        : undefined
+      const bkuDocTitle = formatBkuPdfTitle({
+        uraian: resolvedPerihal,
+        penerima: resolvedPenerima,
+        rabDisplayCode,
+        fallbackTitle: selectedExpense.rabItem?.name || selectedExpense.description,
+      })
+
+      const fullHtml = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>${bkuDocTitle}</title>
+          <style>
+            @media print {
+              body { margin: 0; padding: 0; }
+              @page { margin: 1cm; }
+            }
+          </style>
+        </head>
+        <body>
+          ${htmlString}
+        </body>
+        </html>
+      `
+
+      if (saveAsEvidence) {
+        const res = await generateAndAttachEvidencePdf({
+          html: fullHtml,
+          fileNameBase: bkuDocTitle,
+          expenseIds: [selectedExpense.id],
+          downloadCopy: true,
+        })
+        if (!res.success) {
+          notify(res.error || 'Gagal menyimpan PDF ke bukti transaksi.')
+          setIsGeneratingPdf(false)
+          return
+        }
+        notify(`PDF "${res.fileName}" berhasil diunduh dan langsung terlampir di bukti transaksi.`)
+        setShowPrintModal(false)
+        router.refresh()
+        return
+      }
+
       const win = window.open('', '_blank')
       if (win) {
-        win.document.write(`
-          <!DOCTYPE html>
-          <html>
-          <head>
-            <meta charset="utf-8" />
-            <title>Dokumen Pengeluaran - ${selectedExpense.rabItem?.name || selectedExpense.description}</title>
-            <style>
-              @media print {
-                body { margin: 0; padding: 0; }
-                @page { margin: 1cm; }
-              }
-            </style>
-          </head>
-          <body>
-            ${htmlString}
-          </body>
-          </html>
-        `)
+        win.document.write(fullHtml)
         win.document.close()
         setTimeout(() => {
           win.print()
@@ -730,6 +790,21 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
                     </option>
                   ))}
                   <option value="UNSET">Umum / Belum Diisi SNT</option>
+                </select>
+              </div>
+
+              {/* 3c. Filter Bulan */}
+              <div>
+                <select
+                  value={filterMonth}
+                  onChange={(e) => setFilterMonth(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500"
+                >
+                  <option value="ALL">Semua Bulan</option>
+                  <option value="2026-09">September 2026</option>
+                  <option value="2026-10">Oktober 2026</option>
+                  <option value="2026-11">November 2026</option>
+                  <option value="2026-12">Desember 2026</option>
                 </select>
               </div>
 
@@ -1491,14 +1566,14 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
                     </button>
                     <button
                       type="button"
-                      onClick={handlePrintDokumen}
+                      onClick={() => handlePrintDokumen(false)}
                       disabled={isGeneratingPdf || (!printKwitansi && !printInvoice)}
                       className="px-4 py-2 bg-slate-900 text-white rounded-md text-xs font-medium hover:bg-slate-800 disabled:opacity-50 transition-colors flex items-center gap-2 cursor-pointer shadow-sm"
                     >
                       {isGeneratingPdf ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Menghubungkan ke Sheets...</span>
+                          <span>Memproses...</span>
                         </>
                       ) : (
                         <>
@@ -1511,6 +1586,20 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
                           </span>
                         </>
                       )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintDokumen(true)}
+                      disabled={isGeneratingPdf || (!printKwitansi && !printInvoice)}
+                      className="px-4 py-2 bg-teal-700 text-white rounded-md text-xs font-medium hover:bg-teal-800 disabled:opacity-50 transition-colors flex items-center gap-2 cursor-pointer shadow-sm"
+                      title="Unduh PDF bertanda tangan (nama file = deskripsi BKU) & lampirkan otomatis ke bukti transaksi"
+                    >
+                      {isGeneratingPdf ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>Unduh PDF &amp; Simpan ke Bukti</span>
                     </button>
                   </div>
                 </>

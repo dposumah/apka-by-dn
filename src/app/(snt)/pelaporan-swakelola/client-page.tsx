@@ -23,6 +23,9 @@ import {
   X,
   ExternalLink,
   Download,
+  Link2,
+  Pencil,
+  Layers,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -41,9 +44,12 @@ import {
   buildSwakelolaRekapPajak,
   extractSwakelolaExpenses,
   getActiveSwakelolaMonths,
+  isValidSwakelolaLinkUrl,
   mergeSwakelolaConfig,
   resolveEffectiveSwakelolaConfig,
+  sanitizeSwakelolaDriveLinks,
   sumTaxEntry,
+  SwakelolaBkuDriveLink,
   SwakelolaBkuVersionMode,
   SwakelolaManualBkuKind,
   SwakelolaReportConfig,
@@ -76,6 +82,23 @@ const BKU_KIND_OPTIONS: Array<{ value: SwakelolaManualBkuKind; label: string; de
   { value: "PERGESERAN_BANK", label: "Pergeseran Uang di Bank", defaultSide: "DEBIT" },
   { value: "LAINNYA", label: "Mutasi Kas Lainnya", defaultSide: "DEBIT" },
 ];
+
+const DRIVE_DOC_TYPE_OPTIONS = [
+  "Kwitansi",
+  "Tanda Terima",
+  "Slip Honor",
+  "Invoice",
+  "BAST",
+  "Bukti Transfer",
+  "Bukti Setor Pajak",
+  "Folder / Gabungan",
+  "Lainnya",
+];
+
+type DriveLinkModalState =
+  | { mode: "SINGLE"; rowKey: string; title: string; subtitle: string }
+  | { mode: "BULK"; rowKeys: string[]; title: string; subtitle: string }
+  | null;
 
 export function PelaporanSwakelolaClientPage({
   categories,
@@ -114,6 +137,16 @@ export function PelaporanSwakelolaClientPage({
   const [newBkuUraian, setNewBkuUraian] = useState<string>("Terima Transfer Dana Pusat Termin I (70%)");
   const [newBkuDebit, setNewBkuDebit] = useState<string>("");
   const [newBkuKredit, setNewBkuKredit] = useState<string>("");
+  const [includeBkuPdfDriveLinks, setIncludeBkuPdfDriveLinks] = useState<boolean>(true);
+  const [selectedLinkRowKeys, setSelectedLinkRowKeys] = useState<string[]>([]);
+  const [bulkRabPosFilter, setBulkRabPosFilter] = useState<string>("");
+  const [driveLinkModal, setDriveLinkModal] = useState<DriveLinkModalState>(null);
+  const [linkFormLabel, setLinkFormLabel] = useState<string>("");
+  const [linkFormUrl, setLinkFormUrl] = useState<string>("");
+  const [linkFormDocType, setLinkFormDocType] = useState<string>("Kwitansi");
+  const [editingLinkId, setEditingLinkId] = useState<string | null>(null);
+  const [bulkReplaceExisting, setBulkReplaceExisting] = useState<boolean>(false);
+  const [isSavingLinks, setIsSavingLinks] = useState<boolean>(false);
 
   // Tab 2 (Realisasi Anggaran) states
   const [realisasiSubTab, setRealisasiSubTab] = useState<"tahap1" | "tahap2" | "total">("tahap1");
@@ -175,6 +208,68 @@ export function PelaporanSwakelolaClientPage({
 
   const currentBkuSheet =
     bkuMonths.find((s) => s.month.key === effectiveBkuMonth) || bkuMonths[0];
+
+  const bkuDriveLinkStats = useMemo(() => {
+    let totalLinkableAll = 0;
+    let linkedAll = 0;
+    let totalLinksAll = 0;
+    let totalLinkableMonth = 0;
+    let linkedMonth = 0;
+    const rabRowKeysMap = new Map<string, { code: string; rowKeys: string[]; linkedCount: number }>();
+
+    for (const sheet of bkuMonths) {
+      const isCurrentMonth = sheet.month.key === effectiveBkuMonth;
+      for (const row of sheet.rows) {
+        if (!row.linkRowKey) continue;
+        const linkCount = row.driveLinks?.length || 0;
+        totalLinksAll += linkCount;
+        if (row.rowKind === "BELANJA" || row.rowKind === "MANUAL") {
+          totalLinkableAll += 1;
+          if (linkCount > 0) linkedAll += 1;
+          if (isCurrentMonth) {
+            totalLinkableMonth += 1;
+            if (linkCount > 0) linkedMonth += 1;
+          }
+        }
+        if (row.rowKind === "BELANJA" && row.rabDisplayCode) {
+          const existing = rabRowKeysMap.get(row.rabDisplayCode) || {
+            code: row.rabDisplayCode,
+            rowKeys: [],
+            linkedCount: 0,
+          };
+          existing.rowKeys.push(row.linkRowKey);
+          if (linkCount > 0) existing.linkedCount += 1;
+          rabRowKeysMap.set(row.rabDisplayCode, existing);
+        }
+      }
+    }
+
+    const rabPosOptions = Array.from(rabRowKeysMap.values()).sort((a, b) =>
+      a.code.localeCompare(b.code, "id")
+    );
+
+    return {
+      totalLinkableAll,
+      linkedAll,
+      totalLinksAll,
+      totalLinkableMonth,
+      linkedMonth,
+      rabPosOptions,
+    };
+  }, [bkuMonths, effectiveBkuMonth]);
+
+  const currentMonthLinkableKeys = useMemo(
+    () =>
+      (currentBkuSheet?.rows || [])
+        .map((r) => r.linkRowKey)
+        .filter((k): k is string => Boolean(k)),
+    [currentBkuSheet]
+  );
+
+  const selectedCurrentMonthCount = useMemo(
+    () => currentMonthLinkableKeys.filter((k) => selectedLinkRowKeys.includes(k)).length,
+    [currentMonthLinkableKeys, selectedLinkRowKeys]
+  );
 
   const realisasiBundle = useMemo(
     () =>
@@ -243,11 +338,181 @@ export function PelaporanSwakelolaClientPage({
       }
       setBanner({
         type: "ok",
-        text: "Konfigurasi Pajak, Mutasi BKU, Penutupan Kas & Header berhasil disimpan ke database.",
+        text: "Konfigurasi Pajak, Mutasi BKU, Penutupan Kas, Link Bukti Drive & Header berhasil disimpan ke database.",
       });
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const persistDriveLinksMap = async (
+    nextDriveLinksByRowKey: Record<string, SwakelolaBkuDriveLink[]>,
+    successMsg: string
+  ) => {
+    const nextConfig: SwakelolaReportConfig = {
+      ...config,
+      driveLinksByRowKey: nextDriveLinksByRowKey,
+    };
+    setConfig(nextConfig);
+    setIsSavingLinks(true);
+    try {
+      const res = await saveSntReportDraft({
+        templateCode: "SWAKELOLA_PELAPORAN_CONFIG",
+        periodKey: "DEFAULT",
+        title: "Konfigurasi Pelaporan Swakelola (BKU, Realisasi Anggaran & Rekap Pajak)",
+        content: nextConfig as unknown as Record<string, unknown>,
+      });
+      if (!res.success) {
+        setBanner({
+          type: "err",
+          text: res.error || "Link diperbarui di layar, tetapi gagal menyimpan otomatis ke database.",
+        });
+        return false;
+      }
+      notify(successMsg);
+      return true;
+    } finally {
+      setIsSavingLinks(false);
+    }
+  };
+
+  const openSingleDriveLinkModal = (rowKey: string, title: string, subtitle: string) => {
+    setEditingLinkId(null);
+    setLinkFormDocType("Kwitansi");
+    setLinkFormLabel("");
+    setLinkFormUrl("");
+    setBulkReplaceExisting(false);
+    setDriveLinkModal({ mode: "SINGLE", rowKey, title, subtitle });
+  };
+
+  const openBulkDriveLinkModal = (rowKeys: string[], title: string, subtitle: string) => {
+    if (rowKeys.length === 0) return;
+    setEditingLinkId(null);
+    setLinkFormDocType("Folder / Gabungan");
+    setLinkFormLabel("");
+    setLinkFormUrl("");
+    setBulkReplaceExisting(false);
+    setDriveLinkModal({ mode: "BULK", rowKeys, title, subtitle });
+  };
+
+  const handleToggleSelectRowKey = (rowKey: string) => {
+    setSelectedLinkRowKeys((prev) =>
+      prev.includes(rowKey) ? prev.filter((k) => k !== rowKey) : [...prev, rowKey]
+    );
+  };
+
+  const handleToggleSelectAllCurrentMonth = () => {
+    if (currentMonthLinkableKeys.length === 0) return;
+    const allSelected = selectedCurrentMonthCount === currentMonthLinkableKeys.length;
+    if (allSelected) {
+      setSelectedLinkRowKeys((prev) => prev.filter((k) => !currentMonthLinkableKeys.includes(k)));
+    } else {
+      setSelectedLinkRowKeys((prev) => Array.from(new Set([...prev, ...currentMonthLinkableKeys])));
+    }
+  };
+
+  const handleSubmitDriveLinkForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!driveLinkModal) return;
+
+    const cleanUrl = linkFormUrl.trim();
+    if (!isValidSwakelolaLinkUrl(cleanUrl)) {
+      notify("Masukkan URL Google Drive atau tautan https:// yang valid.");
+      return;
+    }
+
+    const cleanDocType = linkFormDocType.trim() || "Lainnya";
+    const cleanLabel =
+      linkFormLabel.trim() ||
+      `${cleanDocType} - ${driveLinkModal.title}`.slice(0, 120);
+
+    const currentMap = { ...(config.driveLinksByRowKey || {}) };
+
+    if (driveLinkModal.mode === "SINGLE") {
+      const existingList = currentMap[driveLinkModal.rowKey] || [];
+      let updatedList: SwakelolaBkuDriveLink[];
+      if (editingLinkId) {
+        updatedList = existingList.map((item) =>
+          item.id === editingLinkId
+            ? { ...item, label: cleanLabel, url: cleanUrl, docType: cleanDocType }
+            : item
+        );
+      } else {
+        const newLink: SwakelolaBkuDriveLink = {
+          id: `gdl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label: cleanLabel,
+          url: cleanUrl,
+          docType: cleanDocType,
+        };
+        updatedList = [...existingList, newLink];
+      }
+      currentMap[driveLinkModal.rowKey] = sanitizeSwakelolaDriveLinks(updatedList);
+
+      const ok = await persistDriveLinksMap(
+        currentMap,
+        editingLinkId ? "Link bukti Drive berhasil diperbarui." : "Link bukti Drive berhasil ditambahkan."
+      );
+      if (ok) {
+        setEditingLinkId(null);
+        setLinkFormLabel("");
+        setLinkFormUrl("");
+      }
+      return;
+    }
+
+    // BULK mode
+    for (const rk of driveLinkModal.rowKeys) {
+      const existingList = bulkReplaceExisting ? [] : currentMap[rk] || [];
+      const alreadyHasSameUrl = existingList.some(
+        (item) => item.url.trim().toLowerCase() === cleanUrl.toLowerCase()
+      );
+      if (alreadyHasSameUrl) {
+        currentMap[rk] = sanitizeSwakelolaDriveLinks(
+          existingList.map((item) =>
+            item.url.trim().toLowerCase() === cleanUrl.toLowerCase()
+              ? { ...item, label: cleanLabel, docType: cleanDocType }
+              : item
+          )
+        );
+      } else {
+        currentMap[rk] = sanitizeSwakelolaDriveLinks([
+          ...existingList,
+          {
+            id: `gdl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            label: cleanLabel,
+            url: cleanUrl,
+            docType: cleanDocType,
+          },
+        ]);
+      }
+    }
+
+    const ok = await persistDriveLinksMap(
+      currentMap,
+      `Link bukti Drive diterapkan ke ${driveLinkModal.rowKeys.length} baris BKU.`
+    );
+    if (ok) {
+      setSelectedLinkRowKeys((prev) => prev.filter((k) => !driveLinkModal.rowKeys.includes(k)));
+      setDriveLinkModal(null);
+      setLinkFormLabel("");
+      setLinkFormUrl("");
+    }
+  };
+
+  const handleDeleteSingleDriveLink = async (rowKey: string, linkId: string) => {
+    const currentMap = { ...(config.driveLinksByRowKey || {}) };
+    const nextList = (currentMap[rowKey] || []).filter((item) => item.id !== linkId);
+    if (nextList.length === 0) {
+      delete currentMap[rowKey];
+    } else {
+      currentMap[rowKey] = nextList;
+    }
+    if (editingLinkId === linkId) {
+      setEditingLinkId(null);
+      setLinkFormLabel("");
+      setLinkFormUrl("");
+    }
+    await persistDriveLinksMap(currentMap, "Link bukti Drive dihapus.");
   };
 
   const handleAddManualBku = (e: React.FormEvent) => {
@@ -823,12 +1088,27 @@ export function PelaporanSwakelolaClientPage({
                 </button>
               ))}
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeBkuPdfDriveLinks}
+                  onChange={(e) => setIncludeBkuPdfDriveLinks(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-500"
+                />
+                Sertakan Link Bukti (PDF)
+              </label>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => openHtmlPrint(renderSwakelolaBkuPdfHtml([currentBkuSheet], config))}
+                onClick={() =>
+                  openHtmlPrint(
+                    renderSwakelolaBkuPdfHtml([currentBkuSheet], config, {
+                      includeDriveLinks: includeBkuPdfDriveLinks,
+                    })
+                  )
+                }
                 className="bg-white text-xs gap-1.5"
               >
                 <Printer className="w-3.5 h-3.5" /> Cetak PDF ({currentBkuSheet.month.sheetName})
@@ -837,7 +1117,13 @@ export function PelaporanSwakelolaClientPage({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => openHtmlPrint(renderSwakelolaBkuPdfHtml(bkuMonths, config))}
+                onClick={() =>
+                  openHtmlPrint(
+                    renderSwakelolaBkuPdfHtml(bkuMonths, config, {
+                      includeDriveLinks: includeBkuPdfDriveLinks,
+                    })
+                  )
+                }
                 className="bg-white text-xs gap-1.5"
               >
                 <Printer className="w-3.5 h-3.5" /> Cetak Semua Bulan
@@ -1002,29 +1288,139 @@ export function PelaporanSwakelolaClientPage({
             </Card>
           )}
 
-          {/* Tabel BKU 6 Kolom */}
+          {/* Tabel BKU 6 Kolom + Bukti & Link Drive */}
           <Card className="border-slate-200">
-            <CardHeader className="py-3 px-5 bg-slate-50 border-b flex flex-wrap flex-row items-center justify-between gap-2 space-y-0">
-              <div>
-                <CardTitle className="text-sm font-bold text-slate-900">
-                  BUKU KAS UMUM — {currentBkuSheet.month.fullLabel.toUpperCase()}
-                </CardTitle>
-                <p className="text-[11px] text-slate-500">
-                  Saldo Awal: <strong>{formatCurrency(currentBkuSheet.saldoAwal)}</strong> · Total Debit:{" "}
-                  <strong className="text-emerald-700">{formatCurrency(currentBkuSheet.totalDebit)}</strong> · Total Kredit:{" "}
-                  <strong className="text-rose-700">{formatCurrency(currentBkuSheet.totalKredit)}</strong> · Saldo Akhir:{" "}
-                  <strong className="text-slate-900">{formatCurrency(currentBkuSheet.saldoAkhir)}</strong>
-                </p>
+            <CardHeader className="py-3 px-5 bg-slate-50 border-b flex flex-col gap-2.5 space-y-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm font-bold text-slate-900">
+                    BUKU KAS UMUM — {currentBkuSheet.month.fullLabel.toUpperCase()}
+                  </CardTitle>
+                  <p className="text-[11px] text-slate-500">
+                    Saldo Awal: <strong>{formatCurrency(currentBkuSheet.saldoAwal)}</strong> · Total Debit:{" "}
+                    <strong className="text-emerald-700">{formatCurrency(currentBkuSheet.totalDebit)}</strong> · Total Kredit:{" "}
+                    <strong className="text-rose-700">{formatCurrency(currentBkuSheet.totalKredit)}</strong> · Saldo Akhir:{" "}
+                    <strong className="text-slate-900">{formatCurrency(currentBkuSheet.saldoAkhir)}</strong>
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant="outline"
+                    className={`text-[11px] font-semibold px-2.5 py-1 ${
+                      bkuDriveLinkStats.linkedAll === bkuDriveLinkStats.totalLinkableAll &&
+                      bkuDriveLinkStats.totalLinkableAll > 0
+                        ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                        : "bg-indigo-50 text-indigo-800 border-indigo-200"
+                    }`}
+                  >
+                    <Link2 className="w-3 h-3 mr-1" />
+                    Link Drive: {bkuDriveLinkStats.linkedAll}/{bkuDriveLinkStats.totalLinkableAll} baris (Bulan ini:{" "}
+                    {bkuDriveLinkStats.linkedMonth}/{bkuDriveLinkStats.totalLinkableMonth})
+                  </Badge>
+                </div>
               </div>
+
+              {canManage && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedLinkRowKeys.length > 0 ? (
+                      <>
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-100 text-indigo-900 font-semibold text-[11px]">
+                          {selectedLinkRowKeys.length} baris BKU terpilih
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            openBulkDriveLinkModal(
+                              selectedLinkRowKeys,
+                              `${selectedLinkRowKeys.length} Baris BKU Terpilih`,
+                              "Satu link Google Drive akan diterapkan ke semua baris yang Anda centang."
+                            )
+                          }
+                          className="h-7 bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] gap-1"
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          Terapkan Link ke {selectedLinkRowKeys.length} Baris
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setSelectedLinkRowKeys([])}
+                          className="h-7 bg-white text-[11px]"
+                        >
+                          Batal Pilih
+                        </Button>
+                      </>
+                    ) : (
+                      <span className="text-[11px] text-slate-500">
+                        Centang baris BKU di bawah untuk menerapkan 1 link Drive ke banyak baris sekaligus, atau klik <strong>+ Link</strong> di kolom Bukti &amp; Link Drive.
+                      </span>
+                    )}
+                  </div>
+
+                  {bkuDriveLinkStats.rabPosOptions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        value={bulkRabPosFilter}
+                        onChange={(e) => setBulkRabPosFilter(e.target.value)}
+                        className="h-7 rounded-md border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
+                      >
+                        <option value="">Terapkan massal per Pos RAB...</option>
+                        {bkuDriveLinkStats.rabPosOptions.map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            Pos {opt.code} ({opt.rowKeys.length} baris · {opt.linkedCount} terisi)
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!bulkRabPosFilter}
+                        onClick={() => {
+                          const found = bkuDriveLinkStats.rabPosOptions.find(
+                            (o) => o.code === bulkRabPosFilter
+                          );
+                          if (!found) return;
+                          openBulkDriveLinkModal(
+                            found.rowKeys,
+                            `Semua Baris Pos ${found.code} (${found.rowKeys.length} baris)`,
+                            `Link akan diterapkan ke seluruh transaksi Pos ${found.code} di semua bulan BKU.`
+                          );
+                        }}
+                        className="h-7 bg-white text-[11px] gap-1"
+                      >
+                        <Link2 className="w-3 h-3" /> Terapkan ke Pos
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-800 text-white">
                   <tr>
+                    {canManage && (
+                      <th className="py-2 px-2.5 text-center w-8">
+                        <input
+                          type="checkbox"
+                          checked={
+                            currentMonthLinkableKeys.length > 0 &&
+                            selectedCurrentMonthCount === currentMonthLinkableKeys.length
+                          }
+                          onChange={handleToggleSelectAllCurrentMonth}
+                          title="Pilih semua baris pada bulan ini"
+                          className="rounded border-slate-400 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                        />
+                      </th>
+                    )}
                     <th className="py-2 px-3 whitespace-nowrap">Tanggal</th>
                     <th className="py-2 px-3 whitespace-nowrap">Nomor Bukti</th>
                     <th className="py-2 px-3">Nama Penerima dan Uraian</th>
-                    <th className="py-2 px-2.5 text-center whitespace-nowrap">Bukti</th>
+                    <th className="py-2 px-2.5 text-left whitespace-nowrap">Bukti &amp; Link Drive</th>
                     <th className="py-2 px-3 text-right whitespace-nowrap">Debit</th>
                     <th className="py-2 px-3 text-right whitespace-nowrap">Kredit</th>
                     <th className="py-2 px-3 text-right whitespace-nowrap">Saldo</th>
@@ -1034,29 +1430,48 @@ export function PelaporanSwakelolaClientPage({
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {currentBkuSheet.rows.length === 0 ? (
                     <tr>
-                      <td colSpan={canManage ? 8 : 7} className="py-10 text-center text-slate-500">
+                      <td colSpan={canManage ? 9 : 7} className="py-10 text-center text-slate-500">
                         Belum ada transaksi pada bulan {currentBkuSheet.month.fullLabel}.
                       </td>
                     </tr>
                   ) : (
                     currentBkuSheet.rows.map((row) => {
                       const urls = row.receiptUrls || [];
+                      const driveLinks = row.driveLinks || [];
+                      const isRowSelected = Boolean(
+                        row.linkRowKey && selectedLinkRowKeys.includes(row.linkRowKey)
+                      );
                       return (
                       <tr
                         key={row.id}
                         className={
-                          row.rowKind === "SALDO_AWAL"
-                            ? "bg-teal-50/50 font-semibold"
-                            : row.rowKind === "PAJAK_POTONG" || row.rowKind === "PAJAK_SETOR"
-                              ? "bg-amber-50/40"
-                              : "hover:bg-slate-50"
+                          isRowSelected
+                            ? "bg-indigo-50/60"
+                            : row.rowKind === "SALDO_AWAL"
+                              ? "bg-teal-50/50 font-semibold"
+                              : row.rowKind === "PAJAK_POTONG" || row.rowKind === "PAJAK_SETOR"
+                                ? "bg-amber-50/40"
+                                : "hover:bg-slate-50"
                         }
                       >
-                        <td className="py-2 px-3 whitespace-nowrap text-slate-600">{row.tanggal}</td>
-                        <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                        {canManage && (
+                          <td className="py-2 px-2.5 text-center align-top">
+                            {row.linkRowKey ? (
+                              <input
+                                type="checkbox"
+                                checked={isRowSelected}
+                                onChange={() => handleToggleSelectRowKey(row.linkRowKey!)}
+                                title="Pilih baris ini untuk terapkan link massal"
+                                className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                              />
+                            ) : null}
+                          </td>
+                        )}
+                        <td className="py-2 px-3 whitespace-nowrap text-slate-600 align-top">{row.tanggal}</td>
+                        <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap align-top">
                           {row.noBukti || "-"}
                         </td>
-                        <td className="py-2 px-3">
+                        <td className="py-2 px-3 align-top">
                           <div className="flex items-start gap-1.5 flex-wrap">
                             {row.rowKind === "BELANJA" && row.realizationType && (
                               <span
@@ -1072,38 +1487,79 @@ export function PelaporanSwakelolaClientPage({
                             <span>{row.uraian}</span>
                           </div>
                         </td>
-                        <td className="py-2 px-2.5 text-center whitespace-nowrap">
-                          {urls.length > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReceiptPreview({
-                                  title: `${row.rabDisplayCode || "BKU"} — ${row.uraian}`,
-                                  urls,
-                                  index: 0,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 text-[10px] font-semibold transition-colors"
-                              title={`Lihat ${urls.length} file bukti terupload`}
-                            >
-                              <Eye className="w-3 h-3" />
-                              Lihat Bukti{urls.length > 1 ? ` (${urls.length})` : ""}
-                            </button>
-                          ) : (
-                            <span className="text-slate-300">-</span>
-                          )}
+                        <td className="py-2 px-2.5 align-top min-w-[190px] max-w-[270px]">
+                          <div className="flex flex-col items-start gap-1">
+                            {urls.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReceiptPreview({
+                                    title: `${row.rabDisplayCode || "BKU"} — ${row.uraian}`,
+                                    urls,
+                                    index: 0,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 text-[10px] font-semibold transition-colors"
+                                title={`Lihat ${urls.length} file bukti terupload`}
+                              >
+                                <Eye className="w-3 h-3" />
+                                Lihat Bukti{urls.length > 1 ? ` (${urls.length})` : ""}
+                              </button>
+                            )}
+
+                            {driveLinks.map((lk) => (
+                              <a
+                                key={lk.id}
+                                href={lk.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`${lk.docType ? `[${lk.docType}] ` : ""}${lk.label}\n${lk.url}`}
+                                className="inline-flex items-center gap-1 max-w-[250px] px-2 py-0.5 rounded-md border border-blue-200 bg-blue-50/80 hover:bg-blue-100 text-blue-800 text-[10px] font-medium transition-colors"
+                              >
+                                <Link2 className="w-3 h-3 shrink-0" />
+                                <span className="truncate">
+                                  {lk.docType ? `[${lk.docType}] ` : ""}
+                                  {lk.label}
+                                </span>
+                                <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
+                              </a>
+                            ))}
+
+                            {canManage && row.linkRowKey ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSingleDriveLinkModal(
+                                    row.linkRowKey!,
+                                    row.rabDisplayCode || row.noBukti || "Baris BKU",
+                                    `${row.tanggal} · ${row.uraian}`
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors ${
+                                  driveLinks.length > 0
+                                    ? "border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
+                                    : "border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-800"
+                                }`}
+                              >
+                                <Plus className="w-2.5 h-2.5" />
+                                {driveLinks.length > 0 ? `Kelola Link (${driveLinks.length})` : "+ Link Drive"}
+                              </button>
+                            ) : urls.length === 0 && driveLinks.length === 0 ? (
+                              <span className="text-slate-300">-</span>
+                            ) : null}
+                          </div>
                         </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap text-emerald-700 font-medium">
+                        <td className="py-2 px-3 text-right whitespace-nowrap text-emerald-700 font-medium align-top">
                           {row.debit > 0 ? formatCurrency(row.debit) : "-"}
                         </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap text-rose-700 font-medium">
+                        <td className="py-2 px-3 text-right whitespace-nowrap text-rose-700 font-medium align-top">
                           {row.kredit > 0 ? formatCurrency(row.kredit) : "-"}
                         </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap font-bold text-slate-900">
+                        <td className="py-2 px-3 text-right whitespace-nowrap font-bold text-slate-900 align-top">
                           {formatCurrency(row.saldo)}
                         </td>
                         {canManage && (
-                          <td className="py-2 px-2 text-center">
+                          <td className="py-2 px-2 text-center align-top">
                             {row.sourceManualId ? (
                               <button
                                 type="button"
@@ -1125,7 +1581,7 @@ export function PelaporanSwakelolaClientPage({
                 </tbody>
                 <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-bold">
                   <tr>
-                    <td colSpan={4} className="py-2.5 px-3 text-right">
+                    <td colSpan={canManage ? 5 : 4} className="py-2.5 px-3 text-right">
                       JUMLAH ({currentBkuSheet.month.sheetName.toUpperCase()}):
                     </td>
                     <td className="py-2.5 px-3 text-right text-emerald-800 whitespace-nowrap">
@@ -1983,6 +2439,236 @@ export function PelaporanSwakelolaClientPage({
                   className="max-h-[68vh] w-auto max-w-full object-contain rounded-lg shadow-sm border border-slate-200 bg-white"
                 />
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Kelola & Terapkan Massal Link Google Drive BKU */}
+      {driveLinkModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setDriveLinkModal(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Link2 className="w-4 h-4 text-indigo-700 shrink-0" />
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                    {driveLinkModal.mode === "SINGLE"
+                      ? `Link Bukti Google Drive · ${driveLinkModal.title}`
+                      : `Terapkan Link Massal · ${driveLinkModal.title}`}
+                  </h3>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">
+                  {driveLinkModal.subtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDriveLinkModal(null)}
+                className="p-1.5 rounded-md text-slate-500 hover:bg-slate-200 shrink-0"
+                title="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {driveLinkModal.mode === "SINGLE" && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800">
+                      Daftar Link Terpasang ({(config.driveLinksByRowKey?.[driveLinkModal.rowKey] || []).length})
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Link aktif otomatis muncul di Excel kolom K..dst &amp; PDF
+                    </span>
+                  </div>
+                  {(config.driveLinksByRowKey?.[driveLinkModal.rowKey] || []).length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-3 py-4 text-center text-xs text-slate-500">
+                      Belum ada link bukti pada baris ini. Tambahkan link Google Drive di formulir bawah.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {(config.driveLinksByRowKey?.[driveLinkModal.rowKey] || []).map((lk, idx) => (
+                        <div
+                          key={lk.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                            editingLinkId === lk.id
+                              ? "border-indigo-400 bg-indigo-50/60"
+                              : "border-slate-200 bg-white"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                                #{idx + 1} {lk.docType || "Dokumen"}
+                              </span>
+                              <a
+                                href={lk.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-semibold text-blue-700 hover:underline inline-flex items-center gap-1 truncate max-w-full"
+                              >
+                                <span className="truncate">{lk.label}</span>
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                              </a>
+                            </div>
+                            <p className="text-[10px] text-slate-500 truncate mt-0.5">{lk.url}</p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLinkId(lk.id);
+                                setLinkFormDocType(lk.docType || "Lainnya");
+                                setLinkFormLabel(lk.label);
+                                setLinkFormUrl(lk.url);
+                              }}
+                              className="p-1.5 rounded-md text-slate-600 hover:bg-slate-100"
+                              title="Edit link ini"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingLinks}
+                              onClick={() => handleDeleteSingleDriveLink(driveLinkModal.rowKey, lk.id)}
+                              className="p-1.5 rounded-md text-rose-600 hover:bg-rose-50"
+                              title="Hapus link ini"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <form onSubmit={handleSubmitDriveLinkForm} className="space-y-3 pt-2 border-t border-slate-200">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800">
+                    {driveLinkModal.mode === "BULK"
+                      ? `Tempel Link untuk ${driveLinkModal.rowKeys.length} Baris BKU`
+                      : editingLinkId
+                        ? "Edit Link Bukti"
+                        : "Tambah Link Bukti Baru"}
+                  </span>
+                  {editingLinkId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingLinkId(null);
+                        setLinkFormLabel("");
+                        setLinkFormUrl("");
+                        setLinkFormDocType("Kwitansi");
+                      }}
+                      className="text-[11px] text-slate-500 hover:text-slate-800 underline"
+                    >
+                      Batal Edit
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Jenis Dokumen
+                    </label>
+                    <select
+                      value={linkFormDocType}
+                      onChange={(e) => setLinkFormDocType(e.target.value)}
+                      className="w-full h-9 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-800"
+                    >
+                      {DRIVE_DOC_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Nama Berkas / Label di BKU
+                    </label>
+                    <Input
+                      value={linkFormLabel}
+                      onChange={(e) => setLinkFormLabel(e.target.value)}
+                      placeholder="Contoh: Kwitansi_Honor_Fasil_Sept2026.pdf"
+                      className="h-9 text-xs bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    URL Google Drive (https://drive.google.com/...)
+                  </label>
+                  <Input
+                    type="url"
+                    required
+                    value={linkFormUrl}
+                    onChange={(e) => setLinkFormUrl(e.target.value)}
+                    placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+                    className="h-9 text-xs bg-white"
+                  />
+                  {linkFormUrl.trim().length > 0 && !isValidSwakelolaLinkUrl(linkFormUrl) && (
+                    <p className="text-[11px] text-rose-600 mt-1">
+                      URL harus diawali https:// atau http:// tanpa spasi.
+                    </p>
+                  )}
+                </div>
+
+                {driveLinkModal.mode === "BULK" && (
+                  <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bulkReplaceExisting}
+                      onChange={(e) => setBulkReplaceExisting(e.target.checked)}
+                      className="mt-0.5 rounded border-amber-400 text-amber-700 focus:ring-amber-500"
+                    />
+                    <span>
+                      Ganti semua link yang sudah ada pada {driveLinkModal.rowKeys.length} baris terpilih. Jika dibiarkan tidak dicentang, link baru akan ditambahkan tanpa menghapus link lama.
+                    </span>
+                  </label>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setDriveLinkModal(null)}
+                    className="text-xs"
+                  >
+                    Tutup
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={isSavingLinks || !isValidSwakelolaLinkUrl(linkFormUrl)}
+                    className="bg-indigo-700 hover:bg-indigo-800 text-white text-xs gap-1.5"
+                  >
+                    {isSavingLinks ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    {driveLinkModal.mode === "BULK"
+                      ? `Terapkan ke ${driveLinkModal.rowKeys.length} Baris & Simpan`
+                      : editingLinkId
+                        ? "Simpan Perubahan"
+                        : "Tambah & Simpan Otomatis"}
+                  </Button>
+                </div>
+              </form>
             </div>
           </div>
         </div>

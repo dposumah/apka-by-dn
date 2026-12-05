@@ -155,6 +155,9 @@ export interface SntReportProfile {
   ttdAdminUrl?: string;
 }
 
+export const DEFAULT_TTD_KORWIL_URL = "/signatures/ttd-korwil-jully.png";
+export const DEFAULT_TTD_ADMIN_URL = "/signatures/ttd-admin-galvin.png";
+
 export function getDefaultSntReportProfile(): SntReportProfile {
   return {
     namaYayasan: "Yayasan Maleo / PT Jully Tjindrawan Robotik (Robotic Explorer)",
@@ -167,7 +170,7 @@ export function getDefaultSntReportProfile(): SntReportProfile {
     masaPelaksanaan: "1 September – 31 Desember 2026",
     ketuaTimPelaksana: "Jully Tjindrawan, MBA",
     koordinatorWilayah: "Jully Tjindrawan, MBA",
-    bagianAdministrasi: "Tim Administrasi & Keuangan SNT Wilayah 2",
+    bagianAdministrasi: "Galvin Amaris Limbrawan",
     timProgram: "Tim Program Koding, KA & Robotika",
     kopSurat: "maleo",
     kotaPengesahan: "Jakarta",
@@ -195,8 +198,21 @@ export function getDefaultSntReportProfile(): SntReportProfile {
     maleoBankAccount: "",
     maleoBankHolder: "MALEO TALENTA CENDEKIA",
     ttdKetuaYayasanUrl: "",
-    ttdKorwilUrl: "",
-    ttdAdminUrl: "",
+    ttdKorwilUrl: DEFAULT_TTD_KORWIL_URL,
+    ttdAdminUrl: DEFAULT_TTD_ADMIN_URL,
+  };
+}
+
+export function resolveSntReportProfile(
+  saved?: Partial<SntReportProfile> | null
+): SntReportProfile {
+  const def = getDefaultSntReportProfile();
+  if (!saved) return def;
+  return {
+    ...def,
+    ...saved,
+    ttdKorwilUrl: saved.ttdKorwilUrl?.trim() || def.ttdKorwilUrl,
+    ttdAdminUrl: saved.ttdAdminUrl?.trim() || def.ttdAdminUrl,
   };
 }
 

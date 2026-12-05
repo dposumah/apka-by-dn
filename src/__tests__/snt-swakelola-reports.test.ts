@@ -6,6 +6,8 @@ import {
   buildSwakelolaTaxEntryFromKwitansi,
   extractSwakelolaExpenses,
   getDefaultSwakelolaConfig,
+  mergeSwakelolaConfig,
+  sanitizeSwakelolaDriveLinks,
 } from "../lib/snt-swakelola-reports";
 import {
   buildBkuWorkbook,
@@ -476,5 +478,124 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     const w2Pdf = renderSwakelolaBkuPdfHtml(buildSwakelolaBkuMonths(extracted.expenses, cfgW2), cfgW2);
     expect(w2Pdf).toContain("Jully Tjindrawan, MBA");
     expect(w2Pdf).toContain("Galvin Amaris Limbrawan");
+  });
+
+  it("attaches multiple Google Drive links per BKU row, sanitizes unsafe URLs, exports Excel hyperlinks (K..L), and toggles PDF Link Bukti", () => {
+    const sanitized = sanitizeSwakelolaDriveLinks([
+      {
+        id: "l1",
+        label: "Kwitansi Korwil Sept.pdf",
+        url: "https://drive.google.com/file/d/abc123/view?usp=sharing",
+        docType: "Kwitansi",
+      },
+      {
+        id: "l-bad",
+        label: "Unsafe Link",
+        url: "javascript:alert(1)",
+        docType: "Lainnya",
+      },
+      {
+        id: "l2",
+        label: "Slip Honor Korwil Sept.pdf",
+        url: "https://drive.google.com/file/d/def456/view?usp=sharing",
+        docType: "Slip Honor",
+      },
+    ]);
+    expect(sanitized).toHaveLength(2);
+    expect(sanitized.map((l) => l.id)).toEqual(["l1", "l2"]);
+
+    const { expenses } = extractSwakelolaExpenses(sampleCategories, "PELAPORAN_ONLY");
+    const mergedCfg = mergeSwakelolaConfig({
+      manualBkuEntries: [
+        {
+          id: "m-rtgs",
+          monthKey: "2026-09",
+          kind: "TRANSFER_PUSAT",
+          tanggal: "2026-09-05",
+          noBukti: "SP2D-001",
+          uraian: "Terima Transfer Dana Pusat Termin I (70%)",
+          debit: 600000000,
+          kredit: 0,
+        },
+      ],
+      driveLinksByRowKey: {
+        "exp:exp-a3-sep": [
+          {
+            id: "g1",
+            label: "Kwitansi_Korwil_Sept.pdf",
+            url: "https://drive.google.com/file/d/kwt-sep/view?usp=sharing",
+            docType: "Kwitansi",
+          },
+          {
+            id: "g2",
+            label: "Slip_Honor_Korwil_Sept.pdf",
+            url: "https://drive.google.com/file/d/slip-sep/view?usp=sharing",
+            docType: "Slip Honor",
+          },
+        ],
+        "manual:m-rtgs": [
+          {
+            id: "g3",
+            label: "Bukti_RTGS_Termin1.pdf",
+            url: "https://drive.google.com/file/d/rtgs-1/view?usp=sharing",
+            docType: "Bukti Transfer",
+          },
+        ],
+      },
+    });
+
+    const bkuMonths = buildSwakelolaBkuMonths(expenses, mergedCfg);
+    const sepSheetData = bkuMonths[0];
+    const rtgsRow = sepSheetData.rows.find((r) => r.linkRowKey === "manual:m-rtgs");
+    const sepBelanjaRow = sepSheetData.rows.find((r) => r.linkRowKey === "exp:exp-a3-sep");
+
+    expect(rtgsRow?.driveLinks).toHaveLength(1);
+    expect(rtgsRow?.driveLinks?.[0].label).toBe("Bukti_RTGS_Termin1.pdf");
+    expect(sepBelanjaRow?.driveLinks).toHaveLength(2);
+    expect(sepBelanjaRow?.driveLinks?.[1].url).toBe(
+      "https://drive.google.com/file/d/slip-sep/view?usp=sharing"
+    );
+
+    // Excel workbook preserves formulas in A..G and emits helper columns H..L with active SheetJS hyperlinks
+    const wb = buildBkuWorkbook(bkuMonths, mergedCfg);
+    const sepWs = wb.Sheets["BKU Sept"];
+    const oktWs = wb.Sheets["BKU Okt"];
+    expect(oktWs["E18"]?.f).toContain("'BKU Sept'!G");
+
+    // Header row is row 13 (0-indexed r=12, merged across rows 13-15)
+    expect(sepWs["H13"]?.v).toBe("Kode RAB");
+    expect(sepWs["I13"]?.v).toBe("Jenis / Tag");
+    expect(sepWs["J13"]?.v).toBe("Keterangan");
+    expect(sepWs["K13"]?.v).toBe("Link Bukti 1");
+    expect(sepWs["L13"]?.v).toBe("Link Bukti 2");
+
+    // Row 18 = RTGS manual entry, Row 19 = exp-a3-sep
+    expect(sepWs["K18"]?.v).toBe("Bukti_RTGS_Termin1.pdf");
+    expect(sepWs["K18"]?.l?.Target).toBe("https://drive.google.com/file/d/rtgs-1/view?usp=sharing");
+    expect(sepWs["H19"]?.v).toBe("A.3");
+    expect(sepWs["K19"]?.v).toBe("Kwitansi_Korwil_Sept.pdf");
+    expect(sepWs["K19"]?.l?.Target).toBe("https://drive.google.com/file/d/kwt-sep/view?usp=sharing");
+    expect(sepWs["L19"]?.v).toBe("Slip_Honor_Korwil_Sept.pdf");
+    expect(sepWs["L19"]?.l?.Target).toBe("https://drive.google.com/file/d/slip-sep/view?usp=sharing");
+
+    // Oktober sheet has 0 multi-links, so column K header is "Link Bukti" without column L
+    expect(oktWs["K13"]?.v).toBe("Link Bukti");
+    expect(oktWs["L13"]).toBeUndefined();
+
+    // PDF toggle: includeDriveLinks=true shows landscape & clickable <a> links; false hides them
+    const pdfWithLinks = renderSwakelolaBkuPdfHtml([sepSheetData], mergedCfg, {
+      includeDriveLinks: true,
+    });
+    expect(pdfWithLinks).toContain("size: A4 landscape");
+    expect(pdfWithLinks).toContain("Link Bukti");
+    expect(pdfWithLinks).toContain('href="https://drive.google.com/file/d/kwt-sep/view?usp=sharing"');
+    expect(pdfWithLinks).toContain("Slip_Honor_Korwil_Sept.pdf");
+
+    const pdfWithoutLinks = renderSwakelolaBkuPdfHtml([sepSheetData], mergedCfg, {
+      includeDriveLinks: false,
+    });
+    expect(pdfWithoutLinks).toContain("size: A4 portrait");
+    expect(pdfWithoutLinks).not.toContain("Link Bukti");
+    expect(pdfWithoutLinks).not.toContain("Kwitansi_Korwil_Sept.pdf");
   });
 });

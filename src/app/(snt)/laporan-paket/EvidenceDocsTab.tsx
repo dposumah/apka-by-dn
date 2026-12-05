@@ -109,7 +109,12 @@ import {
   SntRekapRecord,
   SntReportProfile,
 } from "@/lib/snt-report-templates";
-import { detectSntLocationLabel, formatBkuAlignedUraian } from "@/lib/snt-rab-scope";
+import {
+  detectSntLocationLabel,
+  formatBkuAlignedUraian,
+  formatBkuPdfTitle,
+} from "@/lib/snt-rab-scope";
+import { generateAndAttachEvidencePdf } from "@/lib/snt-pdf-evidence-upload";
 
 interface EvidenceDocsTabProps {
   activeRabCode: RabPosCode;
@@ -191,6 +196,8 @@ export function EvidenceDocsTab({
   const [a4SlipDisiapkanOleh, setA4SlipDisiapkanOleh] = useState<string>("");
   const [a4TanggalCetak, setA4TanggalCetak] = useState<string>("2026-10-31");
   const [customA4RowsByKey, setCustomA4RowsByKey] = useState<Record<string, MonthlyHonorReceiptRow[]>>({});
+  const [savingRowPdfId, setSavingRowPdfId] = useState<string | null>(null);
+  const [batchEvidenceProgress, setBatchEvidenceProgress] = useState<{ done: number; total: number } | null>(null);
 
   // ==================== STATE KHUSUS KONTRAK & PER LOKASI SEWA RUMAH (POS B.3b) & PER FASIL (POS B.3a) ====================
   const [sewaIncludeKontrak, setSewaIncludeKontrak] = useState<boolean>(true);
@@ -1379,6 +1386,292 @@ export function EvidenceDocsTab({
     openHtmlWindow(html);
   };
 
+  const buildSingleA4RowPdf = (row: MonthlyHonorReceiptRow, idx: number) => {
+    const rec = checkA4RowRecorded(row, a4Month);
+    const kwitansiNumbersByRow: Record<number, string> = {};
+    if (rec.noKwitansi) kwitansiNumbersByRow[0] = rec.noKwitansi;
+    const html = renderMonthlyFacilitatorHonorPdfHtml({
+      sheet: {
+        ...activeA4Sheet,
+        rows: [row],
+        totalJpIntra: Number(row.jpIntra) || 0,
+        totalJpEkstra: Number(row.jpEkstra) || 0,
+        totalJP: Number(row.totalJP) || 0,
+        totalHonor: Number(row.totalHonor) || 0,
+        totalTransport: Number(row.totalTransport) || 0,
+      },
+      profile,
+      fasilitators,
+      kopSuratOverride: a4KopSurat,
+      includeTransportColumn: a4IncludeTransport,
+      recipientMode: a4RecipientMode,
+      tanggalCetak: a4TanggalCetak,
+      includeInvoice: a4IncludeInvoice,
+      includeTandaTerima: a4IncludeTandaTerima,
+      includeSlipGaji: a4IncludeSlipGaji,
+      slipDisiapkanOleh: a4SlipDisiapkanOleh,
+      slipRangeStart: slipRangeStart + idx,
+      includeKwitansi: a4IncludeKwitansi,
+      includeSignatures: a4IncludeSignatures,
+      kwitansiTax: a4KwitansiTax,
+      kwitansiStartSeq: nextBookedSeq + idx,
+      kwitansiNumbersByRow,
+      dibayarkanOleh: a4DibayarkanOleh,
+      invoiceNo: a4InvoiceNo,
+      ppnPct: a4InvoicePpnPct,
+      ditagihkanKepada: a4DitagihkanKepada,
+      bankName: a4BankName,
+      bankAccount: a4BankAccount,
+      bankHolder: a4BankHolder,
+    });
+    const fileNameBase = formatBkuPdfTitle({
+      uraian: `Honorarium Fasilitator ${row.lokasi} bulan ${activeA4Sheet.monthLabel}`,
+      penerima: row.nama,
+      rabDisplayCode: "A.4",
+    });
+    return { html, fileNameBase, rec };
+  };
+
+  const handlePrintSingleA4Row = (row: MonthlyHonorReceiptRow, idx: number) => {
+    const { html } = buildSingleA4RowPdf(row, idx);
+    openHtmlWindow(html);
+  };
+
+  const handleSaveSingleA4RowEvidence = async (
+    row: MonthlyHonorReceiptRow,
+    idx: number,
+    downloadCopy = true
+  ) => {
+    const { html, fileNameBase, rec } = buildSingleA4RowPdf(row, idx);
+    if (rec.expenseIds.length === 0) {
+      setBanner({
+        type: "err",
+        text: `Baris ${row.lokasi} (${getMonthLabelId(a4Month)}) belum tercatat di SPJ DB. Klik + SPJ terlebih dahulu agar PDF dapat ditautkan ke transaksi.`,
+      });
+      return;
+    }
+    setSavingRowPdfId(`a4-${row.id}`);
+    setBanner(null);
+    try {
+      const res = await generateAndAttachEvidencePdf({
+        html,
+        fileNameBase,
+        expenseIds: rec.expenseIds,
+        downloadCopy,
+      });
+      if (!res.success) {
+        setBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti." });
+        return;
+      }
+      setBanner({
+        type: "ok",
+        text: `PDF "${res.fileName}" berhasil disimpan sebagai bukti pendukung (TTD Fasil/Korwil/Admin aktif).`,
+      });
+      router.refresh();
+    } finally {
+      setSavingRowPdfId(null);
+    }
+  };
+
+  const buildSingleGenericRowPdf = (it: EvidenceLineItem) => {
+    const lineDesc = it.uraian || activeMeta.shortTitle;
+    const rec = checkGenericLineRecorded(activeRabCode, it.id, lineDesc, it.nominal, it.lokasi);
+    const enrichedItem: EvidenceLineItem =
+      activeRabCode === "3b"
+        ? (() => {
+            const locId = matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
+            const locSewa = locId ? sewaDraftsByLoc[locId] : undefined;
+            const fallbackFasil = locId
+              ? pickPrimaryWilayah2Facilitator(fasilitators, locId)?.namaLengkap
+              : "";
+            return {
+              ...it,
+              penerima:
+                it.penerima?.trim() ||
+                locSewa?.namaPemilik?.trim() ||
+                locSewa?.namaFasilitator?.trim() ||
+                fallbackFasil ||
+                "",
+            };
+          })()
+        : it;
+    const singleItemWithDoc: EvidenceLineItem = rec.noKwitansi
+      ? { ...enrichedItem, noDokumen: rec.noKwitansi }
+      : enrichedItem;
+    const singleDraft: GenericEvidenceDraft = {
+      ...currentDraft,
+      monthlyPrintFilter: "ALL",
+      items: [singleItemWithDoc],
+    };
+    const html = renderGenericEvidencePdfHtml({
+      type: activeMeta.pdfDocType,
+      draft: singleDraft,
+      profile,
+      includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
+      fasilitators,
+      slipRangeStart,
+    });
+    const fileNameBase = formatBkuPdfTitle({
+      uraian: enrichedItem.uraian || activeMeta.shortTitle,
+      penerima: enrichedItem.penerima,
+      rabDisplayCode: activeMeta.displayCode,
+    });
+    return { html, fileNameBase, rec };
+  };
+
+  const handlePrintSingleGenericRow = (it: EvidenceLineItem) => {
+    const { html } = buildSingleGenericRowPdf(it);
+    openHtmlWindow(html);
+  };
+
+  const handleSaveSingleGenericRowEvidence = async (
+    it: EvidenceLineItem,
+    downloadCopy = true
+  ) => {
+    const { html, fileNameBase, rec } = buildSingleGenericRowPdf(it);
+    if (rec.expenseIds.length === 0) {
+      setBanner({
+        type: "err",
+        text: `Baris "${it.uraian || activeMeta.shortTitle}" belum tercatat di SPJ DB. Klik + SPJ terlebih dahulu agar PDF dapat ditautkan.`,
+      });
+      return;
+    }
+    setSavingRowPdfId(`gen-${it.id}`);
+    setBanner(null);
+    try {
+      const res = await generateAndAttachEvidencePdf({
+        html,
+        fileNameBase,
+        expenseIds: rec.expenseIds,
+        downloadCopy,
+      });
+      if (!res.success) {
+        setBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti." });
+        return;
+      }
+      setBanner({
+        type: "ok",
+        text: `PDF "${res.fileName}" berhasil disimpan sebagai bukti pendukung tanpa menghapus nota lama.`,
+      });
+      router.refresh();
+    } finally {
+      setSavingRowPdfId(null);
+    }
+  };
+
+  const handleBatchSaveActivePosEvidence = async () => {
+    if (activeRabCode === "4") {
+      const targetRows = activeA4Sheet.rows
+        .map((row, idx) => ({ row, idx, rec: checkA4RowRecorded(row, a4Month) }))
+        .filter((x) => x.rec.expenseIds.length > 0);
+      if (targetRows.length === 0) {
+        setBanner({
+          type: "err",
+          text: `Belum ada baris Pos A.4 bulan ${getMonthLabelId(a4Month)} yang tercatat SPJ di DB.`,
+        });
+        return;
+      }
+      const ok = await confirm(
+        `Generate & simpan otomatis PDF bertanda tangan (TTD Fasil, Korwil, Admin) untuk ${targetRows.length} baris Pos A.4 bulan ${getMonthLabelId(a4Month)} ke kolom Bukti/Nota DB?`
+      );
+      if (!ok) return;
+
+      setBatchEvidenceProgress({ done: 0, total: targetRows.length });
+      setBanner(null);
+      let okCount = 0;
+      let failCount = 0;
+      try {
+        for (let i = 0; i < targetRows.length; i++) {
+          const { row, idx } = targetRows[i];
+          const { html, fileNameBase, rec } = buildSingleA4RowPdf(row, idx);
+          const res = await generateAndAttachEvidencePdf({
+            html,
+            fileNameBase,
+            expenseIds: rec.expenseIds,
+            downloadCopy: false,
+          });
+          if (res.success) okCount += 1;
+          else failCount += 1;
+          setBatchEvidenceProgress({ done: i + 1, total: targetRows.length });
+        }
+        setBanner({
+          type: failCount === 0 ? "ok" : "err",
+          text:
+            failCount === 0
+              ? `Berhasil menyimpan ${okCount} PDF bukti Pos A.4 (${getMonthLabelId(a4Month)}) ke Audit Kelengkapan & BKU.`
+              : `Tersimpan ${okCount} PDF bukti, ${failCount} gagal.`,
+        });
+        router.refresh();
+      } finally {
+        setBatchEvidenceProgress(null);
+      }
+      return;
+    }
+
+    const activeMonthKey =
+      (currentDraft.monthlyPrintFilter || "ALL").startsWith("2026-")
+        ? currentDraft.monthlyPrintFilter
+        : null;
+    const candidateItems = currentDraft.items.filter((it) => {
+      if (!activeMonthKey) return true;
+      return String(it.tanggal || "").slice(0, 7) === activeMonthKey;
+    });
+    const targets = candidateItems
+      .map((it) => ({
+        it,
+        rec: checkGenericLineRecorded(
+          activeRabCode,
+          it.id,
+          it.uraian || activeMeta.shortTitle,
+          it.nominal,
+          it.lokasi
+        ),
+      }))
+      .filter((x) => x.rec.expenseIds.length > 0);
+
+    if (targets.length === 0) {
+      setBanner({
+        type: "err",
+        text: `Belum ada baris Pos ${activeMeta.displayCode}${activeMonthKey ? ` (${getMonthLabelId(activeMonthKey)})` : ""} yang terhubung ke transaksi SPJ DB.`,
+      });
+      return;
+    }
+    const ok = await confirm(
+      `Generate & simpan otomatis PDF bertanda tangan (nama file = deskripsi BKU) untuk ${targets.length} baris Pos ${activeMeta.displayCode}${activeMonthKey ? ` bulan ${getMonthLabelId(activeMonthKey)}` : ""} ke kolom Bukti/Nota DB?`
+    );
+    if (!ok) return;
+
+    setBatchEvidenceProgress({ done: 0, total: targets.length });
+    setBanner(null);
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const { it } = targets[i];
+        const { html, fileNameBase, rec } = buildSingleGenericRowPdf(it);
+        const res = await generateAndAttachEvidencePdf({
+          html,
+          fileNameBase,
+          expenseIds: rec.expenseIds,
+          downloadCopy: false,
+        });
+        if (res.success) okCount += 1;
+        else failCount += 1;
+        setBatchEvidenceProgress({ done: i + 1, total: targets.length });
+      }
+      setBanner({
+        type: failCount === 0 ? "ok" : "err",
+        text:
+          failCount === 0
+            ? `Berhasil menyimpan ${okCount} PDF bukti Pos ${activeMeta.displayCode} ke Audit Kelengkapan & BKU.`
+            : `Tersimpan ${okCount} PDF bukti, ${failCount} gagal.`,
+      });
+      router.refresh();
+    } finally {
+      setBatchEvidenceProgress(null);
+    }
+  };
+
   const handlePullRealFromDb = () => {
     const list = realExpensesByRabCode.get(activeRabCode.toLowerCase()) || [];
     if (list.length === 0) {
@@ -2072,13 +2365,31 @@ export function EvidenceDocsTab({
                           ? `Khusus ${getMonthLabelId(currentDraft.monthlyPrintFilter || "")}`
                           : "Gabungan / Semua Baris"}
                   </span>
-                  <button
-                    type="button"
-                    onClick={handlePrintActivePos}
-                    className="font-bold text-teal-800 hover:text-teal-950 underline inline-flex items-center gap-1"
-                  >
-                    <Printer className="w-3 h-3" /> Cetak Sekarang
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={Boolean(batchEvidenceProgress)}
+                      onClick={handleBatchSaveActivePosEvidence}
+                      className="font-bold text-emerald-800 hover:text-emerald-950 underline inline-flex items-center gap-1 disabled:opacity-50"
+                      title="Render PDF bertanda tangan untuk setiap baris SPJ pada pos/bulan ini dan lampirkan otomatis ke kolom Nota/Bukti di database"
+                    >
+                      {batchEvidenceProgress ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Save className="w-3 h-3" />
+                      )}
+                      {batchEvidenceProgress
+                        ? `Menyimpan Bukti ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
+                        : "Simpan Bukti PDF ke DB"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrintActivePos}
+                      className="font-bold text-teal-800 hover:text-teal-950 underline inline-flex items-center gap-1"
+                    >
+                      <Printer className="w-3 h-3" /> Cetak Sekarang
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2760,6 +3071,30 @@ export function EvidenceDocsTab({
                                     className="px-1.5 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-semibold disabled:opacity-40"
                                   >
                                     {recordingId === row.id ? "..." : "+ SPJ"}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handlePrintSingleA4Row(row, idx)}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[10px] font-semibold"
+                                  title="Cetak PDF satuan untuk baris fasilitator ini (nama file = deskripsi BKU)"
+                                >
+                                  <Printer className="w-3 h-3" />
+                                </button>
+                                {recStatus.expenseIds.length > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={savingRowPdfId === `a4-${row.id}` || Boolean(batchEvidenceProgress)}
+                                    onClick={() => handleSaveSingleA4RowEvidence(row, idx, true)}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-semibold disabled:opacity-50"
+                                    title="Unduh PDF bertanda tangan (nama file = deskripsi BKU) & simpan otomatis sebagai bukti pendukung di DB"
+                                  >
+                                    {savingRowPdfId === `a4-${row.id}` ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Save className="w-3 h-3" />
+                                    )}
+                                    Bukti
                                   </button>
                                 )}
                                 <button
@@ -4446,6 +4781,30 @@ export function EvidenceDocsTab({
                                       title={`Catat baris ini ke Pelaporan ${activeMeta.displayCode}`}
                                     >
                                       {recordingId === it.id ? "..." : "+ SPJ"}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrintSingleGenericRow(it)}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[10px] font-semibold"
+                                    title="Cetak PDF satuan untuk baris ini (nama file = deskripsi BKU)"
+                                  >
+                                    <Printer className="w-3 h-3" />
+                                  </button>
+                                  {lineRec.expenseIds.length > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={savingRowPdfId === `gen-${it.id}` || Boolean(batchEvidenceProgress)}
+                                      onClick={() => handleSaveSingleGenericRowEvidence(it, true)}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-semibold disabled:opacity-50"
+                                      title="Unduh PDF bertanda tangan (nama file = deskripsi BKU) & simpan otomatis sebagai bukti pendukung di DB"
+                                    >
+                                      {savingRowPdfId === `gen-${it.id}` ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Save className="w-3 h-3" />
+                                      )}
+                                      Bukti
                                     </button>
                                   )}
                                   <button

@@ -1,6 +1,11 @@
 import { formatCurrency, terbilangRupiah } from "./format";
 import { normalizeReceiptUrlList } from "./expense-receipts";
-import { formatBkuAlignedUraian } from "./snt-rab-scope";
+import {
+  formatBkuAlignedUraian,
+  formatBkuMonthlyPdfTitle,
+  formatBkuPdfTitle,
+  sanitizePdfFileName,
+} from "./snt-rab-scope";
 import {
   DEFAULT_KWITANSI_BOOKING_RANGE,
   formatKwitansiNumber,
@@ -44,6 +49,8 @@ import {
   SNT_HONOR_MONTH_OPTIONS,
 } from "./snt-evidence-docs";
 import {
+  DEFAULT_TTD_ADMIN_URL,
+  DEFAULT_TTD_KORWIL_URL,
   KopSuratOption,
   SNT_WILAYAH_2_LOCATIONS,
   SntFasilitatorRecord,
@@ -143,32 +150,47 @@ export function resolveDigitalSignatureUrl(
   }
 
   // 4. Koordinator Wilayah / Ketua Tim / Robotic Explorer
-  if (profile?.ttdKorwilUrl) {
+  const korwilUrl = profile?.ttdKorwilUrl?.trim() || DEFAULT_TTD_KORWIL_URL;
+  if (korwilUrl) {
     const korwilCandidates = [
-      normalizeSignerName(profile.koordinatorWilayah),
-      normalizeSignerName(profile.ketuaTimPelaksana),
+      normalizeSignerName(profile?.koordinatorWilayah),
+      normalizeSignerName(profile?.ketuaTimPelaksana),
     ].filter(Boolean);
     const matchesKorwil = korwilCandidates.some((k) => {
       const ks = stripSignerTitles(k);
       return normalized === k || (ks.length >= 4 && normalized.includes(ks));
     });
-    if (matchesKorwil || normalized.includes("jully tjindrawan")) {
-      return profile.ttdKorwilUrl;
+    if (
+      matchesKorwil ||
+      normalized.includes("jully tjindrawan") ||
+      normalized.includes("robotic explorer") ||
+      normalized.includes("koordinator wilayah") ||
+      normalized.includes("ketua tim pelaksana")
+    ) {
+      return korwilUrl;
     }
   }
 
-  // 5. Tenaga Administrasi
-  if (profile?.ttdAdminUrl) {
+  // 5. Tenaga Administrasi / Staff Administrasi
+  const adminUrl = profile?.ttdAdminUrl?.trim() || DEFAULT_TTD_ADMIN_URL;
+  if (adminUrl) {
     const adminCandidates = [
-      normalizeSignerName(profile.bagianAdministrasi),
+      normalizeSignerName(profile?.bagianAdministrasi),
       normalizeSignerName(DEFAULT_SLIP_ADMIN_NAME),
     ].filter(Boolean);
     const matchesAdmin = adminCandidates.some((a) => {
       const as = stripSignerTitles(a);
       return normalized === a || (as.length >= 4 && normalized.includes(as));
     });
-    if (matchesAdmin || normalized.includes("galvin amaris")) {
-      return profile.ttdAdminUrl;
+    if (
+      matchesAdmin ||
+      normalized.includes("galvin amaris") ||
+      normalized.includes("staff administrasi") ||
+      normalized.includes("bagian administrasi") ||
+      normalized.includes("tenaga administrasi") ||
+      normalized.includes("tim administrasi")
+    ) {
+      return adminUrl;
     }
   }
 
@@ -221,9 +243,9 @@ function renderKwitansiSlipHtml(params: {
     penerimaRole: params.penerimaRole,
     penerimaJabatan: params.penerimaJabatan,
     dibuatOleh: params.dibuatOleh,
-    dibuatOlehSignatureUrl: params.dibuatOlehSignatureUrl,
-    disetujuiOlehSignatureUrl: params.disetujuiOlehSignatureUrl,
-    penerimaSignatureUrl: params.penerimaSignatureUrl,
+    dibuatOlehSignatureUrl: params.dibuatOlehSignatureUrl ?? null,
+    disetujuiOlehSignatureUrl: params.disetujuiOlehSignatureUrl ?? null,
+    penerimaSignatureUrl: params.penerimaSignatureUrl ?? null,
   });
 }
 
@@ -410,6 +432,10 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           ],
           catatan: `Lokasi SNT: ${r.lokasi}`,
           disiapkanOleh: slipDisiapkanOleh,
+          disiapkanOlehSignatureUrl:
+            includeSignatures && slipDisiapkanOleh.trim().length > 0
+              ? resolveDigitalSignatureUrl(slipDisiapkanOleh, sigOpts) ?? null
+              : null,
         });
       })
     : [];
@@ -452,7 +478,10 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
 
   const tandaTerimaPayer =
     input.dibayarkanOleh?.trim() || DEFAULT_ROBOTIC_PREPARER_LABEL;
-  const tandaTerimaPayerSigUrl = resolveDigitalSignatureUrl(tandaTerimaPayer, sigOpts);
+  const tandaTerimaPayerSigUrl =
+    recipientMode === "BLANK"
+      ? null
+      : resolveDigitalSignatureUrl(tandaTerimaPayer, sigOpts) ?? null;
   const tandaTerimaDate = tanggalCetak || monthMeta?.defaultDate || "2026-10-31";
 
   const tandaTerimaPages: string[] = includeTandaTerima
@@ -489,8 +518,8 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           items,
           dibayarkanOleh: tandaTerimaPayer,
           diterimaOleh: displayName,
-          dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
-          diterimaOlehSignatureUrl: fasilSigUrl,
+          dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl ?? null,
+          diterimaOlehSignatureUrl: fasilSigUrl ?? null,
           catatan: `Lokasi SNT: ${r.lokasi}`,
         });
       })
@@ -510,10 +539,19 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
 export function renderMonthlyFacilitatorHonorPdfHtml(
   input: MonthlyFacilitatorHonorPdfInput
 ): string {
-  return wrapPrintableHtml(
-    `Daftar Tanda Terima Honor Fasilitator — ${input.sheet.monthLabel}`,
-    buildMonthlyFacilitatorHonorBodyHtml(input)
-  );
+  const singleRow = input.sheet.rows.length === 1 ? input.sheet.rows[0] : null;
+  const docTitle = singleRow
+    ? formatBkuPdfTitle({
+        uraian: `Honorarium Fasilitator ${singleRow.lokasi} bulan ${input.sheet.monthLabel}`,
+        penerima: resolveRecipientDisplay(input.recipientMode, singleRow.nama),
+        rabDisplayCode: "A.4",
+      })
+    : formatBkuMonthlyPdfTitle({
+        posName: "Honorarium Fasilitator KKA & Robotika",
+        rabDisplayCode: "A.4",
+        monthLabel: input.sheet.monthLabel,
+      });
+  return wrapPrintableHtml(docTitle, buildMonthlyFacilitatorHonorBodyHtml(input));
 }
 
 export function renderMultiMonthFacilitatorHonorPdfHtml(
@@ -527,7 +565,7 @@ export function renderMultiMonthFacilitatorHonorPdfHtml(
     )
     .join("\n");
   return wrapPrintableHtml(
-    `Paket Honorarium Fasilitator Bulanan (${inputs.length} Bulan)`,
+    sanitizePdfFileName(`Honorarium Fasilitator KKA & Robotika (${inputs.length} Bulan) (A.4)`),
     combined
   );
 }
@@ -859,7 +897,10 @@ export function renderBastHddPdfHtml(input: {
     input.draft.bastMode === "PER_LOKASI_FASIL"
       ? "Per Lokasi SNT (6 Lembar)"
       : "Gabungan Pengadaan (6 Unit)";
-  return wrapPrintableHtml(`BAST Hardisk Eksternal 1 TB — ${titleSuffix}`, combined);
+  return wrapPrintableHtml(
+    sanitizePdfFileName(`Penyimpanan Hardisk Eksternal 1 TB - ${titleSuffix} (B.7c)`),
+    combined
+  );
 }
 
 export function renderSewaRumahPdfHtml(input: {
@@ -1051,10 +1092,10 @@ function buildGenericEvidencePages(
               ? "Mohon cantumkan nomor invoice pada keterangan transfer."
               : "Mohon cantumkan No. Invoice pada berita transfer."),
           kota: profile.kotaPengesahan || "Jakarta",
-          dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(profile.bagianAdministrasi, sigOpts),
-          disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+          dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(profile.bagianAdministrasi, sigOpts) ?? null,
+          disetujuiOlehSignatureUrl: ketuaSignatureUrl ?? null,
           signerName: invSignerName,
-          signerSignatureUrl: resolveDigitalSignatureUrl(invSignerName, sigOpts),
+          signerSignatureUrl: resolveDigitalSignatureUrl(invSignerName, sigOpts) ?? null,
           signerTitle:
             activeKop === "robotic"
               ? draft.signerTitle && draft.signerTitle !== "Direktur"
@@ -1541,6 +1582,15 @@ function buildGenericEvidencePages(
             draft.slipDisiapkanOleh.trim() !== DEFAULT_ROBOTIC_PREPARER_LABEL
               ? draft.slipDisiapkanOleh.trim()
               : DEFAULT_SLIP_ADMIN_NAME,
+          disiapkanOlehSignatureUrl: includeSignatures
+            ? resolveDigitalSignatureUrl(
+                draft.slipDisiapkanOleh?.trim() &&
+                  draft.slipDisiapkanOleh.trim() !== DEFAULT_ROBOTIC_PREPARER_LABEL
+                  ? draft.slipDisiapkanOleh.trim()
+                  : DEFAULT_SLIP_ADMIN_NAME,
+                sigOpts
+              ) ?? null
+            : null,
         })
       );
     });
@@ -1963,14 +2013,24 @@ export function renderGenericEvidencePdfHtml(input: {
     .map((p, idx) => (idx === 0 ? p : `<div class="page-break">${p}</div>`))
     .join("\n");
 
-  const suffix =
-    slices.length > 1
-      ? ` (${slices.length} Bulan)`
-      : slices[0]?.periodeLabel
-        ? ` — ${slices[0].periodeLabel}`
-        : "";
+  const allSliceItems = slices.flatMap((s) => s.items || []);
+  const singleItem =
+    allSliceItems.length === 1
+      ? {
+          uraian: allSliceItems[0].uraian,
+          penerima: allSliceItems[0].penerima,
+        }
+      : null;
 
-  return wrapPrintableHtml(`${draft.judulDokumen}${suffix}`, combinedHtml);
+  const docTitle = formatBkuMonthlyPdfTitle({
+    posName: draft.judulDokumen,
+    rabDisplayCode: draft.rabCodeLabel || draft.rabCode,
+    monthLabel: slices.length === 1 ? slices[0]?.periodeLabel : `${slices.length} Bulan`,
+    singleItem,
+    fallbackTitle: draft.judulDokumen,
+  });
+
+  return wrapPrintableHtml(docTitle, combinedHtml);
 }
 
 export function renderMultiBundleGenericEvidencePdfHtml(
@@ -2007,7 +2067,7 @@ export function renderMultiBundleGenericEvidencePdfHtml(
   const combinedHtml = allPages
     .map((p, idx) => (idx === 0 ? p : `<div class="page-break">${p}</div>`))
     .join("\n");
-  return wrapPrintableHtml(docTitle, combinedHtml);
+  return wrapPrintableHtml(sanitizePdfFileName(docTitle), combinedHtml);
 }
 
 export type RoboticPackageInvoiceKey = "B4_PELATIHAN" | "B6_KOMPETISI";

@@ -1,6 +1,11 @@
 import { formatCurrency, terbilangRupiah } from "./format";
 import { formatBkuAlignedUraian } from "./snt-rab-scope";
-import type { KopSuratOption, SntReportProfile } from "./snt-report-templates";
+import {
+  DEFAULT_TTD_ADMIN_URL,
+  DEFAULT_TTD_KORWIL_URL,
+  type KopSuratOption,
+  type SntReportProfile,
+} from "./snt-report-templates";
 
 export const DEFAULT_ROBOTIC_PREPARER_LABEL = "PT Jully Tjindrawan Robotik (Robotic Explorer)";
 export const DEFAULT_SLIP_ADMIN_NAME = "Galvin Amaris Limbrawan";
@@ -376,16 +381,107 @@ export function computeKwitansiTaxBreakdown(
   };
 }
 
+function resolveAssetUrlWithOrigin(url?: string | null, originPrefix = ""): string {
+  const clean = (url || "").trim();
+  if (!clean) return "";
+  if (/^(https?:|data:|blob:)/i.test(clean)) return clean;
+  if (clean.startsWith("/") && originPrefix) {
+    return `${originPrefix.replace(/\/$/, "")}${clean}`;
+  }
+  return clean;
+}
+
+/**
+ * Menyelesaikan URL tanda tangan digital bawaan (TTD Korwil Jully Tjindrawan,
+ * TTD Admin Galvin Amaris Limbrawan, dan TTD Ketua Yayasan bila diunggah).
+ */
+export function resolveBuiltInSignatureUrl(
+  signerName?: string | null,
+  profile?: Partial<SntReportProfile>,
+  originPrefix = ""
+): string | undefined {
+  const normalized = String(signerName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+  if (!normalized || normalized === "-" || /^\.{3,}$/.test(normalized.replace(/\s+/g, ""))) {
+    return undefined;
+  }
+
+  // 1. Ketua Yayasan (Maleo) — jika diunggah di profil
+  if (profile?.ttdKetuaYayasanUrl?.trim()) {
+    const ketuaNorm = String(profile.ketuaYayasanMaleo || "")
+      .trim()
+      .toLowerCase();
+    if (
+      normalized.includes("mutiara hikma") ||
+      (ketuaNorm && (normalized === ketuaNorm || normalized.includes(ketuaNorm.split(",")[0])))
+    ) {
+      return resolveAssetUrlWithOrigin(profile.ttdKetuaYayasanUrl, originPrefix);
+    }
+  }
+
+  // 2. Koordinator Wilayah / Ketua Tim / PT Jully Tjindrawan Robotik
+  const korwilUrl = profile?.ttdKorwilUrl?.trim() || DEFAULT_TTD_KORWIL_URL;
+  const korwilProfileName = String(profile?.koordinatorWilayah || "")
+    .trim()
+    .toLowerCase()
+    .split(",")[0];
+  if (
+    normalized.includes("jully tjindrawan") ||
+    normalized.includes("robotic explorer") ||
+    normalized.includes("koordinator wilayah") ||
+    normalized.includes("ketua tim pelaksana") ||
+    (korwilProfileName.length >= 5 && normalized.includes(korwilProfileName))
+  ) {
+    return resolveAssetUrlWithOrigin(korwilUrl, originPrefix);
+  }
+
+  // 3. Tenaga Administrasi / Staff Administrasi (Galvin Amaris Limbrawan)
+  const adminUrl = profile?.ttdAdminUrl?.trim() || DEFAULT_TTD_ADMIN_URL;
+  const adminProfileName = String(profile?.bagianAdministrasi || "")
+    .trim()
+    .toLowerCase()
+    .split(",")[0];
+  if (
+    normalized.includes("galvin amaris") ||
+    normalized.includes("staff administrasi") ||
+    normalized.includes("bagian administrasi") ||
+    normalized.includes("tenaga administrasi") ||
+    normalized.includes("tim administrasi") ||
+    (adminProfileName.length >= 5 && normalized.includes(adminProfileName))
+  ) {
+    return resolveAssetUrlWithOrigin(adminUrl, originPrefix);
+  }
+
+  return undefined;
+}
+
+function resolveEffectiveSig(
+  explicitUrl: string | null | undefined,
+  signerName?: string | null,
+  profile?: Partial<SntReportProfile>,
+  originPrefix = ""
+): string | undefined {
+  if (explicitUrl === null) return undefined;
+  if (typeof explicitUrl === "string" && explicitUrl.trim()) {
+    return resolveAssetUrlWithOrigin(explicitUrl, originPrefix);
+  }
+  return resolveBuiltInSignatureUrl(signerName, profile, originPrefix);
+}
+
 export function renderSignatureBoxHtml(
   signatureUrl?: string | null,
-  heightPx = 58
+  heightPx = 58,
+  align: "center" | "left" = "center"
 ): string {
   const cleanUrl = (signatureUrl || "").trim();
   if (!cleanUrl) {
     return `<div style="height:${heightPx}px;"></div>`;
   }
   const maxImgHeight = heightPx + 8;
-  return `<div style="height:${heightPx}px; display:flex; align-items:center; justify-content:center; margin:2px 0;"><img src="${esc(cleanUrl)}" alt="Tanda Tangan" data-signature-img="true" style="max-height:${maxImgHeight}px; max-width:170px; width:auto; object-fit:contain; display:block;" /></div>`;
+  const justify = align === "left" ? "flex-start" : "center";
+  return `<div style="height:${heightPx}px; display:flex; align-items:center; justify-content:${justify}; margin:2px 0;"><img src="${esc(cleanUrl)}" alt="Tanda Tangan" data-signature-img="true" style="max-height:${maxImgHeight}px; max-width:170px; width:auto; object-fit:contain; display:block;" /></div>`;
 }
 
 export interface ModernKuitansiInput {
@@ -549,12 +645,18 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
           <tr>
             <td style="width:50%; text-align:center; vertical-align:top; border:none;">
               <div style="color:#334155;">Dibuat oleh,</div>
-              ${renderSignatureBoxHtml(params.dibuatOlehSignatureUrl, 58)}
+              ${renderSignatureBoxHtml(
+                resolveEffectiveSig(params.dibuatOlehSignatureUrl, dibuatOleh, params.profile, params.originPrefix || ""),
+                58
+              )}
               <div style="font-weight:700; color:#0f172a; text-decoration:underline;">${esc(dibuatOleh)}</div>
             </td>
             <td style="width:50%; text-align:center; vertical-align:top; border:none;">
               <div style="color:#334155;">Disetujui Oleh,</div>
-              ${renderSignatureBoxHtml(params.disetujuiOlehSignatureUrl, 58)}
+              ${renderSignatureBoxHtml(
+                resolveEffectiveSig(params.disetujuiOlehSignatureUrl, ketuaYayasan, params.profile, params.originPrefix || ""),
+                58
+              )}
               <div style="font-weight:800; color:#0f172a; text-decoration:underline;">${esc(ketuaYayasan)}</div>
               <div style="font-size:10.5px; color:#009999; font-weight:700; margin-top:2px;">Ketua Yayasan</div>
             </td>
@@ -643,7 +745,10 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
           <td style="width:52%; text-align:center; vertical-align:top; border:none; font-size:11.5px;">
             <div>${esc(params.kota || "Jakarta")}, ${esc(formatDateSlashOrId(params.tanggal, "long"))}</div>
             <div style="margin-top:4px; color:#334155;">${esc(params.penerimaRole)}</div>
-            ${renderSignatureBoxHtml(params.penerimaSignatureUrl, 56)}
+            ${renderSignatureBoxHtml(
+              resolveEffectiveSig(params.penerimaSignatureUrl, params.penerimaDisplay, params.profile, params.originPrefix || ""),
+              56
+            )}
             <div style="font-weight:800; color:${theme.primaryColor}; text-decoration:underline; font-size:12px;">
               ${esc(params.penerimaDisplay)}
             </div>
@@ -744,12 +849,18 @@ export function renderMaleoTandaTerimaHtml(params: MaleoTandaTerimaInput): strin
         <tr>
           <td style="width:50%; text-align:center; vertical-align:top; border:none;">
             <div>Dibayarkan oleh,</div>
-            ${renderSignatureBoxHtml(params.dibayarkanOlehSignatureUrl, 64)}
+            ${renderSignatureBoxHtml(
+              resolveEffectiveSig(params.dibayarkanOlehSignatureUrl, params.dibayarkanOleh, params.profile, params.originPrefix || ""),
+              64
+            )}
             <div style="font-weight:700; text-decoration:underline;">${esc(params.dibayarkanOleh || "........................................")}</div>
           </td>
           <td style="width:50%; text-align:center; vertical-align:top; border:none;">
             <div>Diterima Oleh,</div>
-            ${renderSignatureBoxHtml(params.diterimaOlehSignatureUrl, 64)}
+            ${renderSignatureBoxHtml(
+              resolveEffectiveSig(params.diterimaOlehSignatureUrl, params.diterimaOleh || params.kepadaYth, params.profile, params.originPrefix || ""),
+              64
+            )}
             <div style="font-weight:700; text-decoration:underline;">${esc(params.diterimaOleh || "........................................")}</div>
           </td>
         </tr>
@@ -782,6 +893,7 @@ export interface SlipHonorariumInput {
   components: SlipHonorariumComponent[];
   catatan?: string;
   disiapkanOleh?: string;
+  disiapkanOlehSignatureUrl?: string | null;
 }
 
 /**
@@ -890,7 +1002,16 @@ export function renderSlipHonorariumHtml(params: SlipHonorariumInput): string {
         <tr>
           <td style="width:55%; border:none; vertical-align:top;">
             <div>Disiapkan oleh,</div>
-            <div style="height:52px;"></div>
+            ${renderSignatureBoxHtml(
+              resolveEffectiveSig(
+                params.disiapkanOlehSignatureUrl,
+                params.disiapkanOleh === undefined ? DEFAULT_SLIP_ADMIN_NAME : params.disiapkanOleh,
+                params.profile,
+                params.originPrefix || ""
+              ),
+              56,
+              "left"
+            )}
             <div style="font-weight:700; text-decoration:underline;">${esc(
               params.disiapkanOleh === undefined
                 ? DEFAULT_SLIP_ADMIN_NAME
@@ -1432,7 +1553,10 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
             <td style="border:none; padding:0; vertical-align:top; text-align:center; width:44%;">
               <div>${esc(params.kota || "Jakarta")}, ${esc(tanggalLabel)}</div>
               <div style="margin-top:3px;">Hormat kami,</div>
-              ${renderSignatureBoxHtml(params.signerSignatureUrl, 54)}
+              ${renderSignatureBoxHtml(
+                resolveEffectiveSig(params.signerSignatureUrl, signerName, params.profile, params.originPrefix || ""),
+                54
+              )}
               <div style="font-weight:800; color:${navy}; font-size:11.5px;">${esc(signerName)}</div>
               <div style="font-size:10px; color:#64748b; margin-top:2px;">${esc(reSignerTitle)}</div>
             </td>
@@ -1580,12 +1704,18 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
           <tr>
             <td style="width:50%; text-align:center; vertical-align:top; border:none;">
               <div>Dibuat oleh,</div>
-              ${renderSignatureBoxHtml(params.dibuatOlehSignatureUrl, 60)}
+              ${renderSignatureBoxHtml(
+                resolveEffectiveSig(params.dibuatOlehSignatureUrl, dibuatOleh, params.profile, params.originPrefix || ""),
+                60
+              )}
               <div style="font-weight:700; text-decoration:underline;">${esc(dibuatOleh)}</div>
             </td>
             <td style="width:50%; text-align:center; vertical-align:top; border:none;">
               <div>Disetujui Oleh,</div>
-              ${renderSignatureBoxHtml(params.disetujuiOlehSignatureUrl, 60)}
+              ${renderSignatureBoxHtml(
+                resolveEffectiveSig(params.disetujuiOlehSignatureUrl, ketuaYayasan, params.profile, params.originPrefix || ""),
+                60
+              )}
               <div style="font-weight:800; text-decoration:underline;">${esc(ketuaYayasan)}</div>
               <div style="font-size:10.5px; color:#009999; font-weight:700; margin-top:2px;">Ketua Yayasan</div>
             </td>
@@ -1739,7 +1869,10 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
             <div>${esc(params.kota || "Jakarta")}, ${esc(formatDateSlashOrId(params.tanggal, "slash"))}</div>
             <div style="margin-top:4px;">Hormat kami,</div>
             <div style="font-weight:700; margin-top:2px;">${esc(theme.entityName)}</div>
-            ${renderSignatureBoxHtml(params.signerSignatureUrl, 58)}
+            ${renderSignatureBoxHtml(
+              resolveEffectiveSig(params.signerSignatureUrl, signerName, params.profile, params.originPrefix || ""),
+              58
+            )}
             <div style="font-weight:800; color:${theme.primaryColor}; text-decoration:underline;">${esc(signerName)}</div>
             <div style="font-size:10.5px; color:#1d4ed8; margin-top:2px;">${esc(signerTitle)}</div>
           </td>
