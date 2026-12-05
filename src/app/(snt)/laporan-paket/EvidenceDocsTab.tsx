@@ -318,7 +318,7 @@ export function EvidenceDocsTab({
     const map: Record<string, GenericEvidenceDraft> = {};
     for (const meta of RAB_POS_CATALOG) {
       if (meta.code === "4") continue;
-      const freshDefault = buildDefaultRabPosDraft(meta.code, profile);
+      const freshDefault = buildDefaultRabPosDraft(meta.code, profile, fasilitators);
       const isKorwilRealPos = isKorwilRealExpensePos(meta.code);
       const realList = realExpensesByRabCode.get(meta.code.toLowerCase()) || [];
       const defaultRealPenerima =
@@ -345,30 +345,48 @@ export function EvidenceDocsTab({
           meta.code === "3b" &&
           savedDraft.items.length <= 4 &&
           savedDraft.items.every((it) => !matchWilayah2LocationId(it.lokasi));
+        // Auto-upgrade legacy B.6a / B.6b draft (6 baris tanggal 2026-11-26 tanpa nama fasil) menjadi 18 baris sesuai BKU
+        const isLegacySixRowKompetisi =
+          (meta.code === "6a" || meta.code === "6b") &&
+          savedDraft.items.length === 6 &&
+          savedDraft.items.every(
+            (it) => it.tanggal === "2026-11-26" && !(it.penerima || "").trim()
+          );
         // Auto-upgrade Pos B.2a (Tiket) & B.2c (Penginapan) ke data pengeluaran riil jika draft lama belum memuat transaksi riil
         const isLegacyGenericKorwilTravel =
           isKorwilRealPos &&
           realItems.length > 0 &&
           !savedDraft.items.some((it) => it.id.startsWith("real-") || (it.receiptUrls && it.receiptUrls.length > 0));
 
-        const baseItems = isLegacyCombinedSewa
-          ? freshDefault.items
-          : isLegacyGenericKorwilTravel
-            ? realItems
-            : savedDraft.items.map((it) => {
-                if (!isKorwilRealPos || !it.id.startsWith("real-")) return it;
-                const live = realItems.find((r) => r.id === it.id);
-                if (!live) return it;
-                return {
-                  ...it,
-                  receiptUrls:
-                    it.receiptUrls && it.receiptUrls.length > 0 ? it.receiptUrls : live.receiptUrls,
-                };
-              });
+        const baseItems =
+          isLegacyCombinedSewa || isLegacySixRowKompetisi
+            ? freshDefault.items
+            : isLegacyGenericKorwilTravel
+              ? realItems
+              : savedDraft.items.map((it) => {
+                  if (!isKorwilRealPos || !it.id.startsWith("real-")) return it;
+                  const live = realItems.find((r) => r.id === it.id);
+                  if (!live) return it;
+                  return {
+                    ...it,
+                    receiptUrls:
+                      it.receiptUrls && it.receiptUrls.length > 0 ? it.receiptUrls : live.receiptUrls,
+                  };
+                });
 
         const mergedDraft: GenericEvidenceDraft = {
           ...defaultWithReal,
           ...savedDraft,
+          ...(isLegacySixRowKompetisi
+            ? {
+                recipientMode: "MANUAL" as const,
+                includePphColumn: false,
+                monthlyPrintFilter: "SPLIT_EACH_MONTH" as const,
+                periodeLabel: freshDefault.periodeLabel,
+                tanggalDokumen: freshDefault.tanggalDokumen,
+                catatan: freshDefault.catatan,
+              }
+            : {}),
           items: baseItems,
           includeReceiptAttachments:
             savedDraft.includeReceiptAttachments ?? (isKorwilRealPos ? true : defaultWithReal.includeReceiptAttachments),
@@ -461,12 +479,14 @@ export function EvidenceDocsTab({
 
   const activeMeta = getRabPosMeta(activeRabCode);
   const currentDraft =
-    posDrafts[activeRabCode] || buildDefaultRabPosDraft(activeRabCode, profile);
+    posDrafts[activeRabCode] || buildDefaultRabPosDraft(activeRabCode, profile, fasilitators);
 
   const updateCurrentDraft = (updater: (prev: GenericEvidenceDraft) => GenericEvidenceDraft) => {
     setPosDrafts((prev) => ({
       ...prev,
-      [activeRabCode]: updater(prev[activeRabCode] || buildDefaultRabPosDraft(activeRabCode, profile)),
+      [activeRabCode]: updater(
+        prev[activeRabCode] || buildDefaultRabPosDraft(activeRabCode, profile, fasilitators)
+      ),
     }));
   };
 
@@ -3311,7 +3331,9 @@ export function EvidenceDocsTab({
                       size="sm"
                       variant="outline"
                       onClick={() => {
-                        const fresh = buildDefaultRabPosDraft(activeRabCode, profile);
+                        const fresh = buildDefaultRabPosDraft(activeRabCode, profile, fasilitators);
+                        const isKompetisiPos = activeRabCode === "6a" || activeRabCode === "6b";
+                        const freshTotal = fresh.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
                         updateCurrentDraft((p) => ({
                           ...fresh,
                           kopSurat: p.kopSurat || fresh.kopSurat,
@@ -3319,19 +3341,25 @@ export function EvidenceDocsTab({
                           includeDaftarTandaTerima: p.includeDaftarTandaTerima,
                           includeSlipGaji: p.includeSlipGaji,
                           includeKwitansi: p.includeKwitansi,
-                          monthlyPrintFilter: p.monthlyPrintFilter,
+                          monthlyPrintFilter: isKompetisiPos ? "SPLIT_EACH_MONTH" : p.monthlyPrintFilter,
+                          recipientMode: isKompetisiPos ? "MANUAL" : fresh.recipientMode,
                           slipNamaPenerima: p.slipNamaPenerima || fresh.slipNamaPenerima,
                           slipNpwpNik: p.slipNpwpNik || fresh.slipNpwpNik,
                           slipRekening: p.slipRekening || fresh.slipRekening,
                         }));
                         setBanner({
                           type: "ok",
-                          text: `Rincian Pagu RAB ${activeMeta.displayCode} (${formatCurrency(activeMeta.rabBudget)}) dimuat.`,
+                          text: isKompetisiPos
+                            ? `Format BKU ${activeMeta.displayCode} (18 baris Okt/Nov/Des · ${formatCurrency(freshTotal)}) beserta fasilitator aplikasi berhasil dimuat.`
+                            : `Rincian Pagu RAB ${activeMeta.displayCode} (${formatCurrency(activeMeta.rabBudget)}) dimuat.`,
                         });
                       }}
                       className="h-8 bg-white border-emerald-300 text-emerald-900 hover:bg-emerald-50 text-[11px] gap-1"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" /> Muat Rincian RAB ({formatCurrency(activeMeta.rabBudget)})
+                      <RotateCcw className="w-3.5 h-3.5" />{" "}
+                      {activeRabCode === "6a" || activeRabCode === "6b"
+                        ? `Reset ke Format BKU (18 Baris)`
+                        : `Muat Rincian RAB (${formatCurrency(activeMeta.rabBudget)})`}
                     </Button>
 
                     {activeMeta.hasTahap1Preset && (
@@ -4647,17 +4675,109 @@ export function EvidenceDocsTab({
                                   placeholder="Uraian kegiatan / pembayaran..."
                                   className="w-full min-w-[180px] border rounded px-1.5 py-1 text-xs"
                                 />
-                                <input
-                                  type="text"
-                                  value={it.penerima}
-                                  onChange={(e) => patchItem({ penerima: e.target.value })}
-                                  placeholder={
-                                    currentDraft.recipientMode === "BLANK"
-                                      ? "(Mode Blanko: akan dicetak garis kosong)"
-                                      : "Nama penerima..."
-                                  }
-                                  className="w-full border rounded px-1.5 py-0.5 text-[11px] text-slate-600"
-                                />
+                                {(["6a", "6b", "3a", "3b"].includes(activeRabCode) && fasilitators.length > 0) ? (
+                                  (() => {
+                                    const rowLocId =
+                                      matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
+                                    const localFasils = fasilitators.filter(
+                                      (f) => rowLocId && matchWilayah2LocationId(f.lokasiSNT) === rowLocId
+                                    );
+                                    const otherFasils = fasilitators.filter(
+                                      (f) => !rowLocId || matchWilayah2LocationId(f.lokasiSNT) !== rowLocId
+                                    );
+                                    const isMatchedFasil = fasilitators.some(
+                                      (f) => f.namaLengkap === it.penerima
+                                    );
+                                    const selectVal =
+                                      !it.penerima?.trim()
+                                        ? ""
+                                        : isMatchedFasil
+                                          ? it.penerima
+                                          : "__MANUAL__";
+                                    const syncRecipientInUraian = (rawUraian: string, nextRec: string) => {
+                                      const base = String(rawUraian || "")
+                                        .replace(/\s*(?:—|-|\|)\s*a\.?n\.?\s+[^(\n]+$/i, "")
+                                        .trim();
+                                      return nextRec.trim()
+                                        ? formatBkuAlignedUraian(base, nextRec.trim())
+                                        : base;
+                                    };
+                                    return (
+                                      <div className="space-y-1">
+                                        <select
+                                          value={selectVal}
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            if (val === "__MANUAL__") {
+                                              if (isMatchedFasil || !it.penerima?.trim()) {
+                                                patchItem({ penerima: " " });
+                                              }
+                                              return;
+                                            }
+                                            const patch: Partial<EvidenceLineItem> = { penerima: val };
+                                            if (activeRabCode === "6a" || activeRabCode === "6b") {
+                                              patch.uraian = syncRecipientInUraian(it.uraian, val);
+                                            }
+                                            patchItem(patch);
+                                            if (val && currentDraft.recipientMode === "BLANK") {
+                                              updateCurrentDraft((p) => ({ ...p, recipientMode: "MANUAL" }));
+                                            }
+                                          }}
+                                          className="w-full h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-800"
+                                        >
+                                          <option value="">— Pilih Fasilitator / Penerima —</option>
+                                          {localFasils.length > 0 && (
+                                            <optgroup label={`Fasilitator ${it.lokasi || "Lokasi Ini"}`}>
+                                              {localFasils.map((f) => (
+                                                <option key={f.id} value={f.namaLengkap}>
+                                                  {f.namaLengkap}
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                          )}
+                                          {otherFasils.length > 0 && (
+                                            <optgroup label="Fasilitator Lokasi Lainnya">
+                                              {otherFasils.map((f) => (
+                                                <option key={f.id} value={f.namaLengkap}>
+                                                  {f.namaLengkap} ({f.lokasiSNT || "SNT"})
+                                                </option>
+                                              ))}
+                                            </optgroup>
+                                          )}
+                                          <option value="__MANUAL__">Ketik Manual / Nama Lain...</option>
+                                        </select>
+                                        {selectVal === "__MANUAL__" && (
+                                          <input
+                                            type="text"
+                                            value={it.penerima.trim() === "" ? "" : it.penerima}
+                                            onChange={(e) => {
+                                              const nextVal = e.target.value;
+                                              const patch: Partial<EvidenceLineItem> = { penerima: nextVal };
+                                              if (activeRabCode === "6a" || activeRabCode === "6b") {
+                                                patch.uraian = syncRecipientInUraian(it.uraian, nextVal);
+                                              }
+                                              patchItem(patch);
+                                            }}
+                                            placeholder="Ketik nama penerima manual..."
+                                            className="w-full border border-indigo-200 rounded px-1.5 py-0.5 text-[11px] text-slate-700 bg-indigo-50/30"
+                                          />
+                                        )}
+                                      </div>
+                                    );
+                                  })()
+                                ) : (
+                                  <input
+                                    type="text"
+                                    value={it.penerima}
+                                    onChange={(e) => patchItem({ penerima: e.target.value })}
+                                    placeholder={
+                                      currentDraft.recipientMode === "BLANK"
+                                        ? "(Mode Blanko: akan dicetak garis kosong)"
+                                        : "Nama penerima..."
+                                    }
+                                    className="w-full border rounded px-1.5 py-0.5 text-[11px] text-slate-600"
+                                  />
+                                )}
                                 {it.receiptUrls && it.receiptUrls.length > 0 && (
                                   <div className="flex flex-wrap gap-1 pt-0.5">
                                     {normalizeReceiptUrlList(it.receiptUrls).map((url, rIdx) => {

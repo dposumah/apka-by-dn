@@ -1016,7 +1016,7 @@ function buildGenericEvidencePages(
     if (roboticPkgKey) {
       const preset = RE_PACKAGE_INVOICE_PRESETS[roboticPkgKey];
       const normalizedInvNo =
-        draft.invoiceNo?.trim() && !draft.invoiceNo.includes("/SNT-W2/")
+        draft.invoiceNo?.trim() && !draft.invoiceNo.includes("/SNT-W2")
           ? draft.invoiceNo.trim()
           : preset.defaultNoInvoice;
       pages.push(
@@ -1118,6 +1118,7 @@ function buildGenericEvidencePages(
   const isPerjadinTransportPos = (draft.rabCode || "").trim().toLowerCase() === "2a";
   const isPindahFasilPos = (draft.rabCode || "").trim().toLowerCase() === "3a";
   const isSewaRumahPosGlobal = (draft.rabCode || "").trim().toLowerCase() === "3b";
+  const isKompetisiFasilPos = ["6a", "6b"].includes((draft.rabCode || "").trim().toLowerCase());
 
   const groupItemsByFacilitator = (items: GenericEvidenceDraft["items"]) => {
     const map = new Map<
@@ -1182,7 +1183,9 @@ function buildGenericEvidencePages(
   const multiSewaFasilGroups =
     isSewaRumahPosGlobal && draft.items.length > 0 ? groupItemsByFacilitator(draft.items) : [];
   const shouldSplitByFacilitator =
-    isPindahFasilPos || (isSewaRumahPosGlobal && multiSewaFasilGroups.length > 1);
+    isPindahFasilPos ||
+    isKompetisiFasilPos ||
+    (isSewaRumahPosGlobal && multiSewaFasilGroups.length > 1);
 
   if (includeDaftar && activeKop === "maleo" && !includePph) {
     const firstRecipient =
@@ -1198,7 +1201,7 @@ function buildGenericEvidencePages(
       // Pos B.3a (Transport Pindah) & B.3b multi-fasilitator: dicetak terpisah per fasilitator
       const fasilGroups = groupItemsByFacilitator(draft.items);
       const willPairWithKwitansi =
-        isPindahFasilPos &&
+        (isPindahFasilPos || isKompetisiFasilPos) &&
         (draft.includeSlipGaji !== undefined || draft.includeKwitansi !== undefined
           ? Boolean(draft.includeKwitansi)
           : includeKwitansiSlips && !isSlipHonorariumRabCode(draft.rabCode, draft.judulDokumen)) &&
@@ -1609,8 +1612,8 @@ function buildGenericEvidencePages(
 
     const isSewaRumahPos = draft.rabCode.trim().toLowerCase() === "3b";
 
-    if (isPindahFasilPos && draft.items.length > 0 && !(includeInvoice && !includeDaftar)) {
-      // Pos B.3a (Transport Pindah Fasilitator): pasangkan 1 Tanda Terima + 1 Kwitansi per fasilitator (seperti Pos B.3b)
+    if ((isPindahFasilPos || isKompetisiFasilPos) && draft.items.length > 0 && !(includeInvoice && !includeDaftar)) {
+      // Pos B.3a (Transport Pindah) & B.6a/B.6b (Pembinaan/Transport Kompetisi): pasangkan 1 Tanda Terima + 1 Kwitansi per fasilitator
       const fasilGroups = groupItemsByFacilitator(draft.items);
       const invRef = includeInvoice && draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
       const emitPairedTandaTerima = includeDaftar && activeKop === "maleo" && !includePph;
@@ -1683,7 +1686,9 @@ function buildGenericEvidencePages(
           singleUraian.toLowerCase().includes(group.lokasi.toLowerCase());
         const baseUntuk = singleItem
           ? `${singleUraian}${group.lokasi && !singleHasLoc ? ` (${group.lokasi})` : ""}`
-          : `Biaya Transport / Perjalanan Pindah Fasilitator${group.lokasi ? ` (${group.lokasi})` : ""}`;
+          : isKompetisiFasilPos
+            ? `${draft.rabCode.trim().toLowerCase() === "6b" ? "Transport lokal peserta/pembina kompetisi" : "Honor pembinaan kompetisi Coding, AI & Robotika"}${group.lokasi ? ` ${group.lokasi}` : ""}`
+            : `Biaya Transport / Perjalanan Pindah Fasilitator${group.lokasi ? ` (${group.lokasi})` : ""}`;
         const untukPembayaran = `${formatBkuAlignedUraian(baseUntuk, recDisplay)}${invRef}`;
         const detailSummary =
           group.items.length > 1
@@ -1796,7 +1801,7 @@ function buildGenericEvidencePages(
           ? totalNominal
           : totalNominal + Math.round((totalNominal * invPpnPct) / 100);
       const firstRec =
-        isSewaRumahPos || isPindahFasilPos
+        isSewaRumahPos || isPindahFasilPos || isKompetisiFasilPos
           ? draft.tandaTerimaPenerima !== undefined
             ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
             : resolveRecipientDisplay(draft.recipientMode, draft.items[0]?.penerima || draft.signerName || "")
@@ -1810,7 +1815,7 @@ function buildGenericEvidencePages(
       const effectiveDibuatOleh =
         draft.kwitansiDibuatOleh !== undefined
           ? draft.kwitansiDibuatOleh
-          : isSewaRumahPos || isPindahFasilPos
+          : isSewaRumahPos || isPindahFasilPos || isKompetisiFasilPos
             ? firstRec
             : DEFAULT_ROBOTIC_PREPARER_LABEL;
       pages.push(
@@ -1838,7 +1843,7 @@ function buildGenericEvidencePages(
           penerimaRole: "Yang menerima,",
           ...(draft.kwitansiDibuatOleh !== undefined
             ? { dibuatOleh: draft.kwitansiDibuatOleh }
-            : isSewaRumahPos || isPindahFasilPos
+            : isSewaRumahPos || isPindahFasilPos || isKompetisiFasilPos
               ? { dibuatOleh: firstRec }
               : {}),
           dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(effectiveDibuatOleh, sigOpts),

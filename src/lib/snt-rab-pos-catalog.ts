@@ -15,6 +15,7 @@ import {
   getDefaultGenericEvidenceDraft,
   getHonorTimPresetByRabCode,
   matchWilayah2LocationId,
+  pickPrimaryWilayah2Facilitator,
   SNT_HONOR_MONTH_OPTIONS,
 } from "./snt-evidence-docs";
 import {
@@ -22,8 +23,10 @@ import {
   KopSuratOption,
   SNT_WILAYAH_2_LOCATIONS,
   SntExpenseRecord,
+  SntFasilitatorRecord,
   SntReportProfile,
 } from "./snt-report-templates";
+import { formatBkuAlignedUraian } from "./snt-rab-scope";
 
 export type RabPosCode =
   | "1"
@@ -398,7 +401,7 @@ export const RAB_POS_CATALOG: RabPosCatalogMeta[] = [
     template13Ref: "Pos B.6a · Jurnal pertemuan, daftar peserta, bukti lomba, invoice paket RE, daftar tanda terima & kwitansi",
     defaultKop: "robotic",
     defaultDocs: { includeInvoice: true, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
-    isMonthlyByDefault: false,
+    isMonthlyByDefault: true,
     hasTahap1Preset: true,
     tahap1Label: "Tahap I 80% (6 lok × 24 pert = Rp100,8 jt)",
     pdfDocType: "PEMBINAAN_KOMPETISI",
@@ -414,7 +417,7 @@ export const RAB_POS_CATALOG: RabPosCatalogMeta[] = [
     template13Ref: "Pos B.6b · Daftar hadir, invoice paket RE & tanda terima transport lokal pembinaan kompetisi + kwitansi",
     defaultKop: "robotic",
     defaultDocs: { includeInvoice: true, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
-    isMonthlyByDefault: false,
+    isMonthlyByDefault: true,
     hasTahap1Preset: true,
     tahap1Label: "Tahap I 80% (6 lok × 24 pert = Rp21,6 jt)",
     pdfDocType: "TRANSPORT_KOMPETISI",
@@ -580,12 +583,19 @@ export function isKorwilRealExpensePos(code: string): boolean {
   return c === "2a" || c === "2b" || c === "2c" || c === "3a";
 }
 
+export const SNT_KOMPETISI_BKU_PERIODS = [
+  { key: "2026-10", tanggal: "2026-10-30", label: "Oktober 2026", meetings: 10 },
+  { key: "2026-11", tanggal: "2026-11-30", label: "November 2026", meetings: 12 },
+  { key: "2026-12", tanggal: "2026-12-05", label: "1-5 Desember 2026", meetings: 4 },
+] as const;
+
 /**
  * Membangun draft pelaporan standar berbasis Rincian Pagu RAB untuk setiap Pos RAB (23 pos).
  */
 export function buildDefaultRabPosDraft(
   code: RabPosCode,
-  profile?: Partial<SntReportProfile>
+  profile?: Partial<SntReportProfile>,
+  fasilitators?: SntFasilitatorRecord[]
 ): GenericEvidenceDraft {
   const meta = getRabPosMeta(code);
   const maleoName = "Yayasan Maleo Talenta Cendekia";
@@ -1003,36 +1013,62 @@ export function buildDefaultRabPosDraft(
   }
 
   if (code === "6a") {
+    const items: EvidenceLineItem[] = [];
+    for (const period of SNT_KOMPETISI_BKU_PERIODS) {
+      SNT_WILAYAH_2_LOCATIONS.forEach((loc, locIdx) => {
+        const primaryFasil = pickPrimaryWilayah2Facilitator(fasilitators || [], loc.id)?.namaLengkap || "";
+        const baseDesc = `Honor pembinaan kompetisi Coding, AI & Robotika ${loc.label}, ${period.label} (${period.meetings} pertemuan x Rp700.000)`;
+        items.push({
+          id: `b6a-${period.key}-${locIdx + 1}`,
+          tanggal: period.tanggal,
+          lokasi: loc.label,
+          uraian: formatBkuAlignedUraian(baseDesc, primaryFasil),
+          penerima: primaryFasil,
+          volume: period.meetings,
+          satuan: "pertemuan",
+          hargaSatuan: 700000,
+          nominal: period.meetings * 700000,
+        });
+      });
+    }
     return {
       ...baseFlags,
       ...roboticBank,
       invoiceNo: "INV/RE/2026/XII/002",
       ditagihkanKepada: maleoName,
       ppnPct: 0,
-      includePphColumn: true,
+      includePphColumn: false,
       pphPct: 0,
       signerName,
-      recipientMode: "BLANK",
+      recipientMode: "MANUAL",
       judulDokumen: meta.fullTitle,
-      periodeLabel: "September – Desember 2026 (30 Pertemuan / Lokasi)",
-      tanggalDokumen: "2026-12-02",
-      sudahTerimaDari: "Robotic Explorer (PT Jully Tjindrawan Robotik)",
-      catatan: `Pagu RAB ${meta.displayCode}: ${meta.rabFormula}`,
-      items: SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => ({
-        id: `b6a-${idx + 1}`,
-        tanggal: "2026-11-26",
-        lokasi: loc.label,
-        uraian: `Biaya Pembinaan Kompetisi Coding & Robotika ${loc.label} (15 pert × 2 lomba = 30 pert × Rp700.000)`,
-        penerima: "",
-        volume: 30,
-        satuan: "pertemuan",
-        hargaSatuan: 700000,
-        nominal: 21000000,
-      })),
+      periodeLabel: "Oktober – 5 Desember 2026 (26 Pertemuan / Lokasi sesuai BKU)",
+      tanggalDokumen: "2026-12-05",
+      sudahTerimaDari: maleoName,
+      catatan: `Sesuai BKU (Okt 10 pert, Nov 12 pert, 1-5 Des 4 pert = 26/30 pert per lokasi) · Pagu RAB ${meta.displayCode}: ${meta.rabFormula}`,
+      items,
     };
   }
 
   if (code === "6b") {
+    const items: EvidenceLineItem[] = [];
+    for (const period of SNT_KOMPETISI_BKU_PERIODS) {
+      SNT_WILAYAH_2_LOCATIONS.forEach((loc, locIdx) => {
+        const primaryFasil = pickPrimaryWilayah2Facilitator(fasilitators || [], loc.id)?.namaLengkap || "";
+        const baseDesc = `Transport lokal peserta/pembina kompetisi ${loc.label}, ${period.label} (${period.meetings} pertemuan x Rp150.000)`;
+        items.push({
+          id: `b6b-${period.key}-${locIdx + 1}`,
+          tanggal: period.tanggal,
+          lokasi: loc.label,
+          uraian: formatBkuAlignedUraian(baseDesc, primaryFasil),
+          penerima: primaryFasil,
+          volume: period.meetings,
+          satuan: "pertemuan",
+          hargaSatuan: 150000,
+          nominal: period.meetings * 150000,
+        });
+      });
+    }
     return {
       ...baseFlags,
       ...roboticBank,
@@ -1040,23 +1076,13 @@ export function buildDefaultRabPosDraft(
       ditagihkanKepada: maleoName,
       ppnPct: 0,
       signerName,
-      recipientMode: "BLANK",
+      recipientMode: "MANUAL",
       judulDokumen: meta.fullTitle,
-      periodeLabel: "September – Desember 2026 (30 Pertemuan / Lokasi)",
-      tanggalDokumen: "2026-12-02",
+      periodeLabel: "Oktober – 5 Desember 2026 (26 Pertemuan / Lokasi sesuai BKU)",
+      tanggalDokumen: "2026-12-05",
       sudahTerimaDari: maleoName,
-      catatan: `Pagu RAB ${meta.displayCode}: ${meta.rabFormula}`,
-      items: SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => ({
-        id: `b6b-${idx + 1}`,
-        tanggal: "2026-11-26",
-        lokasi: loc.label,
-        uraian: `Transport Lokal Pembinaan Kompetisi ${loc.label} (15 pert × 2 lomba = 30 pert × Rp150.000)`,
-        penerima: "",
-        volume: 30,
-        satuan: "pertemuan",
-        hargaSatuan: 150000,
-        nominal: 4500000,
-      })),
+      catatan: `Sesuai BKU (Okt 10 pert, Nov 12 pert, 1-5 Des 4 pert = 26/30 pert per lokasi) · Pagu RAB ${meta.displayCode}: ${meta.rabFormula}`,
+      items,
     };
   }
 

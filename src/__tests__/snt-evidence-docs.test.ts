@@ -1749,4 +1749,59 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     });
     expect(blankKwtHtml).not.toContain("a.n. ......");
   });
+
+  it("builds 18 BKU-aligned rows for Pos B.6a & B.6b (Okt 10, Nov 12, Des 4 meetings) with app facilitators and per-facilitator Tanda Terima/Kwitansi signatures", () => {
+    const profile = getDefaultSntReportProfile();
+    const fasilitators: SntFasilitatorRecord[] = [
+      { id: "f1", namaLengkap: "Muliyadi, S.Kom., M.Cs.", lokasiSNT: "Kab. Buton Tengah", ttdUrl: "https://example.com/ttd-muliyadi.png" },
+      { id: "f2", namaLengkap: "Muh. Hanifudin H, S.Pd", lokasiSNT: "Kota Tidore Kepulauan", ttdUrl: "https://example.com/ttd-hanif.png" },
+      { id: "f3", namaLengkap: "Dr. Almido H. Ginting, S.T., M.Eng.", lokasiSNT: "Kab. Kupang", ttdUrl: "https://example.com/ttd-almido.png" },
+      { id: "f4", namaLengkap: "Cahyana Putra Pratama, S.Kom.", lokasiSNT: "Kab. Tebo", ttdUrl: "https://example.com/ttd-cahyana.png" },
+      { id: "f5", namaLengkap: "Chindra Saputra, S.Kom., M.S.I.", lokasiSNT: "Kab. Tanjung Jabung Timur", ttdUrl: "https://example.com/ttd-chindra.png" },
+      { id: "f6", namaLengkap: "Rocky Rori, S.Kom.", lokasiSNT: "Kab. Minahasa Utara", ttdUrl: "https://example.com/ttd-rocky.png" },
+    ];
+
+    const b6a = buildDefaultRabPosDraft("6a", profile, fasilitators);
+    expect(b6a.items).toHaveLength(18);
+    expect(b6a.recipientMode).toBe("MANUAL");
+    expect(b6a.monthlyPrintFilter).toBe("SPLIT_EACH_MONTH");
+    expect(b6a.items.reduce((s, it) => s + it.nominal, 0)).toBe(109200000);
+    expect(b6a.items.filter((it) => it.tanggal === "2026-10-30")).toHaveLength(6);
+    expect(b6a.items.filter((it) => it.tanggal === "2026-11-30")).toHaveLength(6);
+    expect(b6a.items.filter((it) => it.tanggal === "2026-12-05")).toHaveLength(6);
+    expect(b6a.items[0].penerima).toBe("Muliyadi, S.Kom., M.Cs.");
+    expect(b6a.items[0].uraian).toContain("Honor pembinaan kompetisi Coding, AI & Robotika");
+    expect(b6a.items[0].uraian).toContain("a.n. Muliyadi, S.Kom., M.Cs.");
+
+    const b6b = buildDefaultRabPosDraft("6b", profile, fasilitators);
+    expect(b6b.items).toHaveLength(18);
+    expect(b6b.items.reduce((s, it) => s + it.nominal, 0)).toBe(23400000);
+    expect(b6b.items[0].volume).toBe(10);
+    expect(b6b.items[0].nominal).toBe(1500000);
+    expect(b6b.items[6].volume).toBe(12);
+    expect(b6b.items[6].nominal).toBe(1800000);
+    expect(b6b.items[12].volume).toBe(4);
+    expect(b6b.items[12].nominal).toBe(600000);
+
+    // Printing October slice on Maleo kop emits 6 paired Tanda Terima + 6 Kwitansi with facilitator signatures
+    const b6aOktHtml = renderGenericEvidencePdfHtml({
+      type: "PEMBINAAN_KOMPETISI",
+      draft: {
+        ...b6a,
+        kopSurat: "maleo",
+        includeInvoice: false,
+        includeDaftarTandaTerima: true,
+        includeKwitansi: true,
+        monthlyPrintFilter: "2026-10",
+      },
+      profile,
+      includeKwitansiSlips: true,
+      fasilitators,
+    });
+    expect(b6aOktHtml.match(/>\s*TANDA TERIMA\s*</g)).toHaveLength(6);
+    expect(b6aOktHtml.match(/>\s*KWITANSI\s*</g)).toHaveLength(6);
+    expect(b6aOktHtml).toContain("https://example.com/ttd-muliyadi.png");
+    expect(b6aOktHtml).toContain("https://example.com/ttd-chindra.png");
+    expect(b6aOktHtml).toContain("https://example.com/ttd-rocky.png");
+  });
 });
