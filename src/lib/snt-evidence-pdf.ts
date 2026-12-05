@@ -14,6 +14,7 @@ import {
   resolveSntPersonnelSlipNumber,
 } from "./snt-doc-numbering";
 import {
+  computeKwitansiTaxBreakdown,
   DEFAULT_ROBOTIC_PREPARER_LABEL,
   DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
@@ -390,6 +391,9 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
         });
         const frac = resolveRowBulanFraction(r);
         const bulanLabel = formatBulanFractionLabel(frac);
+        const rowBruto = r.totalHonor + (includeTransportColumn ? r.totalTransport : 0);
+        const rowTax = computeKwitansiTaxBreakdown(rowBruto, input.kwitansiTax);
+        const slipPphAmount = rowTax.showTaxBreakdown ? rowTax.pphAmount : 0;
 
         return renderSlipHonorariumHtml({
           kopSurat: activeKop,
@@ -424,10 +428,13 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
             },
             {
               komponen: "Pajak / potongan lainnya",
-              qty: "-",
+              qty: slipPphAmount > 0 ? `${rowTax.pphPct}%` : "-",
               pendapatan: 0,
-              potongan: 0,
-              keterangan: "-",
+              potongan: slipPphAmount,
+              keterangan:
+                slipPphAmount > 0
+                  ? `${rowTax.pphLabel} (${rowTax.pphPct}%)`
+                  : "-",
             },
           ],
           catatan: `Lokasi SNT: ${r.lokasi}`,
@@ -510,6 +517,8 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
             total: r.totalTransport,
           });
         }
+        const ttBruto = items.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
+        const ttTax = computeKwitansiTaxBreakdown(ttBruto, input.kwitansiTax);
         return renderMaleoTandaTerimaHtml({
           kopSurat: activeKop,
           profile,
@@ -521,6 +530,11 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl ?? null,
           diterimaOlehSignatureUrl: fasilSigUrl ?? null,
           catatan: `Lokasi SNT: ${r.lokasi}`,
+          pphLabel:
+            ttTax.showTaxBreakdown && ttTax.pphAmount > 0
+              ? `${ttTax.pphLabel} (${ttTax.pphPct}%)`
+              : undefined,
+          pphAmount: ttTax.showTaxBreakdown ? ttTax.pphAmount : 0,
         });
       })
     : [];
@@ -993,6 +1007,46 @@ function buildGenericEvidencePages(
   const includeDaftar = draft.includeDaftarTandaTerima ?? !includeInvoice;
   const includePph = Boolean(draft.includePphColumn);
   const pphPct = Number(draft.pphPct) || 0;
+  const kwtPpnPct =
+    draft.kwitansiPpnPct ??
+    (draft.kwitansiTaxMode === "WITH_TAX" ? Number(draft.ppnPct) || 0 : 0);
+  const kwtPpnBasis: KwitansiPpnBasis = draft.kwitansiPpnBasis || "EXCLUSIVE";
+  const kwtPphType: KwitansiPphType = draft.kwitansiPphType || "NONE";
+  const kwtPphPct = kwtPphType !== "NONE" ? Number(draft.kwitansiPphPct) || 0 : 0;
+  const kwtTaxMode: KwitansiTaxMode =
+    draft.kwitansiTaxMode ||
+    (kwtPpnPct > 0 || (kwtPphType !== "NONE" && kwtPphPct > 0) ? "WITH_TAX" : "NON_TAX");
+
+  const computeEffectivePph = (bruto: number): { amount: number; pct: number; label: string } => {
+    if (includePph && pphPct > 0) {
+      return {
+        amount: Math.round((bruto * pphPct) / 100),
+        pct: pphPct,
+        label: `PPh (${pphPct}%)`,
+      };
+    }
+    if (kwtTaxMode === "WITH_TAX" && kwtPphType !== "NONE" && kwtPphPct > 0) {
+      const bd = computeKwitansiTaxBreakdown(bruto, {
+        taxMode: kwtTaxMode,
+        ppnPct: kwtPpnPct,
+        ppnBasis: kwtPpnBasis,
+        pphType: kwtPphType,
+        pphPct: kwtPphPct,
+      });
+      if (bd.pphAmount > 0) {
+        return {
+          amount: bd.pphAmount,
+          pct: bd.pphPct,
+          label:
+            kwtPpnBasis === "INCLUSIVE" && kwtPpnPct > 0
+              ? `${bd.pphLabel} (${bd.pphPct}% × DPP)`
+              : `${bd.pphLabel} (${bd.pphPct}%)`,
+        };
+      }
+    }
+    return { amount: 0, pct: 0, label: "-" };
+  };
+
   const includeSignatures = draft.includeSignatures ?? true;
   const sigOpts = { fasilitators, profile, includeSignatures };
   const ketuaYayasanName =
@@ -1229,6 +1283,8 @@ function buildGenericEvidencePages(
               : `Lokasi SNT: ${group.lokasi}`
             : draft.catatan;
 
+          const groupBruto = group.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
+          const groupPph = computeEffectivePph(groupBruto);
           pages.push(
             renderMaleoTandaTerimaHtml({
               kopSurat: activeKop,
@@ -1251,6 +1307,8 @@ function buildGenericEvidencePages(
               dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
               diterimaOlehSignatureUrl: groupRecSigUrl,
               catatan: groupCatatan,
+              pphLabel: groupPph.amount > 0 ? groupPph.label : undefined,
+              pphAmount: groupPph.amount,
             })
           );
         }
@@ -1297,6 +1355,8 @@ function buildGenericEvidencePages(
         );
       }
     } else {
+      const ttBruto = draft.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
+      const ttPph = computeEffectivePph(ttBruto);
       pages.push(
         renderMaleoTandaTerimaHtml({
           kopSurat: activeKop,
@@ -1319,6 +1379,8 @@ function buildGenericEvidencePages(
           dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
           diterimaOlehSignatureUrl: firstRecipientSigUrl,
           catatan: draft.catatan,
+          pphLabel: ttPph.amount > 0 ? ttPph.label : undefined,
+          pphAmount: ttPph.amount,
         })
       );
     }
@@ -1516,7 +1578,7 @@ function buildGenericEvidencePages(
         it.penerima || draft.slipNamaPenerima || draft.signerName
       );
       const bruto = Number(it.nominal) || 0;
-      const pphRow = includePph ? Math.round((bruto * pphPct) / 100) : 0;
+      const slipPph = computeEffectivePph(bruto);
       const normalizedRab = String(draft.rabCode || "")
         .trim()
         .toLowerCase()
@@ -1573,10 +1635,10 @@ function buildGenericEvidencePages(
             },
             {
               komponen: "Pajak / potongan lainnya",
-              qty: includePph && pphPct > 0 ? `${pphPct}%` : "-",
+              qty: slipPph.amount > 0 ? `${slipPph.pct}%` : "-",
               pendapatan: 0,
-              potongan: pphRow,
-              keterangan: includePph && pphPct > 0 ? `PPh ${pphPct}%` : "-",
+              potongan: slipPph.amount,
+              keterangan: slipPph.amount > 0 ? slipPph.label : "-",
             },
           ],
           catatan: draft.catatan || it.lokasi || "-",
@@ -1600,16 +1662,6 @@ function buildGenericEvidencePages(
   }
 
   if (emitKwitansi) {
-    const kwtPpnPct =
-      draft.kwitansiPpnPct ??
-      (draft.kwitansiTaxMode === "WITH_TAX" ? Number(draft.ppnPct) || 0 : 0);
-    const kwtPpnBasis: KwitansiPpnBasis = draft.kwitansiPpnBasis || "EXCLUSIVE";
-    const kwtPphType: KwitansiPphType = draft.kwitansiPphType || "NONE";
-    const kwtPphPct = kwtPphType !== "NONE" ? Number(draft.kwitansiPphPct) || 0 : 0;
-    const kwtTaxMode: KwitansiTaxMode =
-      draft.kwitansiTaxMode ||
-      (kwtPpnPct > 0 || (kwtPphType !== "NONE" && kwtPphPct > 0) ? "WITH_TAX" : "NON_TAX");
-
     const isSewaRumahPos = draft.rabCode.trim().toLowerCase() === "3b";
 
     if ((isPindahFasilPos || isKompetisiFasilPos) && draft.items.length > 0 && !(includeInvoice && !includeDaftar)) {
@@ -1640,6 +1692,8 @@ function buildGenericEvidencePages(
           : draft.catatan;
 
         if (emitPairedTandaTerima) {
+          const pairedBruto = group.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
+          const pairedPph = computeEffectivePph(pairedBruto);
           pages.push(
             renderMaleoTandaTerimaHtml({
               kopSurat: activeKop,
@@ -1662,6 +1716,8 @@ function buildGenericEvidencePages(
               dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
               diterimaOlehSignatureUrl: recSigUrl,
               catatan: groupCatatan,
+              pphLabel: pairedPph.amount > 0 ? pairedPph.label : undefined,
+              pphAmount: pairedPph.amount,
             })
           );
         }

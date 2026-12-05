@@ -491,10 +491,10 @@ export type MonthlyPrintFilter =
   | "SPLIT_EACH_MONTH";
 
 export const SNT_HONOR_MONTH_OPTIONS = [
-  { key: "2026-09", label: "September 2026", short: "Sep 2026", roman: "IX", defaultDate: "2026-09-30", defaultDue: "2026-10-14", seq: "001", defaultBulanFraction: 1 },
-  { key: "2026-10", label: "Oktober 2026", short: "Okt 2026", roman: "X", defaultDate: "2026-10-31", defaultDue: "2026-11-14", seq: "002", defaultBulanFraction: 1 },
-  { key: "2026-11", label: "November 2026", short: "Nov 2026", roman: "XI", defaultDate: "2026-11-30", defaultDue: "2026-12-14", seq: "003", defaultBulanFraction: 1 },
-  { key: "2026-12", label: "Desember 2026", short: "Des 2026", roman: "XII", defaultDate: "2026-12-20", defaultDue: "2026-12-30", seq: "004", defaultBulanFraction: 0.5 },
+  { key: "2026-09", label: "September 2026", short: "Sep 2026", roman: "IX", defaultDate: "2026-09-30", bkuPayDate: "2026-10-09", defaultDue: "2026-10-14", seq: "001", defaultBulanFraction: 1 },
+  { key: "2026-10", label: "Oktober 2026", short: "Okt 2026", roman: "X", defaultDate: "2026-10-31", bkuPayDate: "2026-10-30", defaultDue: "2026-11-14", seq: "002", defaultBulanFraction: 1 },
+  { key: "2026-11", label: "November 2026", short: "Nov 2026", roman: "XI", defaultDate: "2026-11-30", bkuPayDate: "2026-11-30", defaultDue: "2026-12-14", seq: "003", defaultBulanFraction: 1 },
+  { key: "2026-12", label: "Desember 2026", short: "Des 2026", roman: "XII", defaultDate: "2026-12-20", bkuPayDate: "2026-12-05", defaultDue: "2026-12-30", seq: "004", defaultBulanFraction: 0.5 },
 ] as const;
 
 export interface GenericEvidenceDraft {
@@ -1158,18 +1158,39 @@ export function buildDraftFromDriveMockupPreset(
   };
 }
 
+function mapIndonesianMonthWordToKey(word?: string | null): string | null {
+  const w = String(word || "").trim().toLowerCase();
+  if (w === "september" || w === "sep") return "2026-09";
+  if (w === "oktober" || w === "okt") return "2026-10";
+  if (w === "november" || w === "nov") return "2026-11";
+  if (w === "desember" || w === "des") return "2026-12";
+  return null;
+}
+
 /**
- * Mendeteksi bulan (2026-09 s.d. 2026-12) dari tanggal atau uraian item.
+ * Mendeteksi bulan aktivitas (2026-09 s.d. 2026-12) dari uraian eksplisit (mis. "bulan September 2026"
+ * atau "Laporan Bulanan ke-1 (September)" walau dibayar di awal bulan berikutnya seperti 2026-10-09),
+ * lalu jatuh ke bulan pada tanggal item apabila uraian tidak menyebut bulan aktivitas tunggal.
  */
 export function detectItemMonthKey(
   item: Pick<EvidenceLineItem, "tanggal" | "uraian">
 ): string | null {
+  const u = (item.uraian || "").toLowerCase();
+  const explicitMonthMatch =
+    u.match(/\b(?:bulan|periode)\s+(september|oktober|november|desember)\b/i) ||
+    u.match(/\(\s*(september|oktober|november|desember)(?:\s+20\d{2})?\s*\)/i) ||
+    u.match(/\b(september|oktober|november|desember)\s+20\d{2}\b/i);
+  if (explicitMonthMatch) {
+    const key = mapIndonesianMonthWordToKey(explicitMonthMatch[1]);
+    if (key) return key;
+  }
+
   const t = (item.tanggal || "").trim();
   if (/^\d{4}-\d{2}/.test(t)) {
     const ym = t.slice(0, 7);
     if (SNT_HONOR_MONTH_OPTIONS.some((m) => m.key === ym)) return ym;
   }
-  const u = (item.uraian || "").toLowerCase();
+
   if (u.includes("september") || /\bsep\b/.test(u)) return "2026-09";
   if (u.includes("oktober") || /\bokt\b/.test(u)) return "2026-10";
   if (u.includes("november") || /\bnov\b/.test(u)) return "2026-11";
@@ -2041,6 +2062,7 @@ export function matchGenericSpjRecordedExpenses<
 >(
   pelaporanList: T[],
   options: {
+    rowId?: string;
     description: string;
     amount: number;
     lokasi?: string;
@@ -2050,6 +2072,12 @@ export function matchGenericSpjRecordedExpenses<
 ): { matches: T[]; coveredByFullPosSpj: boolean } {
   if (!pelaporanList || pelaporanList.length === 0) {
     return { matches: [], coveredByFullPosSpj: false };
+  }
+
+  if (options.rowId && options.rowId.startsWith("db-")) {
+    const expId = options.rowId.slice(3);
+    const byId = pelaporanList.filter((e) => e.id === expId);
+    if (byId.length > 0) return { matches: byId, coveredByFullPosSpj: false };
   }
 
   const descNorm = (options.description || "").trim().toLowerCase().replace(/\s+/g, " ");

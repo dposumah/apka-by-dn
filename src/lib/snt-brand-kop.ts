@@ -381,6 +381,159 @@ export function computeKwitansiTaxBreakdown(
   };
 }
 
+export interface MaleoBkuTaxRule {
+  taxable: boolean;
+  rabCode: string;
+  taxMode: KwitansiTaxMode;
+  ppnPct: number;
+  ppnBasis: KwitansiPpnBasis;
+  pphType: KwitansiPphType;
+  pphPct: number;
+  pphLabel: string;
+  taxNote: string;
+  golongan: string;
+  bruto: number;
+  dpp: number;
+  pph21: number;
+  pph23: number;
+  totalTax: number;
+  netAmount: number;
+}
+
+/**
+ * Tarif pemotongan pajak resmi sesuai BKU Utama Yayasan Maleo Talenta Cendekia
+ * (Sheet "Petunjuk & Asumsi" baris R21–R26):
+ * - A.3 (Korwil), B.4a (Pelatihan In/On Boarding), B.6a (Pembinaan Kompetisi): PPh 21 Bukan Pegawai 2,5% × bruto
+ * - A.4 (Fasilitator), A.5 (Tenaga Administrasi): PPh 21 Pegawai Tidak Tetap TER A 0,5% × bruto
+ * - B.1a, B.1b, B.1c (Laporan — Percetakan non-PKP): PPh 23 2% × bruto
+ * - B.4b (Sertifikasi STEM.org — PKP): PPh 23 2% × DPP (bruto × 100/111)
+ * - Pos lainnya (B.2a/2b/2c, B.3a/3b, B.4c, B.6b, B.7a, B.7c): 0% (tidak dipotong)
+ */
+export function resolveMaleoBkuTaxRule(
+  rabCode: string | null | undefined,
+  rawBruto: number
+): MaleoBkuTaxRule {
+  const code = String(rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  const bruto = Math.max(0, Math.round(Number(rawBruto) || 0));
+
+  if (code === "3" || code === "4a" || code === "6a") {
+    const pph21 = Math.round((bruto * 2.5) / 100);
+    const taxNote =
+      code === "3"
+        ? "PPh 21 Bukan Pegawai (2,5%)"
+        : code === "4a"
+          ? "PPh 21 Bukan Pegawai Narasumber (2,5%)"
+          : "PPh 21 Bukan Pegawai Pembinaan (2,5%)";
+    return {
+      taxable: true,
+      rabCode: code,
+      taxMode: "WITH_TAX",
+      ppnPct: 0,
+      ppnBasis: "EXCLUSIVE",
+      pphType: "PPH21",
+      pphPct: 2.5,
+      pphLabel: "PPh 21",
+      taxNote,
+      golongan: "Bukan Pegawai (2,5%)",
+      bruto,
+      dpp: bruto,
+      pph21,
+      pph23: 0,
+      totalTax: pph21,
+      netAmount: Math.max(0, bruto - pph21),
+    };
+  }
+
+  if (code === "4" || code === "5") {
+    const pph21 = Math.round((bruto * 0.5) / 100);
+    return {
+      taxable: true,
+      rabCode: code,
+      taxMode: "WITH_TAX",
+      ppnPct: 0,
+      ppnBasis: "EXCLUSIVE",
+      pphType: "PPH21",
+      pphPct: 0.5,
+      pphLabel: "PPh 21",
+      taxNote: "PPh 21 Pegawai Tidak Tetap TER A (0,5%)",
+      golongan: "TER A (0,5%)",
+      bruto,
+      dpp: bruto,
+      pph21,
+      pph23: 0,
+      totalTax: pph21,
+      netAmount: Math.max(0, bruto - pph21),
+    };
+  }
+
+  if (code === "1a" || code === "1b" || code === "1c") {
+    const pph23 = Math.round((bruto * 2) / 100);
+    return {
+      taxable: true,
+      rabCode: code,
+      taxMode: "WITH_TAX",
+      ppnPct: 0,
+      ppnBasis: "EXCLUSIVE",
+      pphType: "PPH23",
+      pphPct: 2,
+      pphLabel: "PPh 23",
+      taxNote: "PPh 23 Jasa Percetakan non-PKP (2%)",
+      golongan: "Non-PKP (2%)",
+      bruto,
+      dpp: bruto,
+      pph21: 0,
+      pph23,
+      totalTax: pph23,
+      netAmount: Math.max(0, bruto - pph23),
+    };
+  }
+
+  if (code === "4b") {
+    const dpp = Math.round(bruto / 1.11);
+    const pph23 = Math.round((dpp * 2) / 100);
+    return {
+      taxable: true,
+      rabCode: code,
+      taxMode: "WITH_TAX",
+      ppnPct: 11,
+      ppnBasis: "INCLUSIVE",
+      pphType: "PPH23",
+      pphPct: 2,
+      pphLabel: "PPh 23",
+      taxNote: "PPh 23 PKP (2% × DPP 100/111)",
+      golongan: "PKP (2% DPP)",
+      bruto,
+      dpp,
+      pph21: 0,
+      pph23,
+      totalTax: pph23,
+      netAmount: Math.max(0, bruto - pph23),
+    };
+  }
+
+  return {
+    taxable: false,
+    rabCode: code,
+    taxMode: "NON_TAX",
+    ppnPct: 0,
+    ppnBasis: "EXCLUSIVE",
+    pphType: "NONE",
+    pphPct: 0,
+    pphLabel: "Tanpa PPh",
+    taxNote: "Tidak dipotong pajak",
+    golongan: "-",
+    bruto,
+    dpp: bruto,
+    pph21: 0,
+    pph23: 0,
+    totalTax: 0,
+    netAmount: bruto,
+  };
+}
+
 function resolveAssetUrlWithOrigin(url?: string | null, originPrefix = ""): string {
   const clean = (url || "").trim();
   if (!clean) return "";
@@ -776,6 +929,8 @@ export interface MaleoTandaTerimaInput {
   dibayarkanOlehSignatureUrl?: string | null;
   diterimaOlehSignatureUrl?: string | null;
   catatan?: string;
+  pphLabel?: string;
+  pphAmount?: number;
 }
 
 /**
@@ -786,6 +941,9 @@ export function renderMaleoTandaTerimaHtml(params: MaleoTandaTerimaInput): strin
   const theme = resolveBrandKopTheme(params.kopSurat, params.profile);
   const primary = params.kopSurat === "maleo" ? "#00ADB5" : theme.primaryColor;
   const grandTotal = params.items.reduce((s, it) => s + (Number(it.total) || 0), 0);
+  const pphAmount = Math.max(0, Math.round(Number(params.pphAmount) || 0));
+  const netTotal = Math.max(0, grandTotal - pphAmount);
+  const hasPph = pphAmount > 0;
   const minRows = Math.max(params.items.length, 4);
   const defaultRecipient = params.diterimaOleh || params.kepadaYth;
   const rowsHtml = Array.from({ length: minRows }, (_, idx) => {
@@ -802,6 +960,30 @@ export function renderMaleoTandaTerimaHtml(params: MaleoTandaTerimaInput): strin
       </tr>
     `;
   }).join("");
+
+  const totalSummaryHtml = hasPph
+    ? `
+          <tr style="background:#f8fafc;">
+            <td colspan="2" style="border:1px solid #cbd5e1; padding:7px 10px; text-align:right; font-weight:700;">Subtotal (Bruto)</td>
+            <td style="border:1px solid #cbd5e1; padding:7px 10px; text-align:right; font-weight:700; white-space:nowrap;">${esc(formatCurrency(grandTotal))}</td>
+          </tr>
+          <tr style="background:#fff5f5;">
+            <td colspan="2" style="border:1px solid #cbd5e1; padding:7px 10px; text-align:right; font-weight:700; color:#b91c1c;">Potongan ${esc(params.pphLabel || "PPh")}</td>
+            <td style="border:1px solid #cbd5e1; padding:7px 10px; text-align:right; font-weight:700; color:#b91c1c; white-space:nowrap;">- ${esc(formatCurrency(pphAmount))}</td>
+          </tr>
+          <tr style="background:#f0fdfa;">
+            <td colspan="2" style="border:1px solid #cbd5e1; padding:8px 10px; text-align:right; font-weight:800;">Total Diterima Bersih</td>
+            <td style="border:1px solid #cbd5e1; padding:8px 10px; text-align:right; font-weight:800; color:#0f766e; white-space:nowrap;">${esc(formatCurrency(netTotal))}</td>
+          </tr>
+        `
+    : `
+          <tr style="background:#f0fdfa;">
+            <td colspan="2" style="border:1px solid #cbd5e1; padding:8px 10px; text-align:right; font-weight:800;">Total</td>
+            <td style="border:1px solid #cbd5e1; padding:8px 10px; text-align:right; font-weight:800; color:#0f766e; white-space:nowrap;">${esc(formatCurrency(grandTotal))}</td>
+          </tr>
+        `;
+
+  const terbilangValue = hasPph ? netTotal : grandTotal;
 
   return `
     <div style="background:#fff; padding:22px 26px; max-width:820px; margin:0 auto; box-sizing:border-box; font-family:'Open Sans','Segoe UI',Arial,sans-serif; color:#0f172a; page-break-inside:avoid;">
@@ -833,15 +1015,12 @@ export function renderMaleoTandaTerimaHtml(params: MaleoTandaTerimaInput): strin
         </thead>
         <tbody>
           ${rowsHtml}
-          <tr style="background:#f0fdfa;">
-            <td colspan="2" style="border:1px solid #cbd5e1; padding:8px 10px; text-align:right; font-weight:800;">Total</td>
-            <td style="border:1px solid #cbd5e1; padding:8px 10px; text-align:right; font-weight:800; color:#0f766e; white-space:nowrap;">${esc(formatCurrency(grandTotal))}</td>
-          </tr>
+          ${totalSummaryHtml}
         </tbody>
       </table>
 
       <div style="margin-top:8px; font-size:11px; color:#334155;">
-        Terbilang: <em style="font-weight:600; color:#0f766e;"># ${esc(grandTotal > 0 ? terbilangRupiah(grandTotal) : "-")} #</em>
+        Terbilang: <em style="font-weight:600; color:#0f766e;"># ${esc(terbilangValue > 0 ? terbilangRupiah(terbilangValue) : "-")} #</em>
       </div>
       ${params.catatan ? `<div style="margin-top:6px; font-size:10.5px; color:#475569;">Catatan: ${esc(params.catatan)}</div>` : ""}
 

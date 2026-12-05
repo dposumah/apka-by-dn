@@ -1,5 +1,9 @@
 import { getExpenseReceiptUrls, normalizeReceiptUrlList } from "./expense-receipts";
-import { computeKwitansiTaxBreakdown, KwitansiTaxConfig } from "./snt-brand-kop";
+import {
+  computeKwitansiTaxBreakdown,
+  KwitansiTaxConfig,
+  resolveMaleoBkuTaxRule,
+} from "./snt-brand-kop";
 import { RAB_POS_CATALOG, isWilayah2ExclusiveRabCode } from "./snt-rab-pos-catalog";
 import { extractRecipientFromUraian, formatBkuAlignedUraian } from "./snt-rab-scope";
 import {
@@ -143,6 +147,8 @@ export interface SwakelolaReportConfig {
   bkuVersion?: SwakelolaBkuVersionMode;
   bkuTaxMode?: SwakelolaBkuTaxMode;
   realisasiTaxMode?: SwakelolaBkuTaxMode;
+  /** Otomatis terapkan tarif pemotongan pajak resmi BKU Utama Yayasan Maleo (PPh 21 & PPh 23) untuk transaksi yang belum punya override manual. */
+  autoApplyMaleoBkuTax?: boolean;
   termin1Percent: number;
   termin2Percent: number;
   customPaguTotal?: number; // 0/undefined => auto dari RAB resmi A+B
@@ -351,6 +357,7 @@ export function getDefaultSwakelolaConfig(
     bkuVersion: "WILAYAH_2",
     bkuTaxMode: "WITH_TAX",
     realisasiTaxMode: "WITH_TAX",
+    autoApplyMaleoBkuTax: false,
     termin1Percent: profile?.termin1Persen || 70,
     termin2Percent: profile?.termin2Persen || 30,
     customPaguTotal: profile?.customPaguKontrak || 0,
@@ -639,6 +646,90 @@ export function formatSwakelolaBkuDescription(
  * antar bulan, baris belanja RAB, baris otomatis potong/setor pajak (PJK P / PJK S),
  * entri manual non-RAB, dan Berita Acara Penutupan Kas akhir bulan.
  */
+/**
+ * Membangun entri pajak otomatis sesuai aturan BKU Utama Yayasan Maleo Talenta Cendekia
+ * (Sheet "Petunjuk & Asumsi" R21–R26):
+ * - A.3, B.4a, B.6a : PPh 21 Bukan Pegawai 2,5%
+ * - A.4, A.5        : PPh 21 Pegawai Tidak Tetap TER A 0,5%
+ * - B.1a/1b/1c      : PPh 23 Jasa Percetakan non-PKP 2%
+ * - B.4b            : PPh 23 PKP 2% × DPP (100/111)
+ * - Jadwal setor R26: Masa 2026-09 disetor 2026-10-14, Masa 2026-10 disetor 2026-11-13,
+ *   Masa 2026-11 & 2026-12 belum disetor per penutupan 5 Des 2026.
+ */
+export function buildMaleoBkuAutoTaxEntry(
+  exp: Pick<NormalizedSwakelolaExpense, "rabCode" | "amount" | "monthKey" | "date">
+): SwakelolaTaxEntry | undefined {
+  const rule = resolveMaleoBkuTaxRule(exp.rabCode, exp.amount);
+  if (!rule.taxable || rule.totalTax <= 0) return undefined;
+
+  const monthKey = exp.monthKey || (exp.date ? exp.date.slice(0, 7) : "");
+  let sudahDisetor = false;
+  let tanggalSetor: string | undefined;
+  let noBuktiSetor: string | undefined;
+
+  if (monthKey === "2026-09") {
+    sudahDisetor = true;
+    tanggalSetor = "2026-10-14";
+    noBuktiSetor = "PJK-S/IX";
+  } else if (monthKey === "2026-10") {
+    sudahDisetor = true;
+    tanggalSetor = "2026-11-13";
+    noBuktiSetor = "PJK-S/X";
+  }
+
+  return {
+    golongan: rule.golongan,
+    ppn: 0,
+    pph21: rule.pph21,
+    pph22: 0,
+    pph23: rule.pph23,
+    sspb: 0,
+    sudahDisetor,
+    tanggalSetor,
+    noBuktiSetor,
+  };
+}
+
+/**
+ * Mengembalikan entri pajak efektif untuk satu transaksi BKU/Realisasi/Rekap Pajak:
+ * 1) Menggunakan override manual `config.taxByExpenseId[exp.id]` bila sudah tersimpan;
+ * 2) Bila `config.autoApplyMaleoBkuTax` aktif, menghitung otomatis sesuai tarif resmi BKU Utama.
+ */
+export function resolveEffectiveSwakelolaTaxEntry(
+  exp: Pick<NormalizedSwakelolaExpense, "id" | "rabCode" | "amount" | "monthKey" | "date">,
+  config: SwakelolaReportConfig
+): SwakelolaTaxEntry | undefined {
+  if (Object.prototype.hasOwnProperty.call(config.taxByExpenseId, exp.id)) {
+    return config.taxByExpenseId[exp.id];
+  }
+  if (!config.autoApplyMaleoBkuTax) return undefined;
+  return buildMaleoBkuAutoTaxEntry(exp);
+}
+
+/**
+ * Membangun peta `taxByExpenseId` lengkap untuk seluruh transaksi yang kena pajak
+ * sesuai aturan BKU Utama (mempertahankan override yang sudah ada bila `overwriteExisting` false).
+ */
+export function buildMaleoBkuTaxMapForExpenses(
+  expenses: NormalizedSwakelolaExpense[],
+  existingTaxMap: Record<string, SwakelolaTaxEntry> = {},
+  overwriteExisting = false
+): Record<string, SwakelolaTaxEntry> {
+  const next: Record<string, SwakelolaTaxEntry> = { ...existingTaxMap };
+  for (const exp of expenses) {
+    if (!overwriteExisting && Object.prototype.hasOwnProperty.call(next, exp.id)) {
+      continue;
+    }
+    const autoEntry = buildMaleoBkuAutoTaxEntry(exp);
+    if (autoEntry) {
+      next[exp.id] = autoEntry;
+    } else if (overwriteExisting) {
+      delete next[exp.id];
+    }
+  }
+  return next;
+}
+
 export function buildSwakelolaBkuMonths(
   expenses: NormalizedSwakelolaExpense[],
   config: SwakelolaReportConfig,
@@ -657,6 +748,17 @@ export function buildSwakelolaBkuMonths(
   let cumulativeUnpaidTax = 0;
   let cumulativeBankInterest = 0;
   let bkuVoucherSeq = 0;
+
+  const activeMonthKeys = new Set(months.map((m) => m.key));
+  type DeferredTaxSetorItem = {
+    exp: NormalizedSwakelolaExpense;
+    tax: SwakelolaTaxEntry;
+    totalTax: number;
+    taxLabel: string;
+    taxNameSuffix: string;
+    tanggalSetor: string;
+  };
+  const deferredTaxSetorByMonth = new Map<string, DeferredTaxSetorItem[]>();
 
   for (let mIdx = 0; mIdx < months.length; mIdx++) {
     const month = months[mIdx];
@@ -677,9 +779,10 @@ export function buildSwakelolaBkuMonths(
       });
     }
 
-    // Gabungkan mutasi manual BKU bulan ini & belanja RAB bulan ini lalu urutkan berdasarkan tanggal
+    // Gabungkan mutasi manual BKU bulan ini, setor pajak masa lalu yang jatuh di bulan ini, & belanja RAB bulan ini
     type PendingEvent =
       | { sortDate: string; order: number; kind: "MANUAL"; item: SwakelolaManualBkuEntry }
+      | { sortDate: string; order: number; kind: "DEFERRED_TAX_SETOR"; item: DeferredTaxSetorItem }
       | { sortDate: string; order: number; kind: "EXPENSE"; item: NormalizedSwakelolaExpense };
 
     const events: PendingEvent[] = [];
@@ -695,6 +798,15 @@ export function buildSwakelolaBkuMonths(
         order,
         kind: "MANUAL",
         item: mEntry,
+      });
+    }
+
+    for (const dItem of deferredTaxSetorByMonth.get(month.key) || []) {
+      events.push({
+        sortDate: dItem.tanggalSetor,
+        order: 1.5,
+        kind: "DEFERRED_TAX_SETOR",
+        item: dItem,
       });
     }
 
@@ -756,6 +868,30 @@ export function buildSwakelolaBkuMonths(
           driveLinks: manualDriveLinks.length > 0 ? manualDriveLinks : undefined,
           excelTag: manualTagMap[it.kind] || "MANUAL",
         });
+      } else if (ev.kind === "DEFERRED_TAX_SETOR") {
+        const d = ev.item;
+        saldo = saldo - d.totalTax;
+        cumulativeUnpaidTax = Math.max(0, cumulativeUnpaidTax - d.totalTax);
+        const pjksRowKey = `pjks:${d.exp.id}`;
+        const pjksDriveLinks = sanitizeSwakelolaDriveLinks(
+          config.driveLinksByRowKey?.[pjksRowKey]
+        );
+        rows.push({
+          id: `pjks-${d.exp.id}`,
+          tanggal: d.tanggalSetor,
+          noBukti: d.tax.noBuktiSetor?.trim() || "PJK S",
+          uraian: `Setor ${d.taxLabel} (${d.exp.noBukti !== "-" ? d.exp.noBukti : d.exp.rabDisplayCode})${d.taxNameSuffix}`,
+          debit: 0,
+          kredit: d.totalTax,
+          saldo,
+          rowKind: "PAJAK_SETOR",
+          sourceExpenseId: d.exp.id,
+          rabDisplayCode: d.exp.rabDisplayCode,
+          linkRowKey: pjksRowKey,
+          driveLinks: pjksDriveLinks.length > 0 ? pjksDriveLinks : undefined,
+          excelTag: "SETOR PAJAK",
+          excelNote: d.tax.noBuktiSetor?.trim() ? `NTPN: ${d.tax.noBuktiSetor.trim()}` : "Disetor",
+        });
       } else {
         const exp = ev.item;
         const kredit = Math.max(0, Number(exp.amount) || 0);
@@ -789,7 +925,7 @@ export function buildSwakelolaBkuMonths(
           excelTag: "BELANJA",
         });
 
-        const tax = config.taxByExpenseId[exp.id];
+        const tax = resolveEffectiveSwakelolaTaxEntry(exp, config);
         const totalTax = sumTaxEntry(tax);
         if (includeTaxInBku && tax && totalTax > 0) {
           // Potong Pajak masuk di sisi Debit (PJK P) persis Format Buku Kas Umum.xlsx
@@ -831,28 +967,43 @@ export function buildSwakelolaBkuMonths(
           });
 
           if (tax.sudahDisetor) {
-            saldo = saldo - totalTax;
-            cumulativeUnpaidTax = Math.max(0, cumulativeUnpaidTax - totalTax);
-            const pjksRowKey = `pjks:${exp.id}`;
-            const pjksDriveLinks = sanitizeSwakelolaDriveLinks(
-              config.driveLinksByRowKey?.[pjksRowKey]
-            );
-            rows.push({
-              id: `pjks-${exp.id}`,
-              tanggal: tax.tanggalSetor || exp.date,
-              noBukti: tax.noBuktiSetor?.trim() || "PJK S",
-              uraian: `Setor ${taxLabel} (${exp.noBukti !== "-" ? exp.noBukti : exp.rabDisplayCode})${taxNameSuffix}`,
-              debit: 0,
-              kredit: totalTax,
-              saldo,
-              rowKind: "PAJAK_SETOR",
-              sourceExpenseId: exp.id,
-              rabDisplayCode: exp.rabDisplayCode,
-              linkRowKey: pjksRowKey,
-              driveLinks: pjksDriveLinks.length > 0 ? pjksDriveLinks : undefined,
-              excelTag: "SETOR PAJAK",
-              excelNote: tax.noBuktiSetor?.trim() ? `NTPN: ${tax.noBuktiSetor.trim()}` : "Disetor",
-            });
+            const setorDate = tax.tanggalSetor?.trim() || exp.date;
+            const setorMonthKey = /^\d{4}-\d{2}/.test(setorDate) ? setorDate.slice(0, 7) : month.key;
+            if (setorMonthKey > month.key && activeMonthKeys.has(setorMonthKey)) {
+              const bucket = deferredTaxSetorByMonth.get(setorMonthKey) || [];
+              bucket.push({
+                exp,
+                tax,
+                totalTax,
+                taxLabel,
+                taxNameSuffix,
+                tanggalSetor: setorDate,
+              });
+              deferredTaxSetorByMonth.set(setorMonthKey, bucket);
+            } else {
+              saldo = saldo - totalTax;
+              cumulativeUnpaidTax = Math.max(0, cumulativeUnpaidTax - totalTax);
+              const pjksRowKey = `pjks:${exp.id}`;
+              const pjksDriveLinks = sanitizeSwakelolaDriveLinks(
+                config.driveLinksByRowKey?.[pjksRowKey]
+              );
+              rows.push({
+                id: `pjks-${exp.id}`,
+                tanggal: setorDate,
+                noBukti: tax.noBuktiSetor?.trim() || "PJK S",
+                uraian: `Setor ${taxLabel} (${exp.noBukti !== "-" ? exp.noBukti : exp.rabDisplayCode})${taxNameSuffix}`,
+                debit: 0,
+                kredit: totalTax,
+                saldo,
+                rowKind: "PAJAK_SETOR",
+                sourceExpenseId: exp.id,
+                rabDisplayCode: exp.rabDisplayCode,
+                linkRowKey: pjksRowKey,
+                driveLinks: pjksDriveLinks.length > 0 ? pjksDriveLinks : undefined,
+                excelTag: "SETOR PAJAK",
+                excelNote: tax.noBuktiSetor?.trim() ? `NTPN: ${tax.noBuktiSetor.trim()}` : "Disetor",
+              });
+            }
           }
         }
       }
@@ -988,7 +1139,8 @@ export function buildSwakelolaRealisasiBundle(
         if (exp.receiptUrls.length > 0) {
           posReceipts.push(...exp.receiptUrls);
         }
-        const pph21 = Number(config.taxByExpenseId[exp.id]?.pph21) || 0;
+        const effTax = resolveEffectiveSwakelolaTaxEntry(exp, config);
+        const pph21 = Number(effTax?.pph21) || 0;
         if (pph21 > 0) {
           byMonthPph21[exp.monthKey] += pph21;
           totalByMonthPph21[exp.monthKey] += pph21;
@@ -1127,7 +1279,7 @@ export function buildSwakelolaRekapPajak(
 
   for (const exp of scopedExpenses) {
     if (!matchesPeriod(exp.monthKey)) continue;
-    const t = config.taxByExpenseId[exp.id];
+    const t = resolveEffectiveSwakelolaTaxEntry(exp, config);
     const jumlahPajak = sumTaxEntry(t);
     if (!includeZeroTaxExpenses && jumlahPajak <= 0) continue;
 

@@ -2,7 +2,7 @@
 import { useToast } from '@/components/ui/toast';
 import { useModal } from '@/components/modal-provider';
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -76,7 +76,7 @@ import {
 } from "@/lib/snt-report-pdf";
 import { formatBkuPdfTitle } from "@/lib/snt-rab-scope";
 import { generateAndAttachEvidencePdf } from "@/lib/snt-pdf-evidence-upload";
-import type { KwitansiTaxConfig } from "@/lib/snt-brand-kop";
+import { resolveMaleoBkuTaxRule, type KwitansiTaxConfig } from "@/lib/snt-brand-kop";
 import { KwitansiTaxControls } from "@/components/snt/KwitansiTaxControls";
 
 const AUDIT_MONTH_FILTER_OPTIONS = [
@@ -130,24 +130,14 @@ export function KwitansiAuditTab({
   const { notify } = useToast();
   const { confirm } = useModal();
   const router = useRouter();
-  const [kwitansiRange, setKwitansiRange] = useState<KwitansiBookingRange>(
-    initialKwitansiRange || DEFAULT_KWITANSI_BOOKING_RANGE
-  );
-  const [serverUsageOverride, setServerUsageOverride] = useState<KwitansiRangeUsage | null>(
-    initialKwitansiUsage || null
-  );
+  const [savedKwitansiRange, setKwitansiRange] = useState<KwitansiBookingRange | null>(null);
+  const [savedUsageOverride, setServerUsageOverride] = useState<KwitansiRangeUsage | null>(null);
+  const kwitansiRange = savedKwitansiRange || initialKwitansiRange || DEFAULT_KWITANSI_BOOKING_RANGE;
+  const serverUsageOverride = savedUsageOverride || initialKwitansiUsage || null;
   const [savedSlipRange, setSavedSlipRange] = useState<KwitansiBookingRange | null>(null);
   const [savedSlipUsage, setSavedSlipUsage] = useState<KwitansiRangeUsage | null>(null);
   const slipRange = savedSlipRange || initialSlipRange || DEFAULT_SLIP_HONORARIUM_RANGE;
   const serverSlipUsageOverride = savedSlipUsage || initialSlipUsage || null;
-
-  useEffect(() => {
-    if (initialKwitansiRange) setKwitansiRange(initialKwitansiRange);
-  }, [initialKwitansiRange]);
-
-  useEffect(() => {
-    if (initialKwitansiUsage) setServerUsageOverride(initialKwitansiUsage);
-  }, [initialKwitansiUsage]);
   const [onlyOfficialRab, setOnlyOfficialRab] = useState(true);
   const [viewMode, setViewMode] = useState<"AUDIT" | "REGISTER">("AUDIT");
   const [typeFilter, setTypeFilter] = useState<"ALL" | "REAL" | "PELAPORAN">("ALL");
@@ -161,6 +151,7 @@ export function KwitansiAuditTab({
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkIncludeReceipts, setBulkIncludeReceipts] = useState(true);
+  const [useBkuDefaultTax, setUseBkuDefaultTax] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatingSingleId, setGeneratingSingleId] = useState<string | null>(null);
   const [generatingInvId, setGeneratingInvId] = useState<string | null>(null);
@@ -452,6 +443,7 @@ export function KwitansiAuditTab({
       includeReceipts,
       profile,
       kwitansiTax,
+      useBkuDefaultTax,
       monthLabel,
     });
     const w = window.open("", "_blank");
@@ -482,6 +474,7 @@ export function KwitansiAuditTab({
         includeReceipts: false,
         profile,
         kwitansiTax,
+        useBkuDefaultTax,
       });
       const fileNameBase = formatBkuPdfTitle({
         uraian: item.perihal,
@@ -537,6 +530,7 @@ export function KwitansiAuditTab({
           includeReceipts: false,
           profile,
           kwitansiTax,
+          useBkuDefaultTax,
         });
         const fileNameBase = formatBkuPdfTitle({
           uraian: item.perihal,
@@ -588,6 +582,19 @@ export function KwitansiAuditTab({
     const entityCode = row.kwitansiEntityCode
       ? normalizeEntityCode(row.kwitansiEntityCode)
       : resolveEntityCodeFromOwner(defaultOwner);
+
+    const bkuRule = useBkuDefaultTax
+      ? resolveMaleoBkuTaxRule(row.rabCode, row.amount)
+      : null;
+    if (bkuRule) {
+      setKwitansiTax({
+        taxMode: bkuRule.taxMode,
+        ppnPct: bkuRule.ppnPct,
+        ppnBasis: bkuRule.ppnBasis,
+        pphType: bkuRule.pphType,
+        pphPct: bkuRule.pphPct,
+      });
+    }
 
     setPdfModal({
       expenseId: row.expenseId,
@@ -1386,14 +1393,24 @@ export function KwitansiAuditTab({
                   </button>
                 ))}
               </div>
-              <label className="flex items-center gap-2 text-xs font-medium text-blue-900 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={bulkIncludeReceipts}
-                  onChange={(e) => setBulkIncludeReceipts(e.target.checked)}
-                />
-                <span>Sertakan lampiran bukti saat cetak masal</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-xs font-medium text-blue-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useBkuDefaultTax}
+                    onChange={(e) => setUseBkuDefaultTax(e.target.checked)}
+                  />
+                  <span>Tarif pajak resmi BKU Utama per Pos RAB (otomatis)</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium text-blue-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkIncludeReceipts}
+                    onChange={(e) => setBulkIncludeReceipts(e.target.checked)}
+                  />
+                  <span>Sertakan lampiran bukti saat cetak masal</span>
+                </label>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-200/70">

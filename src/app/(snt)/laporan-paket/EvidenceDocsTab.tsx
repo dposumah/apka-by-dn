@@ -50,7 +50,6 @@ import {
   DEFAULT_SNT_ADMIN_PROFILE,
   DEFAULT_SNT_KORWIL_PROFILE,
   EvidenceLineItem,
-  extractRecipientFromUraian,
   GenericEvidenceDraft,
   getDefaultA4MonthFraction,
   getDefaultBastHddDraft,
@@ -68,22 +67,25 @@ import {
   SNT_RAB_HONOR_FASIL_UNIT_PRICE,
 } from "@/lib/snt-evidence-docs";
 import {
+  buildBkuPelaporanLineItems,
   buildDefaultRabPosDraft,
   buildRealExpenseLineItems,
   buildTahap1RabPosDraft,
   getRabPosMeta,
+  isActualTicketTransportPos,
   isKorwilRealExpensePos,
   isWilayah2ExclusiveRabCode,
   RAB_POS_CATALOG,
   RabPosCode,
 } from "@/lib/snt-rab-pos-catalog";
-import { getExpenseReceiptUrls, normalizeReceiptUrlList } from "@/lib/expense-receipts";
+import { normalizeReceiptUrlList } from "@/lib/expense-receipts";
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
   DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
   KOP_OPTIONS_LIST,
   KwitansiTaxConfig,
+  resolveMaleoBkuTaxRule,
 } from "@/lib/snt-brand-kop";
 import { KwitansiTaxControls } from "@/components/snt/KwitansiTaxControls";
 import {
@@ -110,7 +112,6 @@ import {
   SntReportProfile,
 } from "@/lib/snt-report-templates";
 import {
-  detectSntLocationLabel,
   formatBkuAlignedUraian,
   formatBkuPdfTitle,
 } from "@/lib/snt-rab-scope";
@@ -178,11 +179,11 @@ export function EvidenceDocsTab({
   const [a4IncludeKwitansi, setA4IncludeKwitansi] = useState<boolean>(false);
   const [a4IncludeSignatures, setA4IncludeSignatures] = useState<boolean>(true);
   const [a4KwitansiTax, setA4KwitansiTax] = useState<KwitansiTaxConfig>({
-    taxMode: "NON_TAX",
+    taxMode: "WITH_TAX",
     ppnPct: 0,
     ppnBasis: "EXCLUSIVE",
-    pphType: "NONE",
-    pphPct: 0,
+    pphType: "PPH21",
+    pphPct: 0.5,
   });
   const [a4IncludeTransport, setA4IncludeTransport] = useState<boolean>(false);
   const [a4RecipientMode, setA4RecipientMode] = useState<RecipientMode>("MANUAL");
@@ -194,7 +195,7 @@ export function EvidenceDocsTab({
   const [a4BankHolder, setA4BankHolder] = useState<string>(DEFAULT_SNT_KORWIL_PROFILE.nama);
   const [a4DibayarkanOleh, setA4DibayarkanOleh] = useState<string>(DEFAULT_ROBOTIC_PREPARER_LABEL);
   const [a4SlipDisiapkanOleh, setA4SlipDisiapkanOleh] = useState<string>("");
-  const [a4TanggalCetak, setA4TanggalCetak] = useState<string>("2026-10-31");
+  const [a4TanggalCetak, setA4TanggalCetak] = useState<string>("2026-10-30");
   const [customA4RowsByKey, setCustomA4RowsByKey] = useState<Record<string, MonthlyHonorReceiptRow[]>>({});
   const [savingRowPdfId, setSavingRowPdfId] = useState<string | null>(null);
   const [batchEvidenceProgress, setBatchEvidenceProgress] = useState<{ done: number; total: number } | null>(null);
@@ -319,23 +320,44 @@ export function EvidenceDocsTab({
     for (const meta of RAB_POS_CATALOG) {
       if (meta.code === "4") continue;
       const freshDefault = buildDefaultRabPosDraft(meta.code, profile, fasilitators);
-      const isKorwilRealPos = isKorwilRealExpensePos(meta.code);
+      const isActualTicketPos = isActualTicketTransportPos(meta.code);
       const realList = realExpensesByRabCode.get(meta.code.toLowerCase()) || [];
+      const pelaporanList = pelaporanExpensesByRabCode.get(meta.code.toLowerCase()) || [];
       const defaultRealPenerima =
         meta.code.toLowerCase() === "3a" ? "" : DEFAULT_SNT_KORWIL_PROFILE.nama;
-      const realItems = isKorwilRealPos
+      const realItems = isActualTicketPos
         ? buildRealExpenseLineItems(realList, meta.shortTitle, defaultRealPenerima)
         : [];
+      const bkuPelaporanItems =
+        !isActualTicketPos && pelaporanList.length > 0
+          ? buildBkuPelaporanLineItems(
+              pelaporanList,
+              meta.shortTitle,
+              meta.code,
+              fasilitators,
+              freshDefault.slipNamaPenerima || DEFAULT_SNT_KORWIL_PROFILE.nama
+            )
+          : [];
       const defaultWithReal: GenericEvidenceDraft =
-        isKorwilRealPos && realItems.length > 0
+        isActualTicketPos && realItems.length > 0
           ? {
               ...freshDefault,
               items: realItems,
               includeReceiptAttachments: true,
               recipientMode: "MANUAL",
-              periodeLabel: "September – Desember 2026 (Data Pengeluaran Riil)",
+              periodeLabel: "September – Desember 2026 (Data Pengeluaran Riil Tiket Aktual)",
             }
-          : freshDefault;
+          : bkuPelaporanItems.length > 0
+            ? {
+                ...freshDefault,
+                items: bkuPelaporanItems,
+                recipientMode: "MANUAL",
+                tanggalDokumen:
+                  bkuPelaporanItems[bkuPelaporanItems.length - 1]?.tanggal ||
+                  freshDefault.tanggalDokumen,
+                periodeLabel: "September – 5 Desember 2026 (Selaras BKU Utama & BKU Sendiri)",
+              }
+            : freshDefault;
 
       const saved = evidenceDrafts[`EVIDENCE_RAB_${meta.code}`];
       if (saved && typeof saved === "object" && Array.isArray((saved as Record<string, unknown>).items)) {
@@ -352,44 +374,83 @@ export function EvidenceDocsTab({
           savedDraft.items.every(
             (it) => it.tanggal === "2026-11-26" && !(it.penerima || "").trim()
           );
-        // Auto-upgrade Pos B.2a (Tiket) & B.2c (Penginapan) ke data pengeluaran riil jika draft lama belum memuat transaksi riil
+        // Auto-upgrade Pos Transportasi PP (B.2a & B.3a) ke data tiket aktual RIIL bila draft lama belum memuat transaksi riil
         const isLegacyGenericKorwilTravel =
-          isKorwilRealPos &&
+          isActualTicketPos &&
           realItems.length > 0 &&
           !savedDraft.items.some((it) => it.id.startsWith("real-") || (it.receiptUrls && it.receiptUrls.length > 0));
+        // Auto-sinkronkan 16 Pos non-tiket dengan data PELAPORAN BKU di DB bila draft tersimpan belum memakai data BKU atau jumlah/nominalnya sudah usang
+        const savedTotal = savedDraft.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
+        const bkuTotal = bkuPelaporanItems.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
+        const isStaleComparedToBku =
+          !isActualTicketPos &&
+          bkuPelaporanItems.length > 0 &&
+          (!savedDraft.items.every((it) => it.id.startsWith("db-")) ||
+            savedDraft.items.length !== bkuPelaporanItems.length ||
+            Math.abs(savedTotal - bkuTotal) > 10);
 
         const baseItems =
-          isLegacyCombinedSewa || isLegacySixRowKompetisi
-            ? freshDefault.items
-            : isLegacyGenericKorwilTravel
-              ? realItems
-              : savedDraft.items.map((it) => {
-                  if (!isKorwilRealPos || !it.id.startsWith("real-")) return it;
-                  const live = realItems.find((r) => r.id === it.id);
-                  if (!live) return it;
-                  return {
-                    ...it,
-                    receiptUrls:
-                      it.receiptUrls && it.receiptUrls.length > 0 ? it.receiptUrls : live.receiptUrls,
-                  };
-                });
+          isStaleComparedToBku
+            ? bkuPelaporanItems
+            : isLegacyCombinedSewa || isLegacySixRowKompetisi
+              ? defaultWithReal.items
+              : isLegacyGenericKorwilTravel
+                ? realItems
+                : savedDraft.items.map((it) => {
+                    if (isActualTicketPos && it.id.startsWith("real-")) {
+                      const live = realItems.find((r) => r.id === it.id);
+                      if (!live) return it;
+                      return {
+                        ...it,
+                        receiptUrls:
+                          it.receiptUrls && it.receiptUrls.length > 0 ? it.receiptUrls : live.receiptUrls,
+                      };
+                    }
+                    if (!isActualTicketPos && it.id.startsWith("db-")) {
+                      const live = bkuPelaporanItems.find((r) => r.id === it.id);
+                      if (!live) return it;
+                      return {
+                        ...it,
+                        noDokumen: it.noDokumen || live.noDokumen,
+                        receiptUrls:
+                          it.receiptUrls && it.receiptUrls.length > 0 ? it.receiptUrls : live.receiptUrls,
+                      };
+                    }
+                    return it;
+                  });
+
+        const shouldApplyDefaultBkuTax =
+          savedDraft.kwitansiTaxMode === undefined && freshDefault.kwitansiTaxMode === "WITH_TAX";
 
         const mergedDraft: GenericEvidenceDraft = {
           ...defaultWithReal,
           ...savedDraft,
-          ...(isLegacySixRowKompetisi
+          ...(isLegacySixRowKompetisi || isStaleComparedToBku
             ? {
                 recipientMode: "MANUAL" as const,
                 includePphColumn: false,
+                periodeLabel: defaultWithReal.periodeLabel,
+                tanggalDokumen: defaultWithReal.tanggalDokumen,
+              }
+            : {}),
+          ...(isLegacySixRowKompetisi
+            ? {
                 monthlyPrintFilter: "SPLIT_EACH_MONTH" as const,
-                periodeLabel: freshDefault.periodeLabel,
-                tanggalDokumen: freshDefault.tanggalDokumen,
                 catatan: freshDefault.catatan,
+              }
+            : {}),
+          ...(shouldApplyDefaultBkuTax
+            ? {
+                kwitansiTaxMode: freshDefault.kwitansiTaxMode,
+                kwitansiPpnPct: freshDefault.kwitansiPpnPct,
+                kwitansiPpnBasis: freshDefault.kwitansiPpnBasis,
+                kwitansiPphType: freshDefault.kwitansiPphType,
+                kwitansiPphPct: freshDefault.kwitansiPphPct,
               }
             : {}),
           items: baseItems,
           includeReceiptAttachments:
-            savedDraft.includeReceiptAttachments ?? (isKorwilRealPos ? true : defaultWithReal.includeReceiptAttachments),
+            savedDraft.includeReceiptAttachments ?? (isActualTicketPos ? true : defaultWithReal.includeReceiptAttachments),
         };
         // Pastikan default profil & tujuan rekening Korwil (dan Admin untuk A.5) terisi bila draft lama masih kosong/lama
         const isBlank = (v?: string) => !v || v.trim() === "" || v.trim() === "-";
@@ -603,6 +664,7 @@ export function EvidenceDocsTab({
     const localKey = `gen:PELAPORAN:${codeKey}:${rowId}`;
     const list = pelaporanExpensesByRabCode.get(codeKey) || [];
     const { matches, coveredByFullPosSpj } = matchGenericSpjRecordedExpenses(list, {
+      rowId,
       description,
       amount,
       lokasi,
@@ -1102,7 +1164,7 @@ export function EvidenceDocsTab({
             kopSuratOverride: a4KopSurat,
             includeTransportColumn: a4IncludeTransport,
             recipientMode: a4RecipientMode,
-            tanggalCetak: m.defaultDate,
+            tanggalCetak: m.bkuPayDate,
             includeInvoice: a4IncludeInvoice,
             includeTandaTerima: a4IncludeTandaTerima,
             includeSlipGaji: a4IncludeSlipGaji,
@@ -1733,52 +1795,42 @@ export function EvidenceDocsTab({
       });
       return;
     }
-    const pulled: EvidenceLineItem[] = list.map((exp) => {
-      const d = exp.date || exp.createdAt;
-      const detectedLok =
-        detectSntLocationLabel({
-          explicitLokasi: exp.lokasiSnt,
-          fasilitatorLokasi: exp.fasilitator?.lokasiSNT,
-          description: exp.description,
-        }) ||
-        exp.fasilitator?.lokasiSNT ||
-        "Wilayah 2";
-      const locId = matchWilayah2LocationId(detectedLok);
-      const extractedAn = extractRecipientFromUraian(exp.description);
-      const fallbackSewaRec =
-        activeRabCode === "3b" && locId
+    const pulled = buildBkuPelaporanLineItems(
+      list,
+      activeMeta.shortTitle,
+      activeRabCode,
+      fasilitators,
+      currentDraft.slipNamaPenerima || DEFAULT_SNT_KORWIL_PROFILE.nama
+    ).map((item) => {
+      if (activeRabCode === "3b" && !item.penerima?.trim()) {
+        const locId = matchWilayah2LocationId(item.lokasi) || matchWilayah2LocationId(item.uraian);
+        const fallbackSewaRec = locId
           ? sewaDraftsByLoc[locId]?.namaPemilik?.trim() ||
             sewaDraftsByLoc[locId]?.namaFasilitator?.trim() ||
             pickPrimaryWilayah2Facilitator(fasilitators, locId)?.namaLengkap ||
             ""
           : "";
-      return {
-        id: `db-${exp.id}`,
-        tanggal: d ? new Date(d).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
-        lokasi: detectedLok,
-        uraian: exp.description || activeMeta.shortTitle,
-        penerima:
-          exp.fasilitator?.namaLengkap ||
-          extractedAn ||
-          fallbackSewaRec ||
-          currentDraft.slipNamaPenerima ||
-          "",
-        volume: 1,
-        satuan: "paket",
-        hargaSatuan: Number(exp.amount) || 0,
-        nominal: Number(exp.amount) || 0,
-        receiptUrls: getExpenseReceiptUrls(exp),
-      };
+        return { ...item, penerima: fallbackSewaRec };
+      }
+      return item;
     });
+    const bkuTaxRule = resolveMaleoBkuTaxRule(activeRabCode, 1000000);
     const hasPulledRecipient = pulled.some((it) => Boolean(it.penerima?.trim()));
     updateCurrentDraft((p) => ({
       ...p,
       items: pulled,
       recipientMode: hasPulledRecipient ? "MANUAL" : p.recipientMode,
+      tanggalDokumen: pulled[pulled.length - 1]?.tanggal || p.tanggalDokumen,
+      periodeLabel: "September – 5 Desember 2026 (Selaras BKU Utama & BKU Sendiri)",
+      kwitansiTaxMode: bkuTaxRule.taxMode,
+      kwitansiPpnPct: bkuTaxRule.ppnPct,
+      kwitansiPpnBasis: bkuTaxRule.ppnBasis,
+      kwitansiPphType: bkuTaxRule.pphType,
+      kwitansiPphPct: bkuTaxRule.pphPct,
     }));
     setBanner({
       type: "ok",
-      text: `Berhasil menarik ${pulled.length} entri PELAPORAN dari DB Pos ${activeMeta.displayCode} (transaksi Real tidak terpengaruh).`,
+      text: `Berhasil menyinkronkan ${pulled.length} entri BKU PELAPORAN Pos ${activeMeta.displayCode} (${formatCurrency(pulled.reduce((s, it) => s + it.nominal, 0))}) beserta tarif pajak resmi BKU Utama.`,
     });
   };
 
@@ -2348,7 +2400,7 @@ export function EvidenceDocsTab({
                           onClick={() => {
                             if (activeRabCode === "4") {
                               setA4Month(m.key);
-                              setA4TanggalCetak(m.defaultDate);
+                              setA4TanggalCetak(m.bkuPayDate);
                             } else {
                               updateCurrentDraft((p) => ({ ...p, monthlyPrintFilter: m.key }));
                             }
@@ -2472,7 +2524,7 @@ export function EvidenceDocsTab({
                           setA4TanggalCetak(saved.tanggalCetak);
                         } else {
                           const opt = SNT_HONOR_MONTH_OPTIONS.find((m) => m.key === nextMonth);
-                          if (opt) setA4TanggalCetak(opt.defaultDate);
+                          if (opt) setA4TanggalCetak(opt.bkuPayDate);
                         }
                         if (saved?.kwitansiTax) {
                           setA4KwitansiTax(saved.kwitansiTax);
@@ -4675,7 +4727,7 @@ export function EvidenceDocsTab({
                                   placeholder="Uraian kegiatan / pembayaran..."
                                   className="w-full min-w-[180px] border rounded px-1.5 py-1 text-xs"
                                 />
-                                {(["6a", "6b", "3a", "3b"].includes(activeRabCode) && fasilitators.length > 0) ? (
+                                {(["6a", "6b", "3a", "3b", "7a"].includes(activeRabCode) && fasilitators.length > 0) ? (
                                   (() => {
                                     const rowLocId =
                                       matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);

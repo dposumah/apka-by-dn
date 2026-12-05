@@ -39,6 +39,7 @@ import {
   SntReportProfile,
 } from "@/lib/snt-report-templates";
 import {
+  buildMaleoBkuTaxMapForExpenses,
   buildSwakelolaBkuMonths,
   buildSwakelolaRealisasiBundle,
   buildSwakelolaRekapPajak,
@@ -47,6 +48,7 @@ import {
   isValidSwakelolaLinkUrl,
   mergeSwakelolaConfig,
   resolveEffectiveSwakelolaConfig,
+  resolveEffectiveSwakelolaTaxEntry,
   sanitizeSwakelolaDriveLinks,
   sumTaxEntry,
   SwakelolaBkuDriveLink,
@@ -109,9 +111,17 @@ export function PelaporanSwakelolaClientPage({
   const { notify } = useToast();
   const [activeTab, setActiveTab] = useState<"bku" | "realisasi" | "pajak">("bku");
   const [basis, setBasis] = useState<RealizationBasisMode>("PELAPORAN_ONLY");
-  const [config, setConfig] = useState<SwakelolaReportConfig>(() =>
-    mergeSwakelolaConfig(savedConfig, profile)
-  );
+  const [config, setConfig] = useState<SwakelolaReportConfig>(() => {
+    const merged = mergeSwakelolaConfig(savedConfig, profile);
+    const hasExplicitAutoTax =
+      savedConfig &&
+      typeof savedConfig === "object" &&
+      typeof (savedConfig as Record<string, unknown>).autoApplyMaleoBkuTax === "boolean";
+    if (!hasExplicitAutoTax) {
+      merged.autoApplyMaleoBkuTax = true;
+    }
+    return merged;
+  });
   const [showMetaPanel, setShowMetaPanel] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -557,8 +567,12 @@ export function PelaporanSwakelolaClientPage({
   };
 
   const updateExpenseTax = (expenseId: string, patch: Partial<SwakelolaTaxEntry>) => {
+    const matchedExp = extracted.expenses.find((e) => e.id === expenseId);
     setConfig((prev) => {
-      const current: SwakelolaTaxEntry = prev.taxByExpenseId[expenseId] || {
+      const effectiveCurrent = matchedExp
+        ? resolveEffectiveSwakelolaTaxEntry(matchedExp, prev)
+        : prev.taxByExpenseId[expenseId];
+      const current: SwakelolaTaxEntry = effectiveCurrent || {
         golongan: "-",
         ppn: 0,
         pph21: 0,
@@ -575,6 +589,42 @@ export function PelaporanSwakelolaClientPage({
         },
       };
     });
+  };
+
+  const handleApplyMaleoBkuTaxesAndSave = async () => {
+    const nextTaxMap = buildMaleoBkuTaxMapForExpenses(
+      scopedExtractedExpenses,
+      config.taxByExpenseId,
+      true
+    );
+    const nextConfig: SwakelolaReportConfig = {
+      ...config,
+      autoApplyMaleoBkuTax: true,
+      bkuTaxMode: "WITH_TAX",
+      realisasiTaxMode: "WITH_TAX",
+      taxByExpenseId: nextTaxMap,
+    };
+    setConfig(nextConfig);
+    setIsSaving(true);
+    setBanner(null);
+    try {
+      const res = await saveSntReportDraft({
+        templateCode: "SWAKELOLA_PELAPORAN_CONFIG",
+        periodKey: "DEFAULT",
+        title: "Konfigurasi Pelaporan Swakelola (BKU, Realisasi Anggaran & Rekap Pajak)",
+        content: nextConfig as unknown as Record<string, unknown>,
+      });
+      if (!res.success) {
+        setBanner({ type: "err", text: res.error || "Gagal menyimpan tarif pajak BKU Utama." });
+      } else {
+        setBanner({
+          type: "ok",
+          text: `Tarif pajak resmi BKU Utama (${Object.keys(nextTaxMap).length} transaksi kena pajak PPh 21 & PPh 23) berhasil diterapkan dan disimpan ke BKU, Realisasi Anggaran, serta Rekap Pajak.`,
+        });
+      }
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleAddManualTaxRow = (e: React.FormEvent) => {
@@ -1061,11 +1111,27 @@ export function PelaporanSwakelolaClientPage({
                 );
               })}
             </div>
-            <span className="text-[11px] text-teal-900">
-              {(config.bkuTaxMode || "WITH_TAX") === "NON_TAX"
-                ? "Baris PJK P, PJK S, dan Setor Pajak disembunyikan pada tabel, PDF, dan Excel (data pajak tetap tersimpan aman)."
-                : "Menampilkan baris potong pajak (PJK P), setor pajak (PJK S), dan pajak belum disetor."}
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-teal-950 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.autoApplyMaleoBkuTax)}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      autoApplyMaleoBkuTax: e.target.checked,
+                    }))
+                  }
+                  className="rounded border-teal-400 text-teal-700 focus:ring-teal-500"
+                />
+                Auto-Hitung Pajak Resmi BKU Utama (PPh 21 &amp; PPh 23)
+              </label>
+              <span className="text-[11px] text-teal-900">
+                {(config.bkuTaxMode || "WITH_TAX") === "NON_TAX"
+                  ? "Baris PJK P, PJK S, dan Setor Pajak disembunyikan pada tabel, PDF, dan Excel (data pajak tetap tersimpan aman)."
+                  : "Menampilkan baris potong pajak (PJK P), setor pajak (PJK S), dan pajak belum disetor."}
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1141,6 +1207,7 @@ export function PelaporanSwakelolaClientPage({
 
           {/* Peringatan cepat bila mode BKU Dengan Pajak aktif tetapi belum ada pajak terisi */}
           {(config.bkuTaxMode || "WITH_TAX") === "WITH_TAX" &&
+            !config.autoApplyMaleoBkuTax &&
             Object.keys(config.taxByExpenseId || {}).length === 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-950">
                 <span>
@@ -2147,12 +2214,26 @@ export function PelaporanSwakelolaClientPage({
                   Isi nominal potongan pajak (atau gunakan tombol tarif cepat 5% / 2% / 11%). Baris dengan pajak &gt; Rp 0 otomatis masuk ke Rekap Pajak, kolom PPh 21 Realisasi Anggaran, dan baris PJK P di BKU.
                 </p>
               </div>
-              <Input
-                value={taxSearch}
-                onChange={(e) => setTaxSearch(e.target.value)}
-                placeholder="Cari transaksi / pos RAB..."
-                className="h-8 w-56 text-xs bg-white"
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                {canManage && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isSaving}
+                    onClick={handleApplyMaleoBkuTaxesAndSave}
+                    className="h-8 text-xs bg-teal-50 border-teal-300 text-teal-900 hover:bg-teal-100"
+                  >
+                    Terapkan &amp; Simpan Tarif Pajak BKU Utama
+                  </Button>
+                )}
+                <Input
+                  value={taxSearch}
+                  onChange={(e) => setTaxSearch(e.target.value)}
+                  placeholder="Cari transaksi / pos RAB..."
+                  className="h-8 w-56 text-xs bg-white"
+                />
+              </div>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
               <table className="w-full text-[11px] text-left">
@@ -2180,7 +2261,11 @@ export function PelaporanSwakelolaClientPage({
                     </tr>
                   ) : (
                     taxEditorExpenses.map((exp) => {
-                      const t = config.taxByExpenseId[exp.id] || {
+                      const hasManualOverride = Object.prototype.hasOwnProperty.call(
+                        config.taxByExpenseId,
+                        exp.id
+                      );
+                      const t = resolveEffectiveSwakelolaTaxEntry(exp, config) || {
                         golongan: "-",
                         ppn: 0,
                         pph21: 0,
@@ -2204,6 +2289,11 @@ export function PelaporanSwakelolaClientPage({
                               >
                                 {exp.realizationType === "PELAPORAN" ? "SPJ" : "REAL"}
                               </span>
+                              {!hasManualOverride && totalRowTax > 0 && (
+                                <span className="text-[8.5px] font-bold px-1 py-0.25 rounded border bg-teal-50 text-teal-800 border-teal-200">
+                                  AUTO BKU
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] text-slate-500">{exp.date}</div>
                           </td>

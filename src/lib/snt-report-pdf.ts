@@ -6,6 +6,7 @@ import {
   sanitizePdfFileName,
 } from "./snt-rab-scope";
 import {
+  computeKwitansiTaxBreakdown,
   DEFAULT_ROBOTIC_PREPARER_LABEL,
   DEFAULT_SLIP_ADMIN_NAME,
   DEFAULT_SLIP_KEGIATAN_LABEL,
@@ -15,6 +16,7 @@ import {
   renderBrandKopHtml,
   renderModernKuitansiHtml,
   renderSlipHonorariumHtml,
+  resolveMaleoBkuTaxRule,
   resolvePersonnelRoleFromRab,
 } from "./snt-brand-kop";
 import {
@@ -1178,6 +1180,20 @@ export interface StandaloneKwitansiPdfItem {
   } | null;
 }
 
+function resolveSlipActivityPeriodLabel(perihal: string, fallbackTanggal: string): string {
+  const match =
+    String(perihal || "").match(/\b(?:bulan|periode)\s+(september|oktober|november|desember)(?:\s+(20\d{2}))?\b/i) ||
+    String(perihal || "").match(/\(\s*(september|oktober|november|desember)(?:\s+(20\d{2}))?\s*\)/i) ||
+    String(perihal || "").match(/\b(september|oktober|november|desember)\s+(20\d{2})\b/i);
+  if (match) {
+    const rawMonth = match[1].toLowerCase();
+    const capMonth = rawMonth.charAt(0).toUpperCase() + rawMonth.slice(1);
+    const year = match[2] || (fallbackTanggal && /^\d{4}/.test(fallbackTanggal) ? fallbackTanggal.slice(0, 4) : "2026");
+    return `${capMonth} ${year}`;
+  }
+  return formatMonthPeriodId(fallbackTanggal);
+}
+
 export function renderStandaloneKwitansiPdfHtml(input: {
   items: StandaloneKwitansiPdfItem[];
   kopSurat: KopSuratOption;
@@ -1185,6 +1201,7 @@ export function renderStandaloneKwitansiPdfHtml(input: {
   includeReceipts: boolean;
   profile?: Partial<SntReportProfile>;
   kwitansiTax?: KwitansiTaxConfig;
+  useBkuDefaultTax?: boolean;
   titleOverride?: string;
   monthLabel?: string;
 }): string {
@@ -1195,17 +1212,33 @@ export function renderStandaloneKwitansiPdfHtml(input: {
           ? renderReceiptAttachmentPagesHtml(item.receiptUrls)
           : "";
 
+      const bkuTaxRule = input.useBkuDefaultTax
+        ? resolveMaleoBkuTaxRule(item.rabCode, item.amount)
+        : null;
+      const effectiveTax: KwitansiTaxConfig | undefined = bkuTaxRule
+        ? {
+            taxMode: bkuTaxRule.taxMode,
+            ppnPct: bkuTaxRule.ppnPct,
+            ppnBasis: bkuTaxRule.ppnBasis,
+            pphType: bkuTaxRule.pphType,
+            pphPct: bkuTaxRule.pphPct,
+          }
+        : input.kwitansiTax;
+      const taxBreakdown = computeKwitansiTaxBreakdown(item.amount, effectiveTax);
+      const slipPphAmount = taxBreakdown.showTaxBreakdown ? taxBreakdown.pphAmount : 0;
+      const slipPeriode = resolveSlipActivityPeriodLabel(item.perihal, item.tanggal);
+
       const useSlip = isSlipHonorariumRabCode(item.rabCode, item.rabLabel);
       const docBodyHtml = useSlip
         ? renderSlipHonorariumHtml({
             kopSurat: input.kopSurat,
             profile: input.profile,
-            periode: formatMonthPeriodId(item.tanggal),
+            periode: slipPeriode,
             namaPenerima: item.fasilitator?.namaLengkap || item.penerima,
             nomorDokumen: item.noKwitansi,
             peranJabatan: resolvePersonnelRoleFromRab(item.rabCode, item.rabLabel, item.fasilitator?.lokasiSNT),
             kegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
-            tanggalKegiatan: formatMonthPeriodId(item.tanggal),
+            tanggalKegiatan: slipPeriode,
             tanggalBayar: item.tanggal,
             npwpNik: item.fasilitator?.npwpNik || "-",
             rekening:
@@ -1227,10 +1260,13 @@ export function renderStandaloneKwitansiPdfHtml(input: {
               },
               {
                 komponen: "Pajak / potongan lainnya",
-                qty: "-",
+                qty: slipPphAmount > 0 ? `${taxBreakdown.pphPct}%` : "-",
                 pendapatan: 0,
-                potongan: 0,
-                keterangan: "-",
+                potongan: slipPphAmount,
+                keterangan:
+                  slipPphAmount > 0
+                    ? bkuTaxRule?.taxNote || `${taxBreakdown.pphLabel} (${taxBreakdown.pphPct}%)`
+                    : "-",
               },
             ],
             catatan: item.fasilitator?.lokasiSNT ? `Lokasi SNT: ${item.fasilitator.lokasiSNT}` : item.rabLabel,
@@ -1242,11 +1278,11 @@ export function renderStandaloneKwitansiPdfHtml(input: {
             noKwitansi: item.noKwitansi,
             sudahTerimaDari: item.sudahTerimaDari,
             amount: item.amount,
-            taxMode: input.kwitansiTax?.taxMode,
-            ppnPct: input.kwitansiTax?.ppnPct,
-            ppnBasis: input.kwitansiTax?.ppnBasis,
-            pphType: input.kwitansiTax?.pphType,
-            pphPct: input.kwitansiTax?.pphPct,
+            taxMode: effectiveTax?.taxMode,
+            ppnPct: effectiveTax?.ppnPct,
+            ppnBasis: effectiveTax?.ppnBasis,
+            pphType: effectiveTax?.pphType,
+            pphPct: effectiveTax?.pphPct,
             untukPembayaran: formatBkuAlignedUraian(item.perihal, item.penerima),
             rabCode: item.rabLabel || undefined,
             showRabCode: Boolean(item.rabLabel),

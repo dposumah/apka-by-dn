@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  buildMaleoBkuTaxMapForExpenses,
   buildSwakelolaBkuMonths,
   buildSwakelolaRealisasiBundle,
   buildSwakelolaRekapPajak,
@@ -597,5 +598,157 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     expect(pdfWithoutLinks).toContain("size: A4 portrait");
     expect(pdfWithoutLinks).not.toContain("Link Bukti");
     expect(pdfWithoutLinks).not.toContain("Kwitansi_Korwil_Sept.pdf");
+  });
+
+  it("auto-applies BKU Utama tax rules (PPh 21 & PPh 23) with R26 cross-month remittance across BKU, Realisasi Anggaran, and Rekap Pajak", () => {
+    const categoriesWithBkuTaxPos: SntRabCategoryRecord[] = [
+      {
+        id: "cat-a",
+        name: "A. BIAYA PERSONEL",
+        items: [
+          {
+            id: "item-a3",
+            code: "3",
+            name: "Koordinator Wilayah",
+            totalBudget: 37800000,
+            expenses: [
+              {
+                id: "e-a3-okt",
+                rabItemId: "item-a3",
+                amount: 10800000,
+                description: "Honorarium Korwil September 2026",
+                date: "2026-10-09",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+              },
+              {
+                id: "e-a3-nov",
+                rabItemId: "item-a3",
+                amount: 10800000,
+                description: "Honorarium Korwil November 2026",
+                date: "2026-11-30",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+              },
+            ],
+          },
+          {
+            id: "item-a4",
+            code: "4",
+            name: "Fasilitator KKA & Robotika",
+            totalBudget: 120327396,
+            expenses: [
+              {
+                id: "e-a4-okt",
+                rabItemId: "item-a4",
+                amount: 5729876,
+                description: "Honorarium Fasilitator September 2026",
+                date: "2026-10-09",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "cat-b",
+        name: "B. BIAYA NONPERSONEL",
+        items: [
+          {
+            id: "item-b4b",
+            code: "4b",
+            name: "Sertifikasi STEM.org",
+            totalBudget: 24000000,
+            expenses: [
+              {
+                id: "e-b4b-sep",
+                rabItemId: "item-b4b",
+                amount: 24000000,
+                description: "Biaya sertifikasi internasional STEM.org",
+                date: "2026-09-15",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+              },
+            ],
+          },
+          {
+            id: "item-b2a",
+            code: "2a",
+            name: "Perjadin Korwil - Transportasi",
+            totalBudget: 90000000,
+            expenses: [
+              {
+                id: "e-b2a-sep",
+                rabItemId: "item-b2a",
+                amount: 6000000,
+                description: "Tiket PP Korwil aktual",
+                date: "2026-09-24",
+                status: "APPROVED",
+                realizationType: "PELAPORAN",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const { expenses, budgetByCode, officialPaguTotal } = extractSwakelolaExpenses(
+      categoriesWithBkuTaxPos,
+      "PELAPORAN_ONLY"
+    );
+    const config = getDefaultSwakelolaConfig();
+    config.autoApplyMaleoBkuTax = true;
+    config.manualBkuEntries = [
+      {
+        id: "t1",
+        monthKey: "2026-09",
+        kind: "TRANSFER_PUSAT",
+        tanggal: "2026-09-08",
+        noBukti: "SP2D-001",
+        uraian: "Transfer Termin I",
+        debit: 100000000,
+        kredit: 0,
+      },
+    ];
+
+    const bkuMonths = buildSwakelolaBkuMonths(expenses, config);
+    const sepBku = bkuMonths[0];
+    const oktBku = bkuMonths[1];
+    const novBku = bkuMonths[2];
+
+    // September: B.4b PPh 23 = Rp432.432 withheld in Sept (NOT yet remitted in Sept -> pajakBelumDisetor = 432432); B.2a exempt (0)
+    expect(sepBku.rows.some((r) => r.rowKind === "PAJAK_POTONG" && r.debit === 432432)).toBe(true);
+    expect(sepBku.rows.some((r) => r.rowKind === "PAJAK_SETOR")).toBe(false);
+    expect(sepBku.closing.pajakBelumDisetor).toBe(432432);
+
+    // Oktober: Sept B.4b tax remitted on 2026-10-14 (PJK-S/IX), while Oct A.3 (270000) + A.4 (28649) = 298649 withheld & unpaid at end of Oct
+    expect(oktBku.rows.some((r) => r.rowKind === "PAJAK_SETOR" && r.tanggal === "2026-10-14" && r.kredit === 432432)).toBe(true);
+    expect(oktBku.closing.pajakBelumDisetor).toBe(270000 + 28649);
+
+    // November: Oct taxes (270000 + 28649) remitted on 2026-11-13 (PJK-S/X), while Nov A.3 (270000) remains unpaid
+    expect(
+      novBku.rows
+        .filter((r) => r.rowKind === "PAJAK_SETOR" && r.tanggal === "2026-11-13")
+        .reduce((s, r) => s + r.kredit, 0)
+    ).toBe(270000 + 28649);
+    expect(novBku.closing.pajakBelumDisetor).toBe(270000);
+
+    // Realisasi Anggaran reflects PPh 21 monthly columns automatically
+    const realisasi = buildSwakelolaRealisasiBundle(expenses, budgetByCode, officialPaguTotal, config);
+    expect(realisasi.tahap1.totalByMonthPph21["2026-10"]).toBe(270000 + 28649);
+    expect(realisasi.tahap1.totalByMonthPph21["2026-11"]).toBe(270000);
+
+    // Rekap Pajak summarizes both PPh 21 and PPh 23 + unpaid Nov tax
+    const rekap = buildSwakelolaRekapPajak(expenses, config, "ALL", false);
+    expect(rekap.rows).toHaveLength(4);
+    expect(rekap.totalPph21).toBe(270000 + 28649 + 270000);
+    expect(rekap.totalPph23).toBe(432432);
+    expect(rekap.totalBelumDisetor).toBe(270000);
+
+    // Bulk helper builds exact taxByExpenseId map for taxable expenses only
+    const builtMap = buildMaleoBkuTaxMapForExpenses(expenses, {}, true);
+    expect(Object.keys(builtMap).sort()).toEqual(["e-a3-nov", "e-a3-okt", "e-a4-okt", "e-b4b-sep"]);
+    expect(builtMap["e-b2a-sep"]).toBeUndefined();
   });
 });

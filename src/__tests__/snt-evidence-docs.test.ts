@@ -9,6 +9,7 @@ import {
   buildMonthlyRabUnitHonorReceipt,
   buildMonthlyTenagaAdminSlipHonorariumInputs,
   computeTarget80Strategy,
+  detectItemMonthKey,
   DRIVE_MOCKUP_PRESETS,
   expandDraftIntoMonthlySlices,
   extractRecipientFromUraian,
@@ -28,7 +29,9 @@ import {
   renderModernInvoiceHtml,
   renderModernKuitansiHtml,
   renderSlipHonorariumPdfDocumentHtml,
+  resolveMaleoBkuTaxRule,
 } from "../lib/snt-brand-kop";
+import { renderStandaloneKwitansiPdfHtml } from "../lib/snt-report-pdf";
 import {
   buildBastHddPagesHtml,
   buildSewaRumahContractPageHtml,
@@ -42,9 +45,11 @@ import {
   resolveDigitalSignatureUrl,
 } from "../lib/snt-evidence-pdf";
 import {
+  buildBkuPelaporanLineItems,
   buildDefaultRabPosDraft,
   buildRealExpenseLineItems,
   buildTahap1RabPosDraft,
+  isActualTicketTransportPos,
   isKorwilRealExpensePos,
   normalizeRabPosCode,
   RAB_POS_CATALOG,
@@ -1803,5 +1808,216 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(b6aOktHtml).toContain("https://example.com/ttd-muliyadi.png");
     expect(b6aOktHtml).toContain("https://example.com/ttd-chindra.png");
     expect(b6aOktHtml).toContain("https://example.com/ttd-rocky.png");
+  });
+
+  it("enforces exact BKU Utama tax rules across all 18 Wilayah 2 Pos, actual-ticket separation (B.2a/B.3a), activity-month slicing, and PDF tax rendering", () => {
+    // 1. Official BKU Utama tax rates (Petunjuk & Asumsi R21-R26)
+    expect(resolveMaleoBkuTaxRule("3", 10800000)).toMatchObject({
+      taxable: true,
+      pphType: "PPH21",
+      pphPct: 2.5,
+      pph21: 270000,
+      pph23: 0,
+      netAmount: 10530000,
+    });
+    expect(resolveMaleoBkuTaxRule("4", 5729876)).toMatchObject({
+      taxable: true,
+      pphType: "PPH21",
+      pphPct: 0.5,
+      pph21: 28649,
+      netAmount: 5701227,
+    });
+    expect(resolveMaleoBkuTaxRule("A.5", 5729876)).toMatchObject({
+      taxable: true,
+      pphType: "PPH21",
+      pphPct: 0.5,
+      pph21: 28649,
+    });
+    expect(resolveMaleoBkuTaxRule("1a", 200000)).toMatchObject({
+      taxable: true,
+      pphType: "PPH23",
+      pphPct: 2,
+      pph23: 4000,
+      netAmount: 196000,
+    });
+    expect(resolveMaleoBkuTaxRule("B.1b", 1200000)).toMatchObject({
+      taxable: true,
+      pphType: "PPH23",
+      pphPct: 2,
+      pph23: 24000,
+    });
+    expect(resolveMaleoBkuTaxRule("1c", 200000).pph23).toBe(4000);
+    expect(resolveMaleoBkuTaxRule("4a", 21200000)).toMatchObject({
+      taxable: true,
+      pphType: "PPH21",
+      pphPct: 2.5,
+      pph21: 530000,
+    });
+    expect(resolveMaleoBkuTaxRule("4b", 24000000)).toMatchObject({
+      taxable: true,
+      ppnPct: 11,
+      ppnBasis: "INCLUSIVE",
+      pphType: "PPH23",
+      pphPct: 2,
+      dpp: 21621622,
+      pph23: 432432,
+      netAmount: 23567568,
+    });
+    expect(resolveMaleoBkuTaxRule("6a", 7000000)).toMatchObject({
+      taxable: true,
+      pphType: "PPH21",
+      pphPct: 2.5,
+      pph21: 175000,
+    });
+    for (const exemptCode of ["2a", "2b", "2c", "3a", "3b", "4c", "6b", "7a", "7c"]) {
+      expect(resolveMaleoBkuTaxRule(exemptCode, 5000000)).toMatchObject({
+        taxable: false,
+        totalTax: 0,
+        netAmount: 5000000,
+      });
+    }
+
+    // 2. Only B.2a and B.3a are actual-ticket transport Pos (R16/R17)
+    expect(isActualTicketTransportPos("2a")).toBe(true);
+    expect(isActualTicketTransportPos("B.2a")).toBe(true);
+    expect(isActualTicketTransportPos("3a")).toBe(true);
+    expect(isActualTicketTransportPos("B.3a")).toBe(true);
+    expect(isActualTicketTransportPos("2b")).toBe(false);
+    expect(isActualTicketTransportPos("2c")).toBe(false);
+    expect(isActualTicketTransportPos("6a")).toBe(false);
+    expect(isActualTicketTransportPos("7a")).toBe(false);
+
+    // 3. Activity-month slicing keeps September honorarium paid 2026-10-09 inside 2026-09
+    expect(
+      detectItemMonthKey({
+        tanggal: "2026-10-09",
+        uraian: "Honorarium Koordinator Wilayah 2 bulan September 2026",
+      })
+    ).toBe("2026-09");
+    expect(
+      detectItemMonthKey({
+        tanggal: "2026-10-05",
+        uraian: "Biaya penggandaan & penjilidan Laporan Bulanan ke-1 (September) - 6 lokasi",
+      })
+    ).toBe("2026-09");
+    expect(
+      detectItemMonthKey({
+        tanggal: "2026-10-09",
+        uraian: "Biaya Pelatihan In 1 Calon Fasilitator (26 Agust - 08 Sept)",
+      })
+    ).toBe("2026-10");
+
+    // 4. buildBkuPelaporanLineItems preserves app facilitators and unit breakdown
+    const fasilitators: SntFasilitatorRecord[] = [
+      { id: "f1", namaLengkap: "Muliyadi, S.Kom., M.Cs.", lokasiSNT: "Kab. Buton Tengah" },
+    ];
+    const bkuItems = buildBkuPelaporanLineItems(
+      [
+        {
+          id: "exp-6a-1",
+          rabItemId: "rab-6a",
+          amount: 7000000,
+          description: "Honor pembinaan kompetisi Coding, AI & Robotika Kab. Buton Tengah, Okt (10 pertemuan x Rp700.000)",
+          date: "2026-10-30",
+          status: "APPROVED",
+          realizationType: "PELAPORAN",
+          kwitansiRecord: { id: "k1", noKwitansi: "KWT.2026.10.30.150" },
+        },
+      ],
+      "Pembinaan Kompetisi",
+      "6a",
+      fasilitators
+    );
+    expect(bkuItems).toHaveLength(1);
+    expect(bkuItems[0]).toMatchObject({
+      id: "db-exp-6a-1",
+      tanggal: "2026-10-30",
+      lokasi: "Kab. Buton Tengah",
+      penerima: "Muliyadi, S.Kom., M.Cs.",
+      volume: 10,
+      satuan: "pertemuan",
+      hargaSatuan: 700000,
+      nominal: 7000000,
+      noDokumen: "KWT.2026.10.30.150",
+    });
+
+    // 5. PDF rendering shows exact PPh deduction on A.4 Slip Honorarium, Tanda Terima & Kwitansi
+    const profile = getDefaultSntReportProfile();
+    const a4Sheet = buildMonthlyRabUnitHonorReceipt("2026-09", [], fasilitators);
+    const a4TaxHtml = renderMonthlyFacilitatorHonorPdfHtml({
+      sheet: { ...a4Sheet, rows: [a4Sheet.rows[0]] },
+      profile,
+      kopSuratOverride: "maleo",
+      includeTransportColumn: false,
+      recipientMode: "MANUAL",
+      tanggalCetak: "2026-10-09",
+      includeTandaTerima: true,
+      includeSlipGaji: true,
+      includeKwitansi: true,
+      kwitansiTax: {
+        taxMode: "WITH_TAX",
+        ppnPct: 0,
+        ppnBasis: "EXCLUSIVE",
+        pphType: "PPH21",
+        pphPct: 0.5,
+      },
+    });
+    expect(a4TaxHtml).toContain("Total Diterima Bersih");
+    expect(a4TaxHtml).toMatch(/Rp\s*28\.649/);
+    expect(a4TaxHtml).toMatch(/Rp\s*5\.701\.227/);
+
+    // 6. B.4b Sertifikasi STEM.org (PKP) renders DPP 100/111, PPN 11%, PPh 23 Rp432.432 & net Rp23.567.568
+    const b4bDraft = buildDefaultRabPosDraft("4b", profile);
+    const b4bHtml = renderGenericEvidencePdfHtml({
+      type: "INVOICE_KUITANSI_MITRA",
+      draft: {
+        ...b4bDraft,
+        kopSurat: "maleo",
+        includeInvoice: false,
+        includeDaftarTandaTerima: true,
+        includeKwitansi: true,
+      },
+      profile,
+      includeKwitansiSlips: true,
+    });
+    expect(b4bHtml).toMatch(/Rp\s*21\.621\.622/);
+    expect(b4bHtml).toMatch(/Rp\s*432\.432/);
+    expect(b4bHtml).toMatch(/Rp\s*23\.567\.568/);
+
+    // 7. Standalone Audit PDF with useBkuDefaultTax applies BKU tax rules automatically + activity period on Slip
+    const auditPdfHtml = renderStandaloneKwitansiPdfHtml({
+      items: [
+        {
+          noKwitansi: "047/SH-SNT/MTC/IX/2026",
+          tanggal: "2026-10-09",
+          sudahTerimaDari: "Yayasan Maleo Talenta Cendekia",
+          perihal: "Honorarium Koordinator Wilayah 2 bulan September 2026",
+          rabCode: "A.3",
+          rabLabel: "A.3 - Koordinator Wilayah",
+          penerima: "Jully Tjindrawan",
+          amount: 10800000,
+        },
+        {
+          noKwitansi: "KWT.2026.09.15.120",
+          tanggal: "2026-09-15",
+          sudahTerimaDari: "Yayasan Maleo Talenta Cendekia",
+          perihal: "Biaya sertifikasi internasional master of trainer STEM.org",
+          rabCode: "B.4b",
+          rabLabel: "B.4b - Sertifikasi STEM.org",
+          penerima: "PT Jully Tjindrawan Robotik",
+          amount: 24000000,
+        },
+      ],
+      kopSurat: "maleo",
+      kotaPengesahan: "Jakarta",
+      includeReceipts: false,
+      profile,
+      useBkuDefaultTax: true,
+    });
+    expect(auditPdfHtml).toContain("September 2026");
+    expect(auditPdfHtml).toMatch(/Rp\s*270\.000/);
+    expect(auditPdfHtml).toMatch(/Rp\s*10\.530\.000/);
+    expect(auditPdfHtml).toMatch(/Rp\s*432\.432/);
+    expect(auditPdfHtml).toMatch(/Rp\s*23\.567\.568/);
   });
 });

@@ -1,6 +1,7 @@
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
   DEFAULT_SLIP_KEGIATAN_LABEL,
+  resolveMaleoBkuTaxRule,
   resolvePersonnelRoleFromRab,
 } from "./snt-brand-kop";
 import { getExpenseReceiptUrls } from "./expense-receipts";
@@ -26,7 +27,7 @@ import {
   SntFasilitatorRecord,
   SntReportProfile,
 } from "./snt-report-templates";
-import { formatBkuAlignedUraian } from "./snt-rab-scope";
+import { extractRecipientFromUraian, formatBkuAlignedUraian } from "./snt-rab-scope";
 
 export type RabPosCode =
   | "1"
@@ -583,6 +584,132 @@ export function isKorwilRealExpensePos(code: string): boolean {
   return c === "2a" || c === "2b" || c === "2c" || c === "3a";
 }
 
+/**
+ * Pos RAB transportasi PP yang tetap wajib menggunakan nilai tiket aktual (REAL)
+ * beserta lampiran bukti tiket sesuai catatan R16/R17 BKU Utama:
+ * - B.2a: Perjalanan Dinas Korwil - Transportasi
+ * - B.3a: Biaya Perjalanan Pindah Fasilitator (Transport PP)
+ */
+export function isActualTicketTransportPos(code: string): boolean {
+  const c = String(code || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  return c === "2a" || c === "3a";
+}
+
+/**
+ * Mengonversi transaksi PELAPORAN (BKU/SPJ) dari DB menjadi baris rincian EvidenceLineItem
+ * yang persis selaras tanggal, uraian, nominal, dan nomor kwitansinya dengan BKU Utama & BKU Sendiri,
+ * sembari menjaga nama fasilitator dari daftar fasilitator aplikasi pada pos fasilitator.
+ */
+export function buildBkuPelaporanLineItems(
+  expenses: SntExpenseRecord[],
+  fallbackTitle: string,
+  rabCode: string,
+  fasilitators: SntFasilitatorRecord[] = [],
+  defaultPenerima: string = DEFAULT_SNT_KORWIL_PROFILE.nama
+): EvidenceLineItem[] {
+  const normCode = String(rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  const isFasilPos = ["4", "3a", "3b", "6a", "6b", "7a"].includes(normCode);
+
+  const sorted = [...(expenses || [])].sort((a, b) => {
+    const da = new Date(a.date || a.createdAt || 0).getTime();
+    const db = new Date(b.date || b.createdAt || 0).getTime();
+    return da - db;
+  });
+
+  return sorted.map((exp) => {
+    const d = exp.date || exp.createdAt;
+    const tanggal = d
+      ? new Date(d).toISOString().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    const desc = (exp.description || "").trim() || fallbackTitle;
+    const matchedLocId =
+      matchWilayah2LocationId(exp.lokasiSnt) ||
+      matchWilayah2LocationId(exp.fasilitator?.lokasiSNT) ||
+      matchWilayah2LocationId(desc);
+    const matchedLocLabel = matchedLocId
+      ? SNT_WILAYAH_2_LOCATIONS.find((l) => l.id === matchedLocId)?.label
+      : undefined;
+    const lokasi =
+      (exp.lokasiSnt && exp.lokasiSnt.trim()) ||
+      matchedLocLabel ||
+      exp.fasilitator?.lokasiSNT ||
+      "Wilayah 2";
+
+    const appPrimaryFasil = matchedLocId
+      ? pickPrimaryWilayah2Facilitator(fasilitators, matchedLocId)?.namaLengkap
+      : undefined;
+
+    let penerima = defaultPenerima;
+    if (normCode === "3") {
+      penerima = DEFAULT_SNT_KORWIL_PROFILE.nama;
+    } else if (normCode === "5") {
+      penerima = DEFAULT_SNT_ADMIN_PROFILE.nama;
+    } else if (isFasilPos) {
+      penerima =
+        exp.fasilitator?.namaLengkap?.trim() ||
+        appPrimaryFasil ||
+        extractRecipientFromUraian(desc) ||
+        defaultPenerima;
+    } else {
+      penerima =
+        exp.fasilitator?.namaLengkap?.trim() ||
+        extractRecipientFromUraian(desc) ||
+        defaultPenerima;
+    }
+
+    const amount = Math.max(0, Math.round(Number(exp.amount) || 0));
+    let volume = 1;
+    let satuan = "transaksi";
+    let hargaSatuan = amount;
+
+    const unitPattern = desc.match(
+      /\(\s*(\d+(?:[.,]\d+)?)\s*(pertemuan|hari|malam|bulan|unit|orang|org|paket|jam|salinan|laporan)?\s*[×x]\s*Rp\.?\s*([\d.]+)/i
+    );
+    if (unitPattern) {
+      const parsedVol = Number(unitPattern[1].replace(",", "."));
+      const parsedUnitPrice = Number(unitPattern[3].replace(/\./g, ""));
+      if (
+        Number.isFinite(parsedVol) &&
+        parsedVol > 0 &&
+        Number.isFinite(parsedUnitPrice) &&
+        parsedUnitPrice > 0 &&
+        Math.abs(Math.round(parsedVol * parsedUnitPrice) - amount) <= 10
+      ) {
+        volume = parsedVol;
+        satuan = (unitPattern[2] || "unit").toLowerCase();
+        hargaSatuan = parsedUnitPrice;
+      }
+    } else if (normCode === "3" || normCode === "5") {
+      satuan = "bulan";
+    } else if (normCode === "3b") {
+      satuan = "bulan";
+    }
+
+    const receiptUrls = getExpenseReceiptUrls(exp);
+    const noDokumen = getValidKwitansiNumber(exp) || undefined;
+
+    return {
+      id: `db-${exp.id}`,
+      tanggal,
+      lokasi,
+      uraian: desc,
+      penerima,
+      volume,
+      satuan,
+      hargaSatuan,
+      nominal: amount,
+      noDokumen,
+      receiptUrls,
+    };
+  });
+}
+
 export const SNT_KOMPETISI_BKU_PERIODS = [
   { key: "2026-10", tanggal: "2026-10-30", label: "Oktober 2026", meetings: 10 },
   { key: "2026-11", tanggal: "2026-11-30", label: "November 2026", meetings: 12 },
@@ -601,6 +728,7 @@ export function buildDefaultRabPosDraft(
   const maleoName = "Yayasan Maleo Talenta Cendekia";
   const signerName = DEFAULT_SNT_KORWIL_PROFILE.nama;
   const slipProfile = defaultSlipProfileForPos(meta);
+  const bkuTaxRule = resolveMaleoBkuTaxRule(meta.code, 1000000);
   const baseFlags = {
     rabCode: meta.code,
     rabCodeLabel: meta.displayCode,
@@ -612,6 +740,11 @@ export function buildDefaultRabPosDraft(
     includeKwitansi: meta.defaultDocs.includeKwitansi,
     tandaTerimaDibayarkanOleh: DEFAULT_ROBOTIC_PREPARER_LABEL,
     monthlyPrintFilter: (meta.isMonthlyByDefault ? "SPLIT_EACH_MONTH" : "ALL") as GenericEvidenceDraft["monthlyPrintFilter"],
+    kwitansiTaxMode: bkuTaxRule.taxMode,
+    kwitansiPpnPct: bkuTaxRule.ppnPct,
+    kwitansiPpnBasis: bkuTaxRule.ppnBasis,
+    kwitansiPphType: bkuTaxRule.pphType,
+    kwitansiPphPct: bkuTaxRule.pphPct,
     ...slipProfile,
   };
 
@@ -722,6 +855,7 @@ export function buildDefaultRabPosDraft(
   }
 
   if (code === "1b") {
+    const b1bDates = ["2026-10-05", "2026-11-05", "2026-12-04"];
     return {
       ...baseFlags,
       ...defaultBank,
@@ -733,14 +867,14 @@ export function buildDefaultRabPosDraft(
       recipientMode: "MANUAL",
       judulDokumen: meta.fullTitle,
       periodeLabel: "September – November 2026 (3 Kali × 6 Lokasi)",
-      tanggalDokumen: "2026-09-30",
+      tanggalDokumen: "2026-10-05",
       sudahTerimaDari: maleoName,
       catatan: `Pagu RAB ${meta.displayCode}: ${meta.rabFormula}`,
-      items: SNT_HONOR_MONTH_OPTIONS.slice(0, 3).map((m) => ({
+      items: SNT_HONOR_MONTH_OPTIONS.slice(0, 3).map((m, idx) => ({
         id: `b1b-${m.key}`,
-        tanggal: m.defaultDate,
+        tanggal: b1bDates[idx] || m.defaultDate,
         lokasi: "Wilayah 2 (6 Lokasi)",
-        uraian: `Penyusunan & pencetakan Laporan Bulanan SNT Wilayah 2 — Bulan ${m.label} (6 lokasi × Rp200.000)`,
+        uraian: `Biaya penggandaan & penjilidan Laporan Bulanan ke-${idx + 1} (${m.label.replace(" 2026", "")}) - 6 lokasi`,
         penerima: signerName,
         volume: 6,
         satuan: "laporan",
@@ -762,15 +896,15 @@ export function buildDefaultRabPosDraft(
       recipientMode: "MANUAL",
       judulDokumen: meta.fullTitle,
       periodeLabel: "Desember 2026",
-      tanggalDokumen: "2026-12-20",
+      tanggalDokumen: "2026-12-05",
       sudahTerimaDari: maleoName,
       catatan: `Pagu RAB ${meta.displayCode}: ${meta.rabFormula}`,
       items: [
         {
           id: "b1c-1",
-          tanggal: "2026-12-20",
+          tanggal: "2026-12-05",
           lokasi: "Wilayah 2",
-          uraian: "Penyusunan & pencetakan Laporan Akhir SNT Wilayah 2",
+          uraian: "Biaya penggandaan & penjilidan Laporan Akhir SNT Wilayah 2",
           penerima: signerName,
           volume: 1,
           satuan: "salinan",
@@ -935,14 +1069,14 @@ export function buildDefaultRabPosDraft(
       ...baseFlags,
       ...roboticBank,
       invoiceNo: "INV/RE/2026/XII/001",
-      tanggalDokumen: "2026-12-02",
+      tanggalDokumen: "2026-10-09",
       signerName,
       items: [
         {
           id: "b4a-rab-1",
-          tanggal: "2026-09-30",
+          tanggal: "2026-10-09",
           lokasi: "Wilayah 2 (6 Lokasi)",
-          uraian: "Pelatihan In/On Boarding calon fasilitator SNT Wilayah 2 oleh Tim Program (106 jam × Rp200.000)",
+          uraian: "Biaya Pelatihan In 1 Calon Fasilitator (26 Agust - 08 Sept)",
           penerima: signerName,
           volume: 106,
           satuan: "jam",
@@ -960,14 +1094,14 @@ export function buildDefaultRabPosDraft(
       ...baseFlags,
       ...roboticBank,
       invoiceNo: "INV/RE/2026/XII/001",
-      tanggalDokumen: "2026-12-02",
+      tanggalDokumen: "2026-09-15",
       signerName,
       items: [
         {
           id: "b4b-rab-1",
-          tanggal: "2026-10-31",
+          tanggal: "2026-09-15",
           lokasi: "Wilayah 2 (6 Lokasi)",
-          uraian: "Biaya Sertifikasi Internasional STEM.org untuk Fasilitator SNT Wilayah 2 (6 org × Rp4.000.000)",
+          uraian: "Biaya sertifikasi internasional master of trainer STEM.org (6 org x Rp4.000.000)",
           penerima: signerName,
           volume: 6,
           satuan: "orang",
@@ -985,7 +1119,7 @@ export function buildDefaultRabPosDraft(
       ...baseFlags,
       ...roboticBank,
       invoiceNo: "INV/RE/2026/XII/001",
-      tanggalDokumen: "2026-12-02",
+      tanggalDokumen: "2026-09-21",
       signerName,
       judulDokumen: meta.fullTitle,
     };
