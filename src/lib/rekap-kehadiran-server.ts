@@ -1,10 +1,12 @@
 import { GoogleGenAI } from "@google/genai";
 import {
+  filterParsedAttendanceByBulan,
   formatIsoDateShortId,
   parseAttendanceTableFromTabLines,
   ParsedAttendancePdfResult,
   ParsedPdfFacilitatorAttendance,
   parseIndonesianDateToIso,
+  RekapAbsentDay,
   RekapAttendanceDay,
 } from "./rekap-kehadiran";
 
@@ -96,7 +98,8 @@ export async function extractTabLinesFromPdfBuffer(
 }
 
 async function parseAttendancePdfWithGeminiFallback(
-  buffer: Buffer
+  buffer: Buffer,
+  targetBulan?: string | null
 ): Promise<ParsedAttendancePdfResult> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -105,26 +108,42 @@ async function parseAttendancePdfWithGeminiFallback(
 
   const ai = new GoogleGenAI({ apiKey });
   const pdfBase64 = buffer.toString("base64");
-  const prompt = `Ekstrak data kehadiran pembelajaran fasilitator per tanggal dari PDF Rekap Kehadiran ini.
+  const bulanHint =
+    targetBulan && /^\d{4}-\d{2}$/.test(targetBulan)
+      ? `Fokuskan ekstraksi pada bulan ${targetBulan} (tetapi tetap baca tanggal akurat YYYY-MM-DD per baris).`
+      : "Jika PDF mencakup beberapa bulan (mis. Sep-Des 2026), ekstrak semua baris tabel dengan tanggal YYYY-MM-DD yang tepat dan set bulan ke null.";
+  const prompt = `Ekstrak data kehadiran pembelajaran fasilitator per tanggal dari PDF Rekap Kehadiran / Rekapitulasi Kehadiran Mengajar ini.
+PENTING:
+- Baca langsung baris demi baris di tabel kehadiran (JANGAN mengandalkan kotak Ringkasan Kehadiran di bagian bawah karena kadang salah rumus).
+- Masukkan baris yang berstatus Hadir ke array "days".
+- Masukkan baris yang berstatus Tidak Hadir / Izin / Sakit / Alpa ke array "absentDays" (JANGAN masukkan ke "days").
+- ${bulanHint}
+
 Kembalikan JSON dengan struktur:
 {
   "bulan": "YYYY-MM atau null",
   "lokasiHint": "nama lokasi SNT atau null",
   "facilitators": [
     {
-      "namaPdf": "Nama Fasilitator sesuai PDF",
+      "namaPdf": "Nama Fasilitator / Nama Guru sesuai PDF",
       "days": [
         {
           "tanggal": "YYYY-MM-DD",
-          "kelas": ["Kelas 7A", "Kelas 7B"],
-          "jumlahSesi": 2,
-          "program": ["Intrakurikuler (KKA)"]
+          "kelas": ["KKA Kelas X & Ekskul Robotik"],
+          "jumlahSesi": 1,
+          "program": ["Intrakurikuler (KKA)", "Ekstrakurikuler Robotik"]
+        }
+      ],
+      "absentDays": [
+        {
+          "tanggal": "YYYY-MM-DD",
+          "status": "Tidak Hadir (izin)",
+          "kelas": ["KKA Kelas VII (SMP)"]
         }
       ]
     }
   ]
-}
-Hanya masukkan tanggal ketika fasilitator berstatus Hadir.`;
+}`;
 
   for (const model of ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash"]) {
     try {
@@ -152,6 +171,11 @@ Hanya masukkan tanggal ketika fasilitator berstatus Hadir.`;
             kelas?: unknown;
             jumlahSesi?: unknown;
             program?: unknown;
+          }>;
+          absentDays?: Array<{
+            tanggal?: unknown;
+            status?: unknown;
+            kelas?: unknown;
           }>;
         }>;
       };
@@ -181,20 +205,45 @@ Hanya masukkan tanggal ketika fasilitator berstatus Hadir.`;
                       a.tanggal.localeCompare(b.tanggal)
                     )
                 : [];
+              const absentDays: RekapAbsentDay[] = Array.isArray(f?.absentDays)
+                ? f.absentDays
+                    .map((d): RekapAbsentDay | null => {
+                      const pDate = parseIndonesianDateToIso(String(d?.tanggal || ""));
+                      if (!pDate) return null;
+                      const kelas = Array.isArray(d?.kelas)
+                        ? d.kelas.map((k: unknown) => String(k).trim()).filter(Boolean)
+                        : [];
+                      return {
+                        tanggal: pDate.iso,
+                        labelTanggal: formatIsoDateShortId(pDate.iso),
+                        status: String(d?.status || "Tidak Hadir").trim(),
+                        kelas,
+                      };
+                    })
+                    .filter((d): d is RekapAbsentDay => d !== null)
+                    .sort((a: RekapAbsentDay, b: RekapAbsentDay) =>
+                      a.tanggal.localeCompare(b.tanggal)
+                    )
+                : [];
               return {
                 namaPdf: String(f?.namaPdf || "").trim(),
                 totalSesi: days.reduce((s, d) => s + d.jumlahSesi, 0),
                 days,
+                ...(absentDays.length > 0 ? { absentDays } : {}),
               };
             })
-            .filter((f: ParsedPdfFacilitatorAttendance) => f.namaPdf && f.days.length > 0)
+            .filter(
+              (f: ParsedPdfFacilitatorAttendance) =>
+                Boolean(f.namaPdf) && (f.days.length > 0 || (f.absentDays?.length ?? 0) > 0)
+            )
         : [];
 
-      return {
+      const rawResult: ParsedAttendancePdfResult = {
         bulan: typeof parsed?.bulan === "string" ? parsed.bulan : null,
         lokasiHint: typeof parsed?.lokasiHint === "string" ? parsed.lokasiHint : null,
         facilitators,
       };
+      return filterParsedAttendanceByBulan(rawResult, targetBulan);
     } catch (err) {
       console.warn(`[Kehadiran AI] ${model} failed:`, err);
     }
@@ -204,11 +253,12 @@ Hanya masukkan tanggal ketika fasilitator berstatus Hadir.`;
 }
 
 export async function parseAttendancePdfBuffer(
-  buffer: Buffer
+  buffer: Buffer,
+  targetBulan?: string | null
 ): Promise<ParsedAttendancePdfResult> {
   try {
     const tabLines = await extractTabLinesFromPdfBuffer(buffer);
-    const deterministic = parseAttendanceTableFromTabLines(tabLines);
+    const deterministic = parseAttendanceTableFromTabLines(tabLines, targetBulan);
     if (deterministic.facilitators.length > 0) {
       return deterministic;
     }
@@ -216,5 +266,5 @@ export async function parseAttendancePdfBuffer(
     console.warn("[Kehadiran PDF] Deterministic parse failed, falling back to Gemini:", err);
   }
 
-  return parseAttendancePdfWithGeminiFallback(buffer);
+  return parseAttendancePdfWithGeminiFallback(buffer, targetBulan);
 }

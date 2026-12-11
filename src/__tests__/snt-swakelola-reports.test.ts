@@ -362,7 +362,7 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     expect(b3bReal[0].amount).toBe(850000);
   });
 
-  it("supports Versi BKU Maleo (18 Pos W2), sequential voucher fallback, a.n. descriptions, and Maleo signatories", () => {
+  it("supports Versi BKU Maleo (19 Pos W2 incl. A.2), sequential voucher fallback, a.n. descriptions, and Maleo signatories", () => {
     const categoriesMixed: SntRabCategoryRecord[] = [
       {
         id: "cat-a",
@@ -460,14 +460,14 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     );
     expect(oktRows.some((r) => r.noBukti === "PJK-P/002")).toBe(true);
 
-    // Realisasi Anggaran scopes to 18 Wilayah 2 pos in MALEO_W2 mode
+    // Realisasi Anggaran scopes to 19 Wilayah 2 pos (including Pos A.2) in MALEO_W2 mode
     const realisasiMaleo = buildSwakelolaRealisasiBundle(
       extracted.expenses,
       extracted.budgetByCode,
       extracted.officialPaguTotal,
       cfgMaleo
     );
-    expect(realisasiMaleo.total.rows).toHaveLength(18);
+    expect(realisasiMaleo.total.rows).toHaveLength(19);
     expect(realisasiMaleo.total.rows.some((r) => r.code === "1")).toBe(false);
 
     // PDF output reflects Maleo signatories in MALEO_W2 mode vs Wilayah 2 in WILAYAH_2 mode

@@ -1,6 +1,13 @@
+import fs from "fs/promises";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyReceiptToken } from "@/lib/receipt-link";
+import {
+  extractLocalFileSegmentsFromUrl,
+  getMimeTypeForFilename,
+  isLocalFileUrl,
+  resolveSafeOfflineFilePath,
+} from "@/lib/offline-storage";
 
 export async function GET(
   req: Request,
@@ -46,6 +53,46 @@ export async function GET(
       );
     }
 
+    const safeName = (rekap.fasilitator?.namaLengkap || "Fasilitator")
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    const labelType = type === "h" ? "Honor" : "Transport";
+
+    // Mode Offline: jika bukti tersimpan secara lokal, baca langsung dari disk lokal
+    if (isLocalFileUrl(sourceUrl)) {
+      const segments = extractLocalFileSegmentsFromUrl(sourceUrl);
+      const localPath = segments ? resolveSafeOfflineFilePath(segments) : null;
+      if (!localPath) {
+        return NextResponse.json(
+          { error: "Sumber berkas bukti lokal tidak valid" },
+          { status: 403 }
+        );
+      }
+      try {
+        const fileBuf = await fs.readFile(localPath);
+        const contentType = getMimeTypeForFilename(localPath);
+        const ext = contentType.includes("pdf")
+          ? "pdf"
+          : contentType.includes("jpeg") || contentType.includes("jpg")
+          ? "jpg"
+          : "png";
+        const filename = `Bukti_${labelType}_${safeName}_${rekap.bulan || "SNT"}.${ext}`;
+        return new NextResponse(new Uint8Array(fileBuf), {
+          status: 200,
+          headers: {
+            "Content-Type": contentType,
+            "Content-Disposition": `inline; filename="${filename}"`,
+            "Cache-Control": "private, max-age=3600",
+          },
+        });
+      } catch {
+        return NextResponse.json(
+          { error: "Berkas bukti lokal tidak ditemukan" },
+          { status: 404 }
+        );
+      }
+    }
+
     // Validasi SSRF: hanya fetch URL dari origin storage resmi aplikasi ini
     const supabaseUrlEnv = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
     let isAllowedOrigin = false;
@@ -81,10 +128,6 @@ export async function GET(
       ? "jpg"
       : "png";
 
-    const safeName = (rekap.fasilitator?.namaLengkap || "Fasilitator")
-      .replace(/[^a-zA-Z0-9_-]+/g, "_")
-      .replace(/^_+|_+$/g, "");
-    const labelType = type === "h" ? "Honor" : "Transport";
     const filename = `Bukti_${labelType}_${safeName}_${rekap.bulan || "SNT"}.${ext}`;
 
     const bytes = await upstream.arrayBuffer();

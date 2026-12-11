@@ -70,7 +70,7 @@ export function suggestCashflowAccountCode(params: {
   if (descLower.includes("ppn") || descLower.includes("pph") || descLower.includes("pajak")) {
     return "600.10.037"; // Penerimaan Negara
   }
-  if (text.includes("makan") || text.includes("konsumsi") || text.includes("lunch")) {
+  if (text.includes("makan") || text.includes("konsumsi") || text.includes("lunch") || text.includes("dinner")) {
     return "600.10.022"; // Biaya Makan Minum
   }
   if (text.includes("transport") || text.includes("bandara") || text.includes("grab") || text.includes("taxi")) {
@@ -113,8 +113,15 @@ export function inferIyrcBudgetPos(params: {
       text.includes("laundry") ||
       text.includes("print") ||
       text.includes("banner") ||
+      text.includes("spanduk") ||
+      text.includes("korcin") ||
+      text.includes("flexy") ||
       text.includes("maket") ||
       text.includes("game mat") ||
+      text.includes("game field") ||
+      text.includes("seragam") ||
+      text.includes("espcam") ||
+      text.includes("dinner") ||
       text.includes("alat-alat")
     ) {
       return "TAMBAHAN";

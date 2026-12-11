@@ -93,9 +93,9 @@ export const WORKSPACES: Record<WorkspaceId, WorkspaceMeta> = {
   },
   cashflow: {
     id: "cashflow",
-    name: "Cashflow 3 Proyek",
-    shortName: "Cashflow",
-    subtitle: "Bina Insani · ASMI · IYRC",
+    name: "Cashflow IYRC 2026",
+    shortName: "IYRC 2026",
+    subtitle: "Pencatatan & Laba Rugi IYRC",
     href: "/cashflow",
     icon: Layers,
     accentBg: "bg-teal-600",
@@ -270,12 +270,11 @@ export const NAV_GROUPS: Record<WorkspaceId, NavGroup[]> = {
   ],
   cashflow: [
     {
-      label: "Arus Kas Proyek",
+      label: "Keuangan IYRC China 2026",
       items: [
-        { title: "Dashboard & Profit", href: "/cashflow", icon: LayoutDashboard },
-        { title: "Transaksi Keuangan", href: "/cashflow/transactions", icon: Wallet },
-        { title: "Laporan Arus Kas", href: "/cashflow/laporan", icon: ClipboardList },
-        { title: "IYRC China 2026", href: "/cashflow/iyrc", icon: Globe },
+        { title: "Ringkasan & Input", href: "/cashflow", icon: LayoutDashboard },
+        { title: "Buku Transaksi", href: "/cashflow/transactions", icon: Wallet },
+        { title: "Laporan Detail & Cetak", href: "/cashflow/laporan", icon: ClipboardList },
       ],
     },
   ],

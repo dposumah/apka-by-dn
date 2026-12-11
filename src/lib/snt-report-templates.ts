@@ -155,7 +155,9 @@ export interface SntReportProfile {
   ttdAdminUrl?: string;
 }
 
+export const DEFAULT_TTD_KETUA_YAYASAN_URL = "/signatures/ttd-ketua-mutiara.png";
 export const DEFAULT_TTD_KORWIL_URL = "/signatures/ttd-korwil-jully.png";
+export const DEFAULT_TTD_STEMPEL_RE_URL = "/signatures/ttd-stempel-re-jully.png";
 export const DEFAULT_TTD_ADMIN_URL = "/signatures/ttd-admin-galvin.png";
 
 export function getDefaultSntReportProfile(): SntReportProfile {
@@ -197,7 +199,7 @@ export function getDefaultSntReportProfile(): SntReportProfile {
     maleoBankName: "BANK MANDIRI",
     maleoBankAccount: "",
     maleoBankHolder: "MALEO TALENTA CENDEKIA",
-    ttdKetuaYayasanUrl: "",
+    ttdKetuaYayasanUrl: DEFAULT_TTD_KETUA_YAYASAN_URL,
     ttdKorwilUrl: DEFAULT_TTD_KORWIL_URL,
     ttdAdminUrl: DEFAULT_TTD_ADMIN_URL,
   };

@@ -75,7 +75,10 @@ import {
   StandaloneKwitansiPdfItem,
 } from "@/lib/snt-report-pdf";
 import { formatBkuPdfTitle } from "@/lib/snt-rab-scope";
-import { generateAndAttachEvidencePdf } from "@/lib/snt-pdf-evidence-upload";
+import {
+  formatEvidenceSaveBanner,
+  generateAndAttachEvidencePdf,
+} from "@/lib/snt-pdf-evidence-upload";
 import { resolveMaleoBkuTaxRule, type KwitansiTaxConfig } from "@/lib/snt-brand-kop";
 import { KwitansiTaxControls } from "@/components/snt/KwitansiTaxControls";
 
@@ -451,8 +454,12 @@ export function KwitansiAuditTab({
       notify("Popup diblokir browser. Izinkan popup untuk mencetak / menyimpan PDF Kwitansi.");
       return;
     }
+    const baseTag = `<base href="${window.location.origin}/" />`;
+    const htmlWithBase = html.includes("<head>")
+      ? html.replace("<head>", `<head>\n  ${baseTag}`)
+      : html;
     w.document.open();
-    w.document.write(html);
+    w.document.write(htmlWithBase);
     w.document.close();
   };
 
@@ -487,6 +494,15 @@ export function KwitansiAuditTab({
         fileNameBase,
         expenseIds: [row.expenseId],
         downloadCopy,
+        driveMetadata: {
+          rabCode: item.rabCode,
+          tanggal: item.tanggal,
+          uraian: item.perihal,
+          penerima: item.fasilitator?.namaLengkap || item.penerima,
+          nominal: item.amount,
+          noKwitansi: item.noKwitansi,
+          docType: "Kwitansi / Slip",
+        },
       });
       if (!res.success) {
         setStatusBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti." });
@@ -494,7 +510,7 @@ export function KwitansiAuditTab({
       }
       setStatusBanner({
         type: "ok",
-        text: `PDF "${res.fileName}" berhasil disimpan otomatis sebagai bukti pendukung tanpa menghapus nota lama.`,
+        text: formatEvidenceSaveBanner(res),
       });
       router.refresh();
     } finally {
@@ -543,6 +559,15 @@ export function KwitansiAuditTab({
           fileNameBase,
           expenseIds: [row.expenseId],
           downloadCopy: false,
+          driveMetadata: {
+            rabCode: item.rabCode,
+            tanggal: item.tanggal,
+            uraian: item.perihal,
+            penerima: item.fasilitator?.namaLengkap || item.penerima,
+            nominal: item.amount,
+            noKwitansi: item.noKwitansi,
+            docType: "Kwitansi / Slip",
+          },
         });
         if (res.success) successCount += 1;
         else failCount += 1;
@@ -816,8 +841,12 @@ export function KwitansiAuditTab({
       notify("Popup diblokir browser. Izinkan popup untuk mencetak Buku Register.");
       return;
     }
+    const baseTag = `<base href="${window.location.origin}/" />`;
+    const htmlWithBase = html.includes("<head>")
+      ? html.replace("<head>", `<head>\n  ${baseTag}`)
+      : html;
     w.document.open();
-    w.document.write(html);
+    w.document.write(htmlWithBase);
     w.document.close();
   };
 
@@ -917,6 +946,15 @@ export function KwitansiAuditTab({
         fileNameBase,
         expenseIds: [pdfModal.expenseId],
         downloadCopy: true,
+        driveMetadata: {
+          rabCode: item.rabCode,
+          tanggal: item.tanggal,
+          uraian: item.perihal,
+          penerima: item.fasilitator?.namaLengkap || item.penerima,
+          nominal: item.amount,
+          noKwitansi: item.noKwitansi,
+          docType: "Kwitansi / Slip",
+        },
       });
       if (!res.success) {
         setStatusBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti." });
@@ -924,7 +962,7 @@ export function KwitansiAuditTab({
       }
       setStatusBanner({
         type: "ok",
-        text: `PDF "${res.fileName}" berhasil diunduh dan langsung terpasang di kolom Bukti/Nota.`,
+        text: formatEvidenceSaveBanner(res),
       });
       setPdfModal(null);
       router.refresh();

@@ -3,6 +3,24 @@ import { createClient } from '@supabase/supabase-js'
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
 
+let cachedOfflineMode: boolean | null = null
+
+async function isRuntimeOfflineMode(): Promise<boolean> {
+  if (cachedOfflineMode !== null) return cachedOfflineMode
+  try {
+    const res = await fetch('/api/runtime-mode', { cache: 'no-store' })
+    if (res.ok) {
+      const data = await res.json()
+      cachedOfflineMode = data?.offlineMode === true
+      return cachedOfflineMode
+    }
+  } catch {
+    // Ignore and fall back to online behavior
+  }
+  cachedOfflineMode = false
+  return false
+}
+
 // Singleton Supabase client for client-side uploads
 let supabaseInstance: any = null
 
@@ -130,8 +148,11 @@ export async function uploadFileClient(file: File, folder = 'receipts'): Promise
   const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.${fileExt}`
   const filePath = `${folder}/${fileName}`
 
-  // 2. Coba unggah LANGSUNG ke Supabase Storage (Bypass limit 4.5 MB Vercel)
-  const supabase = getSupabase()
+  // 2. Cek mode offline lokal: jika offline, unggah langsung ke penyimpanan lokal melalui /api/upload
+  const offlineMode = await isRuntimeOfflineMode()
+
+  // 3. Jika mode online, coba unggah LANGSUNG ke Supabase Storage (Bypass limit 4.5 MB Vercel)
+  const supabase = offlineMode ? null : getSupabase()
   if (supabase) {
     try {
       const { data, error } = await supabase.storage
@@ -156,9 +177,10 @@ export async function uploadFileClient(file: File, folder = 'receipts'): Promise
     }
   }
 
-  // 3. Fallback: jika direct upload ke Supabase gagal, coba melalui /api/upload
+  // 4. Mode offline lokal atau fallback: kirim ke /api/upload
   const formData = new FormData()
   formData.append('file', processedFile)
+  formData.append('folder', folder)
 
   const res = await fetch('/api/upload', {
     method: 'POST',

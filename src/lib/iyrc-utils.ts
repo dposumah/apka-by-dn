@@ -620,9 +620,9 @@ export function terbilang(n: number): string {
   return s.charAt(0).toUpperCase() + s.slice(1) + " rupiah";
 }
 
-// ==================== LABA RUGI, RAB & PAGU IYRC CHINA 2026 (upNov26) ====================
+// ==================== LABA RUGI, POSISI REALISASI & LEDGER LIVE IYRC CHINA 2026 ====================
 
-export const IYRC_PNL_VERSION = "26 November 2026 (upNov26)";
+export const IYRC_PNL_VERSION = "10 Desember 2026 (Posisi Terakhir Sheet)";
 
 export const IYRC_PNL_ASSUMPTIONS = {
   usdToIdr: 18500,
@@ -642,13 +642,14 @@ export const IYRC_PNL_ASSUMPTIONS = {
 };
 
 export type IyrcProgramKey = "SNT" | "GRETHA" | "TUNAS_BANGSA" | "KIT_SNT" | "STAF_RE";
+export type IyrcBudgetPosKey = "MY_ROBOT" | "KIT_PPN" | "HOTEL" | "TIKET_VISA" | "TAMBAHAN";
 
 export const IYRC_PROGRAM_OPTIONS: Array<{
   key: IyrcProgramKey;
   label: string;
   shortLabel: string;
 }> = [
-  { key: "SNT", label: "SNT – RAB Kemendikdasmen", shortLabel: "SNT" },
+  { key: "SNT", label: "SNT – RAB Kemendikdasmen & Pak Chindra", shortLabel: "SNT" },
   { key: "GRETHA", label: "Gretha – Pemda Kab. Kupang", shortLabel: "Gretha" },
   { key: "TUNAS_BANGSA", label: "Tunas Bangsa – 2 Siswa + Pak Hardian", shortLabel: "Tunas Bangsa" },
   { key: "KIT_SNT", label: "Pengadaan Kit SNT – Surat Penawaran 001", shortLabel: "Kit SNT" },
@@ -673,7 +674,7 @@ export interface IyrcRevenueSeedItem {
 }
 
 export interface IyrcExpenseBudgetPos {
-  key: "MY_ROBOT" | "KIT_PPN" | "HOTEL" | "TIKET_VISA" | "TAMBAHAN";
+  key: IyrcBudgetPosKey;
   code: string;
   label: string;
   shortLabel: string;
@@ -713,7 +714,7 @@ export interface IyrcHotel88LineItem {
   sharedWithGretha: boolean;
 }
 
-export interface IyrcAdditionalExpenseSeedItem {
+export interface IyrcExpenseSeedItem {
   seedKey: string;
   date: string; // YYYY-MM-DD
   description: string;
@@ -724,7 +725,7 @@ export interface IyrcAdditionalExpenseSeedItem {
   amount: number;
   program: IyrcProgramKey;
   allocationLabel: string;
-  budgetPos: "TAMBAHAN";
+  budgetPos: IyrcBudgetPosKey;
   initialStatus: "COMPLETED" | "PENDING";
   paymentMethod: "TRANSFER" | "BANK" | "CASH";
   vendorName: string;
@@ -732,6 +733,8 @@ export interface IyrcAdditionalExpenseSeedItem {
   defaultAccountCode: string;
   proofNote: string;
 }
+
+export type IyrcAdditionalExpenseSeedItem = IyrcExpenseSeedItem;
 
 export const IYRC_REVENUE_ITEMS: IyrcRevenueSeedItem[] = [
   {
@@ -743,12 +746,12 @@ export const IYRC_REVENUE_ITEMS: IyrcRevenueSeedItem[] = [
     qty: 1,
     unitPrice: 146400000,
     amount: 146400000,
-    initialStatus: "PENDING",
+    initialStatus: "COMPLETED",
     defaultDate: "2026-11-09",
     vendorName: "Kemendikdasmen (Program SNT Wilayah 2)",
     invoiceNumber: "RAB-SNT-W2-R1-091126",
     defaultAccountCode: "400.10.105",
-    sourceNote: "RAB SNT Wilayah 2, versi 9 Nov 2026",
+    sourceNote: "RAB SNT Wilayah 2, versi 9 Nov 2026 (Sudah Masuk)",
   },
   {
     budgetPos: "REV_SNT_2",
@@ -759,12 +762,12 @@ export const IYRC_REVENUE_ITEMS: IyrcRevenueSeedItem[] = [
     qty: 1,
     unitPrice: 61195360,
     amount: 61195360,
-    initialStatus: "PENDING",
+    initialStatus: "COMPLETED",
     defaultDate: "2026-11-09",
     vendorName: "Kemendikdasmen (Program SNT Wilayah 2)",
     invoiceNumber: "RAB-SNT-W2-R2-091126",
     defaultAccountCode: "400.10.105",
-    sourceNote: "RAB SNT Wilayah 2, versi 9 Nov 2026",
+    sourceNote: "RAB SNT Wilayah 2, versi 9 Nov 2026 (Sudah Masuk)",
   },
   {
     budgetPos: "REV_GRETHA",
@@ -780,7 +783,7 @@ export const IYRC_REVENUE_ITEMS: IyrcRevenueSeedItem[] = [
     vendorName: "Pemda Kab. Kupang",
     invoiceNumber: "INV/REX/SNT-IYRC/XI/2026/002",
     defaultAccountCode: "400.10.104",
-    sourceNote: "INV/REX/SNT-IYRC/XI/2026/002 (Sudah Lunas)",
+    sourceNote: "INV/REX/SNT-IYRC/XI/2026/002 (Sudah Masuk)",
   },
   {
     budgetPos: "REV_TUNAS_BANGSA",
@@ -791,12 +794,12 @@ export const IYRC_REVENUE_ITEMS: IyrcRevenueSeedItem[] = [
     qty: 2,
     unitPrice: 36500000,
     amount: 73000000,
-    initialStatus: "PENDING",
+    initialStatus: "COMPLETED",
     defaultDate: "2026-11-10",
     vendorName: "Sekolah Tunas Bangsa",
     invoiceNumber: "INV-IYRC-TB-2026",
     defaultAccountCode: "400.10.104",
-    sourceNote: "2 siswa × Rp 36.500.000",
+    sourceNote: "2 siswa × Rp 36.500.000 (Sudah Masuk)",
   },
   {
     budgetPos: "REV_EXTEND",
@@ -807,12 +810,28 @@ export const IYRC_REVENUE_ITEMS: IyrcRevenueSeedItem[] = [
     qty: 1,
     unitPrice: 6500000,
     amount: 6500000,
-    initialStatus: "PENDING",
+    initialStatus: "COMPLETED",
     defaultDate: "2026-11-10",
     vendorName: "Pak Hardian (Tunas Bangsa)",
     invoiceNumber: "EXT-IYRC-HARDIAN-2026",
     defaultAccountCode: "400.10.104",
-    sourceNote: "Menunggu konfirmasi & transfer Pak Hardian",
+    sourceNote: "Tambahan paket 6D5N Pak Hardian (Sudah Masuk)",
+  },
+  {
+    budgetPos: "REV_CHINDRA",
+    program: "SNT",
+    programLabel: "SNT – Pendamping",
+    description: "Pak Chindra – tambahan pemasukan IYRC",
+    category: "Tambahan Pemasukan IYRC",
+    qty: 1,
+    unitPrice: 2200000,
+    amount: 2200000,
+    initialStatus: "COMPLETED",
+    defaultDate: "2026-11-26",
+    vendorName: "Pak Chindra Saputra",
+    invoiceNumber: "REV-IYRC-CHINDRA-2026",
+    defaultAccountCode: "400.10.104",
+    sourceNote: "Pemasukan Pak Chindra sesuai Google Sheet posisi terakhir (Sudah Masuk)",
   },
   {
     budgetPos: "REV_KIT_SNT",
@@ -823,12 +842,12 @@ export const IYRC_REVENUE_ITEMS: IyrcRevenueSeedItem[] = [
     qty: 1,
     unitPrice: 42400000,
     amount: 42400000,
-    initialStatus: "PENDING",
+    initialStatus: "COMPLETED",
     defaultDate: "2026-11-10",
     vendorName: "Pengadaan Kit SNT (Kemendikdasmen)",
     invoiceNumber: "001/SPH/REX/XI/2026",
     defaultAccountCode: "400.10.102",
-    sourceNote: "001/SPH/REX/XI/2026 (4 siswa × Rp 10.600.000 incl. PPN)",
+    sourceNote: "001/SPH/REX/XI/2026 (4 siswa × Rp 10.600.000 incl. PPN, Sudah Masuk)",
   },
 ];
 
@@ -963,8 +982,270 @@ export const IYRC_HOTEL_88_ITEMS: IyrcHotel88LineItem[] = [
   },
 ];
 
-/** Bagian 8 Excel: 13 Item Realisasi Biaya Tambahan s.d. 26 Nov 2026 (Total Rp 29.577.800) */
-export const IYRC_ADDITIONAL_EXPENSE_ITEMS: IyrcAdditionalExpenseSeedItem[] = [
+/**
+ * Realisasi Pos 2 – Pos 5 (13 baris alokasi per program = Rp 289.151.802)
+ * Seluruhnya sudah merupakan realisasi Lunas (COMPLETED) agar buku transaksi
+ * menjadi sumber data tunggal (single source of truth) perhitungan keuntungan live.
+ */
+export const IYRC_CORE_EXPENSE_SEED_ITEMS: IyrcExpenseSeedItem[] = [
+  // Pos 2: Invoice MY-ROBOT WW2611-00002 ($7.070 @ Rp 18.500 = Rp 130.795.000)
+  {
+    seedKey: "CORE_MR_SNT",
+    date: "2026-11-10",
+    description: "Invoice MY-ROBOT WW2611-00002 – Paket 4D3N SNT (4 siswa + 2 guru)",
+    category: "Pos 2 - Registrasi MY-ROBOT",
+    currency: "USD",
+    originalAmount: 3080,
+    exchangeRate: 18500,
+    amount: 56980000,
+    program: "SNT",
+    allocationLabel: "SNT",
+    budgetPos: "MY_ROBOT",
+    initialStatus: "COMPLETED",
+    paymentMethod: "BANK",
+    vendorName: "MY-ROBOT WORLDWIDE SDN BHD",
+    invoiceNumber: "WW2611-00002-SNT",
+    defaultAccountCode: "600.10.027",
+    proofNote: "4 siswa ($530 × 4 = $2.120) + 2 guru ($480 × 2 = $960) = $3.080 @ Rp 18.500",
+  },
+  {
+    seedKey: "CORE_MR_GRETHA",
+    date: "2026-11-10",
+    description: "Invoice MY-ROBOT WW2611-00002 – Paket 4D3N Gretha Gratia Tameno",
+    category: "Pos 2 - Registrasi MY-ROBOT",
+    currency: "USD",
+    originalAmount: 590,
+    exchangeRate: 18500,
+    amount: 10915000,
+    program: "GRETHA",
+    allocationLabel: "Gretha",
+    budgetPos: "MY_ROBOT",
+    initialStatus: "COMPLETED",
+    paymentMethod: "BANK",
+    vendorName: "MY-ROBOT WORLDWIDE SDN BHD",
+    invoiceNumber: "WW2611-00002-GRETHA",
+    defaultAccountCode: "600.10.027",
+    proofNote: "1 siswa Gretha 4D3N = $590 @ Rp 18.500",
+  },
+  {
+    seedKey: "CORE_MR_TB",
+    date: "2026-11-10",
+    description: "Invoice MY-ROBOT WW2611-00002 – Paket 6D5N Tunas Bangsa (2 siswa + Pak Hardian)",
+    category: "Pos 2 - Registrasi MY-ROBOT",
+    currency: "USD",
+    originalAmount: 2440,
+    exchangeRate: 18500,
+    amount: 45140000,
+    program: "TUNAS_BANGSA",
+    allocationLabel: "Tunas Bangsa",
+    budgetPos: "MY_ROBOT",
+    initialStatus: "COMPLETED",
+    paymentMethod: "BANK",
+    vendorName: "MY-ROBOT WORLDWIDE SDN BHD",
+    invoiceNumber: "WW2611-00002-TB",
+    defaultAccountCode: "600.10.027",
+    proofNote: "Benjamin & Sebastian ($780 × 2 = $1.560) + Hardian ($880) = $2.440 @ Rp 18.500",
+  },
+  {
+    seedKey: "CORE_MR_STAF",
+    date: "2026-11-10",
+    description: "Invoice MY-ROBOT WW2611-00002 – Paket 4D3N Staf RE (Wisnu, Agung & Jully FOC)",
+    category: "Pos 2 - Registrasi MY-ROBOT",
+    currency: "USD",
+    originalAmount: 960,
+    exchangeRate: 18500,
+    amount: 17760000,
+    program: "STAF_RE",
+    allocationLabel: "Bersama",
+    budgetPos: "MY_ROBOT",
+    initialStatus: "COMPLETED",
+    paymentMethod: "BANK",
+    vendorName: "MY-ROBOT WORLDWIDE SDN BHD",
+    invoiceNumber: "WW2611-00002-STAF",
+    defaultAccountCode: "600.10.027",
+    proofNote: "Wisnu & Agung ($480 × 2 = $960) + Jully Tjindrawan FOC ($0) @ Rp 18.500",
+  },
+
+  // Pos 3: Robot Kit, Creative Kit & PPN Keluaran (Rp 42.806.802)
+  {
+    seedKey: "CORE_KIT_SNT",
+    date: "2026-11-10",
+    description: "Modal Robot Kit CodeSpark & Creative Kit – 4 Siswa SNT",
+    category: "Pos 3 - Robot Kit & PPN",
+    currency: "IDR",
+    originalAmount: 22060000,
+    exchangeRate: 1,
+    amount: 22060000,
+    program: "KIT_SNT",
+    allocationLabel: "Kit SNT",
+    budgetPos: "KIT_PPN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Pengadaan Kit Robotic Explorer",
+    invoiceNumber: "KIT-IYRC-SNT-04",
+    defaultAccountCode: "500.10.102",
+    proofNote: "4 anak × ($190 × Rp 18.500 + Rp 2.000.000 = Rp 5.515.000)",
+  },
+  {
+    seedKey: "CORE_PPN_KIT_SNT",
+    date: "2026-11-10",
+    description: "PPN Keluaran Disetor atas Penjualan Kit SNT (11/111 × Rp 42,4 jt)",
+    category: "Pos 3 - Robot Kit & PPN",
+    currency: "IDR",
+    originalAmount: 4201802,
+    exchangeRate: 1,
+    amount: 4201802,
+    program: "KIT_SNT",
+    allocationLabel: "Kit SNT",
+    budgetPos: "KIT_PPN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Kas Negara / DJP",
+    invoiceNumber: "PPN-KIT-SNT-001",
+    defaultAccountCode: "600.10.037",
+    proofNote: "PPN keluaran Surat Penawaran 001/SPH/REX/XI/2026 (11/111 × Rp 42.400.000)",
+  },
+  {
+    seedKey: "CORE_KIT_GRETHA",
+    date: "2026-11-10",
+    description: "Modal Robot Kit CodeSpark & Creative Kit – Gretha (1 anak)",
+    category: "Pos 3 - Robot Kit & PPN",
+    currency: "IDR",
+    originalAmount: 5515000,
+    exchangeRate: 1,
+    amount: 5515000,
+    program: "GRETHA",
+    allocationLabel: "Gretha",
+    budgetPos: "KIT_PPN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Pengadaan Kit Robotic Explorer",
+    invoiceNumber: "KIT-IYRC-GRETHA-01",
+    defaultAccountCode: "500.10.102",
+    proofNote: "1 anak × ($190 × Rp 18.500 + Rp 2.000.000 = Rp 5.515.000)",
+  },
+  {
+    seedKey: "CORE_KIT_TB",
+    date: "2026-11-10",
+    description: "Modal Robot Kit CodeSpark & Creative Kit – 2 Siswa Tunas Bangsa",
+    category: "Pos 3 - Robot Kit & PPN",
+    currency: "IDR",
+    originalAmount: 11030000,
+    exchangeRate: 1,
+    amount: 11030000,
+    program: "TUNAS_BANGSA",
+    allocationLabel: "Tunas Bangsa",
+    budgetPos: "KIT_PPN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Pengadaan Kit Robotic Explorer",
+    invoiceNumber: "KIT-IYRC-TB-02",
+    defaultAccountCode: "500.10.102",
+    proofNote: "2 anak × ($190 × Rp 18.500 + Rp 2.000.000 = Rp 5.515.000)",
+  },
+
+  // Pos 4: Hotel 88 Kedoya Jakarta (Rp 32.550.000)
+  {
+    seedKey: "CORE_HOTEL_SNT",
+    date: "2026-11-15",
+    description: "Hotel 88 Kedoya Jakarta – Porsi SNT (kamar siswa 4/5, Pak Chindra 10m, Pak Farid 2m, lunch)",
+    category: "Pos 4 - Akomodasi Hotel 88",
+    currency: "IDR",
+    originalAmount: 26880000,
+    exchangeRate: 1,
+    amount: 26880000,
+    program: "SNT",
+    allocationLabel: "SNT",
+    budgetPos: "HOTEL",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Hotel 88 Kedoya Jakarta",
+    invoiceNumber: "H88-KEDOYA-SNT",
+    defaultAccountCode: "600.10.026",
+    proofNote: "Total Hotel Rp 32.550.000 dikurangi porsi Gretha 1/5 kamar siswa & lunch (Rp 5.670.000)",
+  },
+  {
+    seedKey: "CORE_HOTEL_GRETHA",
+    date: "2026-11-15",
+    description: "Hotel 88 Kedoya Jakarta – Porsi Gretha (1/5 kamar siswa & lunch 25 hari)",
+    category: "Pos 4 - Akomodasi Hotel 88",
+    currency: "IDR",
+    originalAmount: 5670000,
+    exchangeRate: 1,
+    amount: 5670000,
+    program: "GRETHA",
+    allocationLabel: "Gretha",
+    budgetPos: "HOTEL",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Hotel 88 Kedoya Jakarta",
+    invoiceNumber: "H88-KEDOYA-GRETHA",
+    defaultAccountCode: "600.10.026",
+    proofNote: "1/5 × (kamar putra Rp 9,1 jt + putri Rp 9,1 jt + extrabed Rp 3,9 jt + lunch Rp 6,25 jt)",
+  },
+
+  // Pos 5: Tiket Pesawat, Visa China & Asuransi (10 org × Rp 8.300.000 = Rp 83.000.000)
+  {
+    seedKey: "CORE_TV_SNT",
+    date: "2026-11-15",
+    description: "Tiket Pesawat CGK–SZX PP, Visa China & Asuransi – 6 Peserta SNT (4 siswa + 2 guru)",
+    category: "Pos 5 - Tiket, Visa & Asuransi",
+    currency: "IDR",
+    originalAmount: 49800000,
+    exchangeRate: 1,
+    amount: 49800000,
+    program: "SNT",
+    allocationLabel: "SNT",
+    budgetPos: "TIKET_VISA",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "China Southern / Agen Visa & Asuransi",
+    invoiceNumber: "TVA-IYRC-SNT-06",
+    defaultAccountCode: "600.10.026",
+    proofNote: "6 orang × Rp 8.300.000 (Tiket Rp 6,5 jt + Visa Rp 1,5 jt + Asuransi Rp 300 rb)",
+  },
+  {
+    seedKey: "CORE_TV_GRETHA",
+    date: "2026-11-15",
+    description: "Tiket Pesawat CGK–SZX PP, Visa China & Asuransi – Gretha",
+    category: "Pos 5 - Tiket, Visa & Asuransi",
+    currency: "IDR",
+    originalAmount: 8300000,
+    exchangeRate: 1,
+    amount: 8300000,
+    program: "GRETHA",
+    allocationLabel: "Gretha",
+    budgetPos: "TIKET_VISA",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "China Southern / Agen Visa & Asuransi",
+    invoiceNumber: "TVA-IYRC-GRETHA-01",
+    defaultAccountCode: "600.10.026",
+    proofNote: "1 orang × Rp 8.300.000 (Tiket Rp 6,5 jt + Visa Rp 1,5 jt + Asuransi Rp 300 rb)",
+  },
+  {
+    seedKey: "CORE_TV_STAF",
+    date: "2026-11-15",
+    description: "Tiket Pesawat CGK–SZX PP, Visa China & Asuransi – 3 Staf RE (Wisnu, Agung, Jully)",
+    category: "Pos 5 - Tiket, Visa & Asuransi",
+    currency: "IDR",
+    originalAmount: 24900000,
+    exchangeRate: 1,
+    amount: 24900000,
+    program: "STAF_RE",
+    allocationLabel: "Bersama",
+    budgetPos: "TIKET_VISA",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "China Southern / Agen Visa & Asuransi",
+    invoiceNumber: "TVA-IYRC-STAF-03",
+    defaultAccountCode: "600.10.026",
+    proofNote: "3 orang × Rp 8.300.000 (Wisnu Budi Prasetyo, Agung Ramadhan, Jully Tjindrawan)",
+  },
+];
+
+/** Bagian 8 Excel/Sheet: 19 Item Realisasi Biaya Tambahan (Total Rp 39.024.800, 3 espcam = Rp 555.000) */
+export const IYRC_ADDITIONAL_EXPENSE_ITEMS: IyrcExpenseSeedItem[] = [
   {
     seedKey: "ADD_TIKET_LAUW",
     date: "2026-11-16",
@@ -996,12 +1277,12 @@ export const IYRC_ADDITIONAL_EXPENSE_ITEMS: IyrcAdditionalExpenseSeedItem[] = [
     program: "TUNAS_BANGSA",
     allocationLabel: "Tunas Bangsa",
     budgetPos: "TAMBAHAN",
-    initialStatus: "PENDING",
+    initialStatus: "COMPLETED",
     paymentMethod: "BANK",
     vendorName: "MY-ROBOT WORLDWIDE SDN BHD",
     invoiceNumber: "WW2611-00009",
     defaultAccountCode: "600.10.027",
-    proofNote: "Invoice MY-ROBOT WW2611-00009 (USD 1.166 × kurs Rp18.500) – menunggu transfer/kurs aktual",
+    proofNote: "Invoice MY-ROBOT WW2611-00009 (USD 1.166 × kurs Rp18.500)",
   },
   {
     seedKey: "ADD_LAUNDRY_1",
@@ -1212,6 +1493,121 @@ export const IYRC_ADDITIONAL_EXPENSE_ITEMS: IyrcAdditionalExpenseSeedItem[] = [
     defaultAccountCode: "600.10.032",
     proofNote: "m-Transfer BCA ke Kijanto Sudarmawan",
   },
+  // 6 item baru dari Google Sheet terbaru
+  {
+    seedKey: "ADD_SERAGAM_28",
+    date: "2026-11-26",
+    description: "Biaya Buat Seragam 28 buah (28 × Rp 285.000)",
+    category: "Pos 6 - Biaya Tambahan IYRC (Seragam)",
+    currency: "IDR",
+    originalAmount: 7980000,
+    exchangeRate: 1,
+    amount: 7980000,
+    program: "STAF_RE",
+    allocationLabel: "Bersama",
+    budgetPos: "TAMBAHAN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Vendor Seragam IYRC",
+    invoiceNumber: "SERAGAM-IYRC-28",
+    defaultAccountCode: "600.10.032",
+    proofNote: "28 buah × Rp 285.000 (nota menyusul)",
+  },
+  {
+    seedKey: "ADD_ESPCAM_3",
+    date: "2026-11-26",
+    description: "Pembelian 3 espcam",
+    category: "Pos 6 - Biaya Tambahan IYRC (Komponen)",
+    currency: "IDR",
+    originalAmount: 555000,
+    exchangeRate: 1,
+    amount: 555000,
+    program: "STAF_RE",
+    allocationLabel: "Bersama",
+    budgetPos: "TAMBAHAN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Prima Creative Mandiri",
+    invoiceNumber: "BCA-ESPCAM-20261126",
+    defaultAccountCode: "600.10.032",
+    proofNote: "m-Transfer BCA ke Prima Creative Mandiri (dikoreksi Rp 555.000)",
+  },
+  {
+    seedKey: "ADD_XBANNER_2210",
+    date: "2026-10-22",
+    description: "X Banner Bahan Korcin",
+    category: "Pos 6 - Biaya Tambahan IYRC (Print & Maket)",
+    currency: "IDR",
+    originalAmount: 120000,
+    exchangeRate: 1,
+    amount: 120000,
+    program: "STAF_RE",
+    allocationLabel: "Bersama",
+    budgetPos: "TAMBAHAN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Muanah",
+    invoiceNumber: "TRF-MUANAH-20261022-A",
+    defaultAccountCode: "600.10.032",
+    proofNote: "Transfer Muanah",
+  },
+  {
+    seedKey: "ADD_GAMEFIELD_2210",
+    date: "2026-10-22",
+    description: "Print Game Field Jurassic Bahan Flexy Cina",
+    category: "Pos 6 - Biaya Tambahan IYRC (Print & Maket)",
+    currency: "IDR",
+    originalAmount: 112000,
+    exchangeRate: 1,
+    amount: 112000,
+    program: "STAF_RE",
+    allocationLabel: "Bersama",
+    budgetPos: "TAMBAHAN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Muanah",
+    invoiceNumber: "TRF-MUANAH-20261022-B",
+    defaultAccountCode: "600.10.032",
+    proofNote: "Transfer Muanah",
+  },
+  {
+    seedKey: "ADD_SPANDUK_0211",
+    date: "2026-11-02",
+    description: "Spanduk Line Robot Bahan Flexy Cina",
+    category: "Pos 6 - Biaya Tambahan IYRC (Print & Maket)",
+    currency: "IDR",
+    originalAmount: 30000,
+    exchangeRate: 1,
+    amount: 30000,
+    program: "STAF_RE",
+    allocationLabel: "Bersama",
+    budgetPos: "TAMBAHAN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Muanah",
+    invoiceNumber: "TRF-MUANAH-20261102",
+    defaultAccountCode: "600.10.032",
+    proofNote: "Transfer Muanah",
+  },
+  {
+    seedKey: "ADD_DINNER_2511",
+    date: "2026-11-25",
+    description: "Biaya Dinner Siswa dan Kepsek",
+    category: "Pos 6 - Biaya Tambahan IYRC (Konsumsi)",
+    currency: "IDR",
+    originalAmount: 650000,
+    exchangeRate: 1,
+    amount: 650000,
+    program: "STAF_RE",
+    allocationLabel: "Bersama",
+    budgetPos: "TAMBAHAN",
+    initialStatus: "COMPLETED",
+    paymentMethod: "TRANSFER",
+    vendorName: "Konsumsi Delegasi IYRC",
+    invoiceNumber: "DINNER-IYRC-20261125",
+    defaultAccountCode: "600.10.022",
+    proofNote: "Realisasi dinner siswa & kepala sekolah (nota menyusul)",
+  },
 ];
 
 export const IYRC_EXPENSE_BUDGET_POSITIONS: IyrcExpenseBudgetPos[] = [
@@ -1253,28 +1649,28 @@ export const IYRC_EXPENSE_BUDGET_POSITIONS: IyrcExpenseBudgetPos[] = [
     budgetAmount: 83000000,
     defaultCategory: "Pos 5 - Tiket, Visa & Asuransi",
     defaultAccountCode: "600.10.026",
-    description: "10 orang × Rp 8.300.000 (Tiket Rp 6,5 jt + Visa Rp 1,5 jt + Asuransi Rp 300 rb): 6 SNT, 1 Gretha, 3 Staf RE (Wisnu, Agung, Jully)",
+    description: "10 orang × Rp 8.300.000 (Tiket Rp 6,5 jt + Visa Rp 1,5 jt + Asuransi Rp 300 rb): 6 SNT, 1 Gretha, 3 Staf RE",
   },
   {
     key: "TAMBAHAN",
     code: "Pos 6",
-    label: "Biaya Tambahan Realisasi (Bagian 8 · upNov26)",
+    label: "Biaya Tambahan & Operasional (Bagian 8)",
     shortLabel: "Biaya Tambahan",
-    budgetAmount: 29577800,
+    budgetAmount: 39024800,
     defaultCategory: "Pos 6 - Biaya Tambahan IYRC",
     defaultAccountCode: "600.10.032",
-    description: "Realisasi s.d. 26 Nov: Trainer MRT $1.166 (Rp 21,57 jt), Tiket Lauw Mei Hoa (Rp 7,36 jt), Laundry 3x (Rp 244 rb), Print/Banner/Maket 8x (Rp 401,5 rb); belum termasuk Pembelian alat-alat",
+    description: "19 item realisasi: Trainer MRT Rp 21,57 jt, Seragam 28 bh Rp 7,98 jt, Tiket Lauw Mei Hoa Rp 7,36 jt, Dinner Rp 650 rb, 3 espcam Rp 555 rb, Print/Banner/Spanduk, Laundry",
   },
 ];
 
 export const IYRC_PROGRAM_BREAKDOWN: IyrcProgramSummaryBudget[] = [
   {
     program: "SNT",
-    label: "SNT – RAB Kemendikdasmen (Versi 9 Nov)",
-    revenueBudget: 207595360,
+    label: "SNT – RAB Kemendikdasmen & Pak Chindra",
+    revenueBudget: 209795360,
     expenseBudget: 133904000,
-    profitBudget: 73691360,
-    allocationNote: "Paket MY-ROBOT 4 siswa + 2 guru, hotel (dikurangi porsi Gretha 1/5), tiket/visa/asuransi 6 orang; + laundry 3 nota (Rp 244 rb)",
+    profitBudget: 75891360,
+    allocationNote: "RAB SNT Rincian I & II + Pak Chindra Rp 2,2 jt; biaya MY-ROBOT 6 org, hotel 4/5 + guru, tiket/visa 6 org, laundry",
   },
   {
     program: "GRETHA",
@@ -1304,32 +1700,222 @@ export const IYRC_PROGRAM_BREAKDOWN: IyrcProgramSummaryBudget[] = [
     program: "STAF_RE",
     label: "Staf RE & Biaya Bersama",
     revenueBudget: 0,
-    expenseBudget: 50422800,
-    profitBudget: -50422800,
-    allocationNote: "Paket Wisnu & Agung (Jully FOC), tiket/visa/asuransi 3 staf RE; + tiket Lauw Mei Hoa (Rp 7,36 jt), print/banner/maket (Rp 401,5 rb)",
+    expenseBudget: 59869800,
+    profitBudget: -59869800,
+    allocationNote: "Paket Wisnu & Agung (Jully FOC), tiket/visa 3 staf RE, tiket Lauw Mei Hoa, seragam 28 bh, 3 espcam Rp 555 rb, dinner, print/banner/spanduk",
   },
 ];
 
 export const IYRC_UNBUDGETED_NOTES: string[] = [
-  "Makan malam siswa selama di Jakarta (tabel hotel hanya mencakup lunch & coffee break, sementara invoice Gretha menagih makan siang & malam).",
+  "Makan malam siswa selama di Jakarta di luar biaya dinner Rp 650.000 yang sudah tercatat.",
   "Transport bandara ↔ hotel di Shenzhen, uang saku staf RE, dan honor pelatih internal.",
-  "Potongan pajak oleh bendahara Kemendikdasmen / Pemda (PPN & PPh).",
+  "Potongan pajak oleh bendahara Kemendikdasmen / Pemda (PPN & PPh) apabila ada selisih pencairan.",
   "Selisih kurs USD/IDR aktual dan biaya transfer internasional ke OCBC Malaysia.",
-  "Pembelian alat-alat belum ada nota/nominal (baris kuning di Bagian 8 Excel).",
+  "Pembelian alat-alat tambahan (baris kuning Bagian 8) bila nota sudah diterima.",
 ];
 
 export const IYRC_PROFIT_LOSS_TOTALS = {
-  totalRevenueBudget: 376645360,
-  totalExpenseBudget: 318729602,
-  projectedProfit: 57915758,
-  projectedMarginPct: 15.376734761846,
+  totalRevenueBudget: 378845360,
+  totalExpenseBudget: 328176602,
+  projectedProfit: 50668758,
+  projectedMarginPct: (50668758 / 378845360) * 100,
 };
 
+export interface IyrcLiveTransactionLike {
+  id: string;
+  date: string | Date;
+  type: "INCOME" | "EXPENSE" | string;
+  amount: number;
+  status: string;
+  description: string;
+  category?: string | null;
+  iyrcBudgetPos?: string | null;
+  iyrcProgram?: string | null;
+  taxWithheldAmount?: number | null;
+  journalEntry?: { id: string; entryNumber: string; status: string } | null;
+}
+
 /**
- * Simulator dinamis RAB & Laba Rugi IYRC upNov26 berdasarkan kurs USD aktual
- * dan estimasi nominal 'Pembelian alat-alat' (baris kuning Bagian 8 Excel).
- * Pada nilai default (usdToIdr = 18500, equipmentPurchaseEstimate = 0),
- * seluruh angka cocok 100% dengan Excel IYRC_China_2026_upNov26.xlsx.
+ * Mesin kalkulasi 100% live dari transaksi database proyek IYRC.
+ * Setiap input pemasukan atau pengeluaran baru langsung memperbarui
+ * total pendapatan, pengeluaran, laba bersih, margin, pos biaya, program, dan tren bulanan.
+ */
+export function computeIyrcLedgerSummary<T extends IyrcLiveTransactionLike>(
+  transactions: T[]
+) {
+  const incomes = transactions.filter((t) => t.type === "INCOME");
+  const expenses = transactions.filter((t) => t.type === "EXPENSE");
+
+  const completedIncome = incomes
+    .filter((t) => t.status === "COMPLETED")
+    .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const pendingIncome = incomes
+    .filter((t) => t.status === "PENDING")
+    .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const totalIncome = completedIncome + pendingIncome;
+
+  const completedExpense = expenses
+    .filter((t) => t.status === "COMPLETED")
+    .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const pendingExpense = expenses
+    .filter((t) => t.status === "PENDING")
+    .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const totalExpense = completedExpense + pendingExpense;
+
+  const totalTaxWithheld = incomes.reduce(
+    (s, t) => s + (Number(t.taxWithheldAmount) || 0),
+    0
+  );
+
+  const actualProfit = completedIncome - completedExpense;
+  const projectedProfit = totalIncome - totalExpense;
+  const actualMarginPct = completedIncome > 0 ? (actualProfit / completedIncome) * 100 : 0;
+  const projectedMarginPct = totalIncome > 0 ? (projectedProfit / totalIncome) * 100 : 0;
+  const expenseRatioPct = totalIncome > 0 ? (totalExpense / totalIncome) * 100 : 0;
+
+  const completedCount = transactions.filter((t) => t.status === "COMPLETED").length;
+  const pendingCount = transactions.filter((t) => t.status === "PENDING").length;
+  const syncedJournalCount = transactions.filter(
+    (t) => t.status === "COMPLETED" && Boolean(t.journalEntry?.id)
+  ).length;
+
+  // Rincian Pengeluaran per Pos (Pos 2 – Pos 6)
+  const byBudgetPos = IYRC_EXPENSE_BUDGET_POSITIONS.map((pos) => {
+    const items = expenses.filter((t) => (t.iyrcBudgetPos || "TAMBAHAN") === pos.key);
+    const completed = items
+      .filter((t) => t.status === "COMPLETED")
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const pending = items
+      .filter((t) => t.status === "PENDING")
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const total = completed + pending;
+    const sharePct = totalExpense > 0 ? (total / totalExpense) * 100 : 0;
+    const deltaFromBaseline = total - pos.budgetAmount;
+    return {
+      ...pos,
+      completed,
+      pending,
+      total,
+      sharePct,
+      deltaFromBaseline,
+      txCount: items.length,
+      items,
+    };
+  });
+
+  // Rincian Live per Program (5 program + transaksi belum teralokasi bila ada)
+  const knownProgramKeys = new Set(IYRC_PROGRAM_BREAKDOWN.map((p) => p.program));
+  const byProgram = IYRC_PROGRAM_BREAKDOWN.map((prog) => {
+    const progTxs = transactions.filter((t) => t.iyrcProgram === prog.program);
+    const incomeCompleted = progTxs
+      .filter((t) => t.type === "INCOME" && t.status === "COMPLETED")
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const incomePending = progTxs
+      .filter((t) => t.type === "INCOME" && t.status === "PENDING")
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const incomeTotal = incomeCompleted + incomePending;
+
+    const expenseCompleted = progTxs
+      .filter((t) => t.type === "EXPENSE" && t.status === "COMPLETED")
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const expensePending = progTxs
+      .filter((t) => t.type === "EXPENSE" && t.status === "PENDING")
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const expenseTotal = expenseCompleted + expensePending;
+
+    const profit = incomeTotal - expenseTotal;
+    const marginPct = incomeTotal > 0 ? (profit / incomeTotal) * 100 : null;
+
+    return {
+      program: prog.program,
+      label: prog.label,
+      shortLabel:
+        IYRC_PROGRAM_OPTIONS.find((o) => o.key === prog.program)?.shortLabel || prog.program,
+      allocationNote: prog.allocationNote,
+      incomeCompleted,
+      incomePending,
+      incomeTotal,
+      expenseCompleted,
+      expensePending,
+      expenseTotal,
+      profit,
+      marginPct,
+      txCount: progTxs.length,
+    };
+  });
+
+  const unallocatedTxs = transactions.filter(
+    (t) => !t.iyrcProgram || !knownProgramKeys.has(t.iyrcProgram as IyrcProgramKey)
+  );
+  const unallocatedIncome = unallocatedTxs
+    .filter((t) => t.type === "INCOME")
+    .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const unallocatedExpense = unallocatedTxs
+    .filter((t) => t.type === "EXPENSE")
+    .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+
+  // Rekap Bulanan (YYYY-MM)
+  const monthMap = new Map<
+    string,
+    { monthKey: string; label: string; income: number; expense: number; profit: number; txCount: number }
+  >();
+  for (const tx of transactions) {
+    const d = new Date(tx.date);
+    if (Number.isNaN(d.getTime())) continue;
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const existing = monthMap.get(key) || {
+      monthKey: key,
+      label: d.toLocaleDateString("id-ID", { month: "short", year: "numeric" }),
+      income: 0,
+      expense: 0,
+      profit: 0,
+      txCount: 0,
+    };
+    const amt = Number(tx.amount) || 0;
+    if (tx.type === "INCOME") existing.income += amt;
+    else existing.expense += amt;
+    existing.profit = existing.income - existing.expense;
+    existing.txCount += 1;
+    monthMap.set(key, existing);
+  }
+  const byMonth = Array.from(monthMap.values()).sort((a, b) =>
+    a.monthKey.localeCompare(b.monthKey)
+  );
+
+  return {
+    completedIncome,
+    pendingIncome,
+    totalIncome,
+    completedExpense,
+    pendingExpense,
+    totalExpense,
+    totalTaxWithheld,
+    actualProfit,
+    projectedProfit,
+    actualMarginPct,
+    projectedMarginPct,
+    expenseRatioPct,
+    completedCount,
+    pendingCount,
+    syncedJournalCount,
+    incomeCount: incomes.length,
+    expenseCount: expenses.length,
+    totalCount: transactions.length,
+    byBudgetPos,
+    byProgram,
+    unallocated: {
+      txCount: unallocatedTxs.length,
+      income: unallocatedIncome,
+      expense: unallocatedExpense,
+      profit: unallocatedIncome - unallocatedExpense,
+    },
+    byMonth,
+  };
+}
+
+/**
+ * Simulator dinamis RAB & Laba Rugi IYRC berdasarkan kurs USD aktual
+ * dan estimasi nominal 'Pembelian alat-alat' (baris kuning Bagian 8).
  */
 export function calculateIyrcUpNov26Scenario(params?: {
   usdToIdr?: number;
@@ -1406,7 +1992,7 @@ export function calculateIyrcUpNov26Scenario(params?: {
   ];
   const totalTravel = travelRows.reduce((s, t) => s + t.totalIdr, 0);
 
-  // Bagian 8: Biaya Tambahan Realisasi s.d. 26 Nov 2026
+  // Bagian 8: 19 Item Biaya Tambahan Realisasi
   const additionalRows = IYRC_ADDITIONAL_EXPENSE_ITEMS.map((item) => ({
     ...item,
     computedIdr: item.currency === "USD" ? item.originalAmount * usdToIdr : item.originalAmount,
@@ -1429,7 +2015,7 @@ export function calculateIyrcUpNov26Scenario(params?: {
       .filter((r) => r.program === prog)
       .reduce((s, r) => s + r.totalIdr, 0);
 
-  const sntRev = 146400000 + 61195360;
+  const sntRev = 146400000 + 61195360 + 2200000;
   const sntExp =
     mrByProgram("SNT") +
     sntHotelShare +

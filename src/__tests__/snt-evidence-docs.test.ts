@@ -8,6 +8,7 @@ import {
   buildMonthlyPersonnelDraft,
   buildMonthlyRabUnitHonorReceipt,
   buildMonthlyTenagaAdminSlipHonorariumInputs,
+  buildSntLocationGroupTitle,
   computeTarget80Strategy,
   detectItemMonthKey,
   DRIVE_MOCKUP_PRESETS,
@@ -17,8 +18,13 @@ import {
   getDefaultGenericEvidenceDraft,
   getDefaultSewaRumahDraft,
   getHonorTimPresetByRabCode,
+  groupEvidenceItemsBySntLocation,
+  groupPerjadinItemsByExecutionDate,
+  isPerjadinKorwilPos,
+  isSntLocationGroupedPos,
   matchGenericSpjRecordedExpenses,
   pickPrimaryWilayah2Facilitator,
+  resolveEvidenceItemLocation,
   resolveRecipientDisplay,
   SNT_RAB_HONOR_FASIL_UNIT_PRICE,
   SNT_RAB_TENAGA_ADMIN_UNIT_PRICE,
@@ -262,7 +268,7 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(html).not.toContain("Fasilitator Penerima");
     expect(html).toContain("SLIP HONORARIUM");
     expect(html).toContain("7404010101890002"); // NPWP/NIK Rando dari profil fasil
-    expect(html).toContain("Mandiri — 444555666"); // Rekening Rando dari profil fasil
+    expect(html).not.toContain("Mandiri — 444555666"); // Nomor rekening dikosongkan pada Slip Honorarium
     expect(html).toContain("8201010101900003"); // NPWP/NIK Hanif dari profil fasil
     expect(html).toContain("PT Jully Tjindrawan Robotik (Robotic Explorer)");
     expect(html).toContain("Fasilitator KKA — Lokasi SNT Kab. Buton Tengah");
@@ -573,7 +579,7 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(a3.items.reduce((s, it) => s + it.nominal, 0)).toBe(37800000);
     expect(a3.slipNamaPenerima).toBe("Jully Tjindrawan");
     expect(a3.slipNpwpNik).toBe("73.672.680.3-039.000 / 3173055009710007");
-    expect(a3.slipRekening).toBe("7040680009");
+    expect(a3.slipRekening).toBe("");
     expect(a3.bankAccount).toBe("7040680009");
     expect(a3.bankHolder).toBe("Jully Tjindrawan");
     expect(a3.includeDaftarTandaTerima).toBe(true);
@@ -581,10 +587,40 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(a3.includeInvoice).toBe(false);
     expect(a3.includeKwitansi).toBe(false);
 
-    // Pos lain (mis. A.2 & B.7a) juga memakai rekening Korwil sebagai tujuan rekening Invoice default
+    // Pos A.2 (Penyusunan Modul SMP) memakai rekening Robotic Explorer, pagu Rp65.000.000 (13 modul × Rp5.000.000), PPh 23 2% (Rp1.300.000) -> Netto Rp63.700.000
     const a2 = buildDefaultRabPosDraft("2", profile);
-    expect(a2.bankAccount).toBe("7040680009");
-    expect(a2.bankHolder).toBe("Jully Tjindrawan");
+    expect((a2.bankAccount || "").replace(/\s+/g, "")).toBe("7040827000");
+    expect(a2.bankHolder).toBe("PT Jully Tjindrawan Robotik");
+    expect(a2.items.reduce((s, it) => s + it.nominal, 0)).toBe(65000000);
+    expect(a2.kopSurat).toBe("robotic");
+    expect(a2.useRoboticPackageInvoice).toBe(true);
+    expect(a2.kwitansiTaxMode).toBe("WITH_TAX");
+    expect(a2.kwitansiPphType).toBe("PPH23");
+    expect(a2.kwitansiPphPct).toBe(2);
+    expect(getRoboticPackageKeyForRabCode("2")).toBe("A2_MODUL");
+    expect(getRoboticPackageKeyForRabCode("A.2")).toBe("A2_MODUL");
+    const a2Html = renderGenericEvidencePdfHtml({
+      type: "INVOICE_KUITANSI_MITRA",
+      draft: a2,
+      profile,
+      includeKwitansiSlips: true,
+    });
+    expect(a2Html).toContain("ROBOTIC EXPLORER");
+    expect(a2Html).toContain("INV/RE/2026/X/001");
+    expect(a2Html).toContain("23 Oktober 2026");
+    expect(a2Html).toContain("30 Oktober 2026");
+    expect(a2Html).toContain("13 modul");
+    expect(a2Html).toContain("Dikurangi: PPh Pasal 23 (2%)");
+    expect(a2Html).toContain("(1.300.000)");
+    expect(a2Html).toMatch(/Rp\s+63\.700\.000/);
+    expect(a2Html).toContain("Enam Puluh Tiga Juta Tujuh Ratus Ribu Rupiah");
+    expect(a2Html).toContain("Disiapkan oleh,");
+    expect(a2Html).toContain("Disetujui oleh,");
+    expect(a2Html).toContain("/signatures/ttd-ketua-mutiara.png");
+    expect(a2Html).toContain("/signatures/ttd-admin-galvin.png");
+    expect(a2Html).toContain("KWITANSI");
+    expect(a2Html).toContain("Potongan PPh 23 (2%)");
+    // Pos lain (mis. B.7a) tetap memakai rekening Korwil sebagai tujuan rekening Invoice default
     const b7a = buildDefaultRabPosDraft("7a", profile);
     expect(b7a.bankAccount).toBe("7040680009");
     expect(b7a.bankHolder).toBe("Jully Tjindrawan");
@@ -616,7 +652,7 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(a5.items.reduce((s, it) => s + it.nominal, 0)).toBe(20054566);
     expect(a5.slipNamaPenerima).toBe("Galvin Amaris Limbrawan");
     expect(a5.slipNpwpNik).toBe("84.747.411.1-039.000 / 3173050304000006");
-    expect(a5.slipRekening).toBe("7040804000");
+    expect(a5.slipRekening).toBe("");
     expect(a5.bankAccount).toBe("7040804000");
     expect(a5.bankHolder).toBe("Galvin Amaris Limbrawan");
     expect(a5.items[0].penerima).toBe("Galvin Amaris Limbrawan");
@@ -1075,31 +1111,70 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(getRoboticPackageKeyForRabCode("B.6b")).toBe("B6_KOMPETISI");
     expect(getRoboticPackageKeyForRabCode("3b")).toBeNull();
 
-    // 1. Paket B.4a + B.4b + B.4c: INV/RE/2026/XII/001 — Rp 58.640.000
+    // 1. Paket B.4a + B.4b + B.4c: INV/RE/2026/IX/001 (9 September 2026) — Rp 58.640.000 + tabel 6 sertifikat STEM.org + Disiapkan & Disetujui
     expect(RE_PACKAGE_INVOICE_PRESETS.B4_PELATIHAN.totalNominal).toBe(58640000);
     const b4Html = renderRoboticPackageInvoicePdfHtml("B4_PELATIHAN", { profile });
     expect(b4Html).toContain("ROBOTIC EXPLORER");
     expect(b4Html).toContain("PT Jully Tjindrawan Robotik");
     expect(b4Html).toContain("#25407B");
     expect(b4Html).toContain("#C8322E");
-    expect(b4Html).toContain("INV/RE/2026/XII/001");
-    expect(b4Html).toContain("2 Desember 2026");
+    expect(b4Html).toContain("INV/RE/2026/IX/001");
+    expect(b4Html).toContain("9 September 2026");
     expect(b4Html).toContain("SNT Wilayah 2 (KKA &amp; Robotika)");
     expect(b4Html).toContain("Paket Pelatihan In (On Boarding) Calon Fasilitator");
     expect(b4Html).toContain("a. Pelatihan oleh Tim Program Koding, KA &amp; Robotika");
+    expect(b4Html).toContain("26 Agustus – 8 September 2026 (14 hari)");
     expect(b4Html).toContain("b. Pelatihan/ToT Sertifikasi KKA &amp; Robotika");
     expect(b4Html).toContain("Biaya Sertifikasi Internasional (Master of Trainer STEM.org)");
+    expect(b4Html).toContain("5 sertifikat terbit, 1 dalam proses (lihat rincian)");
     expect(b4Html).toContain("Biaya persiapan sertifikasi (pelatihan pengerjaan sertifikasi STEM.org)");
     expect(b4Html).toContain("Biaya akomodasi pelatihan (sewa tempat tinggal)");
+    expect(b4Html).toContain("6 kamar × 14 hari · 26 Agustus – 8 September 2026");
     expect(b4Html).toMatch(/Rp\s+21\.200\.000/);
     expect(b4Html).toMatch(/Rp\s+16\.698\.750/);
     expect(b4Html).toMatch(/Rp\s+7\.301\.250/);
     expect(b4Html).toMatch(/Rp\s+13\.440\.000/);
     expect(b4Html).toMatch(/Rp\s+58\.640\.000/);
     expect(b4Html).toContain("Lima Puluh Delapan Juta Enam Ratus Empat Puluh Ribu Rupiah");
-    expect(b4Html).toContain("No. Rekening: 704 082 7000");
-    expect(b4Html).toContain("Jully Tjindrawan, MBA");
-    expect(b4Html).toContain("CEO, PT Jully Tjindrawan Robotik");
+    expect(b4Html).toContain("Rincian Sertifikasi Master Trainer STEM.org per Fasilitator");
+    expect(b4Html).toContain("Cahyana Putra Pratama");
+    expect(b4Html).toContain("#900002480");
+    expect(b4Html).toContain("#900002481");
+    expect(b4Html).toContain("#900002482");
+    expect(b4Html).toContain("#900002483");
+    expect(b4Html).toContain("#900002485");
+    expect(b4Html).toContain("Muliyadi");
+    expect(b4Html).toContain("Dalam proses");
+    expect(b4Html).toContain("https://stem.org/verify/");
+    expect(b4Html).toContain("No. Rekening");
+    expect(b4Html).toContain("704 082 7000");
+    expect(b4Html).not.toContain("Hormat kami,");
+    expect(b4Html).not.toContain("CEO, PT Jully Tjindrawan Robotik");
+    expect(b4Html).toContain("Disiapkan oleh,");
+    expect(b4Html).toContain("Galvin Amaris Limbrawan");
+    expect(b4Html).toContain("Bagian Administrasi");
+    expect(b4Html).toContain("Disetujui oleh,");
+    expect(b4Html).toContain("Mutiara Hikma Mahendradatta, BBA., MBA.");
+    expect(b4Html).toContain("Ketua Yayasan");
+
+    // 1b. Pos B.4a bundle tetap mencetak Invoice RE revisi INV/RE/2026/IX/001 (9 September 2026) meski draft lama masih menyimpan XII/001 dan tanggal BKU 2026-10-09
+    const b4aLegacyDraft = {
+      ...buildDefaultRabPosDraft("4a", profile),
+      invoiceNo: "INV/RE/2026/XII/001",
+      roboticInvoiceDate: undefined,
+      tanggalDokumen: "2026-10-09",
+    };
+    const b4aBundleHtml = renderGenericEvidencePdfHtml({
+      type: "INVOICE_KUITANSI_MITRA",
+      draft: b4aLegacyDraft,
+      profile,
+      includeKwitansiSlips: false,
+    });
+    expect(b4aBundleHtml).toContain("INV/RE/2026/IX/001");
+    expect(b4aBundleHtml).toContain("9 September 2026");
+    expect(b4aBundleHtml).toContain("Rincian Sertifikasi Master Trainer STEM.org per Fasilitator");
+    expect(b4aBundleHtml).toContain("Disiapkan oleh,");
+    expect(b4aBundleHtml).toContain("Disetujui oleh,");
 
     // 2. Paket B.6a + B.6b: INV/RE/2026/XII/002 — Rp 153.000.000 + tabel 5 kompetisi
     expect(RE_PACKAGE_INVOICE_PRESETS.B6_KOMPETISI.totalNominal).toBe(153000000);
@@ -1125,7 +1200,7 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
       profile,
       includeKwitansiSlips: false,
     });
-    expect(b4cBundleHtml).toContain("INV/RE/2026/XII/001");
+    expect(b4cBundleHtml).toContain("INV/RE/2026/IX/001");
     expect(b4cBundleHtml).toMatch(/Rp\s+58\.640\.000/);
 
     const b6bBundleHtml = renderGenericEvidencePdfHtml({
@@ -1360,7 +1435,9 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
       includeKwitansi: true,
       includeSignatures: true,
     });
-    expect(a4BlankHtml).not.toContain('data-signature-img="true"');
+    expect(a4BlankHtml).not.toContain(fasilitators[0].ttdUrl!);
+    expect(a4BlankHtml).not.toContain(fasilitators[1].ttdUrl!);
+    expect(a4BlankHtml).toContain("/signatures/ttd-ketua-mutiara.png");
 
     // 3. Pos B.3b: Kontrak Sewa PIHAK KEDUA + Tanda Terima + Kwitansi render facilitator signature
     const sewaDraft = {
@@ -1414,11 +1491,19 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(b3bHtml).toContain(profileWithSigs.ttdKetuaYayasanUrl);
 
     // 4. Optional profile signatures on Robotic Package Invoice & Pos A.5 Admin
-    const reInvoiceSigned = renderRoboticPackageInvoicePdfHtml("B4_PELATIHAN", {
+    const reInvoiceB4Signed = renderRoboticPackageInvoicePdfHtml("B4_PELATIHAN", {
       profile: profileWithSigs,
       includeSignatures: true,
     });
-    expect(reInvoiceSigned).toContain(profileWithSigs.ttdKorwilUrl);
+    expect(reInvoiceB4Signed).toContain(profileWithSigs.ttdAdminUrl);
+    expect(reInvoiceB4Signed).toContain(profileWithSigs.ttdKetuaYayasanUrl);
+    expect(reInvoiceB4Signed).not.toContain("Hormat kami,");
+
+    const reInvoiceB6Signed = renderRoboticPackageInvoicePdfHtml("B6_KOMPETISI", {
+      profile: profileWithSigs,
+      includeSignatures: true,
+    });
+    expect(reInvoiceB6Signed).toContain(profileWithSigs.ttdKorwilUrl);
 
     const a5Draft = {
       ...buildDefaultRabPosDraft("5", profileWithSigs),
@@ -1438,7 +1523,7 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(a5SignedHtml).toContain(profileWithSigs.ttdKetuaYayasanUrl);
   });
 
-  it("splits Pos B.3a (Transport Pindah Fasilitator) Tanda Terima and Kwitansi per facilitator with matching digital signatures", () => {
+  it("groups Pos B.3a (Transport Pindah Fasilitator) and Perjalanan Dinas Korwil (B.2a/2b/2c) by Lokasi SNT to match BKU reporting", () => {
     const profile = getDefaultSntReportProfile();
     const fasilitators: SntFasilitatorRecord[] = [
       {
@@ -1459,7 +1544,99 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
         npwpNik: "222",
         ttdUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/agung.png",
       },
+      {
+        id: "f-muliyadi",
+        namaLengkap: "Muliyadi, S.Kom., M.Cs.",
+        lokasiSNT: "Kab. Buton Tengah",
+        bankName: "BRI",
+        bankAccount: "333",
+        npwpNik: "333",
+        ttdUrl: "https://example.supabase.co/storage/v1/object/public/attachments/signatures/muliyadi.png",
+      },
     ];
+
+    expect(isSntLocationGroupedPos("3a")).toBe(true);
+    expect(isSntLocationGroupedPos("B.3a")).toBe(true);
+    expect(isSntLocationGroupedPos("2a")).toBe(true);
+    expect(isSntLocationGroupedPos("2b")).toBe(true);
+    expect(isSntLocationGroupedPos("2c")).toBe(true);
+    expect(isSntLocationGroupedPos("3b")).toBe(false);
+    expect(isSntLocationGroupedPos("6a")).toBe(false);
+
+    // Airport/transit fallbacks resolve into canonical Wilayah 2 locations
+    expect(
+      resolveEvidenceItemLocation({
+        lokasi: "Wilayah 2",
+        uraian: "Perjalanan Dinas Korwil Tiket CGK - TTE",
+      })
+    ).toMatchObject({ id: "tidore", label: "Kota Tidore Kepulauan", isCanonical: true });
+    expect(
+      resolveEvidenceItemLocation({
+        lokasi: "Manado",
+        uraian: "Tiket Jakarta Manado",
+      })
+    ).toMatchObject({ id: "minahasa-utara", label: "Kab. Minahasa Utara", isCanonical: true });
+
+    const b3aItems = [
+      {
+        id: "real-1",
+        tanggal: "2026-10-04",
+        lokasi: "Kota Tidore Kepulauan",
+        uraian: "Tiket Fasil Fulltimer a.n MUHAMMAD HANIFUDIN HAMMAM",
+        penerima: "Muh. Hanifudin H, S.Pd",
+        volume: 1,
+        satuan: "paket",
+        hargaSatuan: 4502560,
+        nominal: 4502560,
+      },
+      {
+        id: "real-2",
+        tanggal: "2026-10-07",
+        lokasi: "Kota Tidore Kepulauan",
+        uraian: "Transport Fasilitator Ternate - Jakarta",
+        penerima: "Agung Ramadhan",
+        volume: 1,
+        satuan: "paket",
+        hargaSatuan: 3577600,
+        nominal: 3577600,
+      },
+      {
+        id: "real-3",
+        tanggal: "2026-10-24",
+        lokasi: "Kota Tidore Kepulauan",
+        uraian: "Sriwijaya Air (Adult) TTE - CGK | 26 Oct 2026 Fasil Agung Ramadhan",
+        penerima: "Agung Ramadhan",
+        volume: 1,
+        satuan: "paket",
+        hargaSatuan: 3268000,
+        nominal: 3268000,
+      },
+      {
+        id: "real-4",
+        tanggal: "2026-10-05",
+        lokasi: "Kab. Buton Tengah",
+        uraian: "Transport Lokal Fasil Bulan September",
+        penerima: "Muliyadi, S.Kom., M.Cs.",
+        volume: 1,
+        satuan: "transaksi",
+        hargaSatuan: 1965876,
+        nominal: 1965876,
+      },
+    ];
+
+    const groupedB3a = groupEvidenceItemsBySntLocation(b3aItems);
+    expect(groupedB3a).toHaveLength(2);
+    // Canonical order places Buton Tengah before Tidore
+    expect(groupedB3a[0]).toMatchObject({
+      locationId: "buton-tengah",
+      locationLabel: "Kab. Buton Tengah",
+      totalNominal: 1965876,
+    });
+    expect(groupedB3a[1]).toMatchObject({
+      locationId: "tidore",
+      locationLabel: "Kota Tidore Kepulauan",
+      totalNominal: 11348160,
+    });
 
     const b3aDraft = {
       ...buildDefaultRabPosDraft("3a", profile),
@@ -1469,41 +1646,7 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
       includeDaftarTandaTerima: true,
       includeKwitansi: true,
       includeSignatures: true,
-      items: [
-        {
-          id: "real-1",
-          tanggal: "2026-10-04",
-          lokasi: "Kota Tidore Kepulauan",
-          uraian: "Tiket Fasil Fulltimer a.n MUHAMMAD HANIFUDIN HAMMAM",
-          penerima: "Muh. Hanifudin H, S.Pd",
-          volume: 1,
-          satuan: "paket",
-          hargaSatuan: 4502560,
-          nominal: 4502560,
-        },
-        {
-          id: "real-2",
-          tanggal: "2026-10-07",
-          lokasi: "Kota Tidore Kepulauan",
-          uraian: "Transport Fasilitator Ternate - Jakarta",
-          penerima: "Agung Ramadhan",
-          volume: 1,
-          satuan: "paket",
-          hargaSatuan: 3577600,
-          nominal: 3577600,
-        },
-        {
-          id: "real-3",
-          tanggal: "2026-10-24",
-          lokasi: "Kota Tidore Kepulauan",
-          uraian: "Sriwijaya Air (Adult) TTE - CGK | 26 Oct 2026 Fasil Agung Ramadhan",
-          penerima: "Agung Ramadhan",
-          volume: 1,
-          satuan: "paket",
-          hargaSatuan: 3268000,
-          nominal: 3268000,
-        },
-      ],
+      items: b3aItems,
     };
 
     const html = renderGenericEvidencePdfHtml({
@@ -1514,20 +1657,200 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
       fasilitators,
     });
 
-    // Harus menghasilkan 2 halaman Tanda Terima (1 per fasil) + 2 halaman Kwitansi (1 per fasil)
+    // 2 lokasi SNT (Kab. Buton Tengah & Kota Tidore Kepulauan) => 2 Tanda Terima + 2 Kwitansi
     const ttMatches = html.match(/>\s*TANDA TERIMA\s*</g) || [];
     const kwtMatches = html.match(/>\s*KWITANSI\s*</g) || [];
     expect(ttMatches).toHaveLength(2);
     expect(kwtMatches).toHaveLength(2);
 
-    // Masing-masing fasilitator mendapat nominal sendiri (bukan digabung Rp 11.348.160) & TTD masing-masing
-    expect(html).toContain("4.502.560");
-    expect(html).toContain("6.845.600");
-    expect(html).not.toContain("11.348.160");
+    // Tidore (Hanifudin + Agung) digabung menjadi 1 lokasi Rp 11.348.160 dengan 1 baris deskripsi BKU & TTD fasilitator utama Tidore (Hanifudin)
+    expect(html).toContain("Lokasi SNT: Kota Tidore Kepulauan");
+    expect(html).toContain("Lokasi SNT: Kab. Buton Tengah");
+    expect(html).toContain("11.348.160");
+    expect(html).toContain("1.965.876");
+    expect(html).toContain(
+      "Biaya transportasi pindah (tiket PP Jakarta - Kota Tidore Kepulauan) Fasilitator KKA &amp; Robotika Kota Tidore Kepulauan — a.n. Muh. Hanifudin H, S.Pd"
+    );
+    expect(html).toContain(
+      "Biaya transportasi pindah (tiket PP Jakarta - Kabupaten Buton Tengah) Fasilitator KKA &amp; Robotika Kabupaten Buton Tengah — a.n. Muliyadi, S.Kom., M.Cs."
+    );
+    expect(html).not.toContain("Tiket Fasil Fulltimer a.n MUHAMMAD HANIFUDIN HAMMAM");
+    expect(html).not.toContain("Transport Lokal Fasil Bulan September");
     expect(html).toContain(fasilitators[0].ttdUrl!);
-    expect(html).toContain(fasilitators[1].ttdUrl!);
+    expect(html).toContain(fasilitators[2].ttdUrl!);
     expect(html).toMatch(/Dibuat oleh,[\s\S]*?Muh\. Hanifudin H, S\.Pd/);
-    expect(html).toMatch(/Dibuat oleh,[\s\S]*?Agung Ramadhan/);
+    expect(html).toMatch(/Dibuat oleh,[\s\S]*?Muliyadi, S\.Kom\., M\.Cs\./);
+
+    // Perjalanan Dinas Korwil B.2b (Uang Harian) & B.2c (Penginapan) mengelompokkan per Tanggal Pelaksanaan + Lokasi sesuai BKU
+    expect(isPerjadinKorwilPos("2a")).toBe(true);
+    expect(isPerjadinKorwilPos("B.2b")).toBe(true);
+    expect(isPerjadinKorwilPos("2c")).toBe(true);
+    expect(isPerjadinKorwilPos("3a")).toBe(false);
+
+    const b2bItems = [
+      {
+        id: "uh-1",
+        tanggal: "2026-09-24",
+        lokasi: "Kab. Buton Tengah",
+        uraian: "Uang harian kunjungan ke-1 Kab. Buton Tengah",
+        penerima: "Jully Tjindrawan",
+        volume: 3,
+        satuan: "hari",
+        hargaSatuan: 400000,
+        nominal: 1200000,
+      },
+      {
+        id: "uh-2",
+        tanggal: "2026-11-12",
+        lokasi: "Kab. Buton Tengah",
+        uraian: "Uang harian kunjungan ke-2 Kab. Buton Tengah",
+        penerima: "Jully Tjindrawan",
+        volume: 3,
+        satuan: "hari",
+        hargaSatuan: 400000,
+        nominal: 1200000,
+      },
+      {
+        id: "uh-3",
+        tanggal: "2026-10-02",
+        lokasi: "Kab. Kupang",
+        uraian: "Uang harian kunjungan ke-1 Kab. Kupang",
+        penerima: "Jully Tjindrawan",
+        volume: 3,
+        satuan: "hari",
+        hargaSatuan: 400000,
+        nominal: 1200000,
+      },
+    ];
+    const groupedB2b = groupPerjadinItemsByExecutionDate(b2bItems);
+    expect(groupedB2b).toHaveLength(3);
+    expect(groupedB2b.map((g) => g.executionDate)).toEqual([
+      "2026-09-24",
+      "2026-10-02",
+      "2026-11-12",
+    ]);
+    expect(groupedB2b[0].visitLabel).toBe("Kunjungan ke-1");
+    expect(groupedB2b[2].visitLabel).toBe("Kunjungan ke-2");
+
+    const b2bHtml = renderGenericEvidencePdfHtml({
+      type: "KORWIL_UANG_HARIAN",
+      draft: {
+        ...buildDefaultRabPosDraft("2b", profile),
+        kopSurat: "maleo",
+        includeInvoice: false,
+        includeDaftarTandaTerima: true,
+        includeKwitansi: true,
+        items: b2bItems,
+      },
+      profile,
+      includeKwitansiSlips: true,
+    });
+    expect(b2bHtml.match(/>\s*TANDA TERIMA\s*</g)).toHaveLength(3);
+    expect(b2bHtml.match(/>\s*KWITANSI\s*</g)).toHaveLength(3);
+    expect(b2bHtml).toContain("Uang harian kunjungan ke-1 Kab. Buton Tengah");
+    expect(b2bHtml).toContain("Uang harian kunjungan ke-2 Kab. Buton Tengah");
+    expect(b2bHtml).toMatch(/Rp\s+1\.200\.000/);
+
+    const b2cHtml = renderGenericEvidencePdfHtml({
+      type: "KORWIL_PENGINAPAN",
+      draft: {
+        ...buildDefaultRabPosDraft("2c", profile),
+        kopSurat: "maleo",
+        includeInvoice: false,
+        includeDaftarTandaTerima: true,
+        includeKwitansi: true,
+        items: [
+          {
+            id: "inap-1",
+            tanggal: "2026-09-29",
+            lokasi: "Kab. Buton Tengah",
+            uraian: "Zenith Premiere Hotel Baubau",
+            penerima: "Jully Tjindrawan",
+            volume: 1,
+            satuan: "malam",
+            hargaSatuan: 712340,
+            nominal: 712340,
+          },
+          {
+            id: "inap-2",
+            tanggal: "2026-09-29",
+            lokasi: "Kab. Buton Tengah",
+            uraian: "Wisma Cendrawasih Buton Tengah",
+            penerima: "Jully Tjindrawan",
+            volume: 1,
+            satuan: "malam",
+            hargaSatuan: 200000,
+            nominal: 200000,
+          },
+        ],
+      },
+      profile,
+      includeKwitansiSlips: true,
+    });
+    expect(b2cHtml.match(/>\s*TANDA TERIMA\s*</g)).toHaveLength(1);
+    expect(b2cHtml.match(/>\s*KWITANSI\s*</g)).toHaveLength(1);
+    expect(b2cHtml).toContain("Biaya Penginapan Perjalanan Dinas Korwil — Kab. Buton Tengah");
+    expect(b2cHtml).toMatch(/Rp\s+912\.340/);
+
+    // Pos B.7a (ATK) memakai Tanda Terima Maleo + Invoice PDF tersendiri per lokasi SNT dalam 1 file cetak tanpa membuat invoice generik ganda
+    const b7aDefault = buildDefaultRabPosDraft("7a", profile);
+    expect(b7aDefault.kopSurat).toBe("maleo");
+    expect(b7aDefault.includeInvoice).toBe(false);
+    expect(b7aDefault.includeDaftarTandaTerima).toBe(true);
+    expect(b7aDefault.includeReceiptAttachments).toBe(true);
+
+    const b7aHtml = renderGenericEvidencePdfHtml({
+      type: "INVOICE_KUITANSI_MITRA",
+      draft: {
+        ...b7aDefault,
+        items: [
+          {
+            id: "atk-1",
+            tanggal: "2026-09-16",
+            lokasi: "Kab. Kupang",
+            uraian: "Pembelian ATK tahap I (50% paket) lokasi SNT Kabupaten Kupang — a.n. Bintang Cemerlang Stationery via Dr. Ir. Almido H. Ginting, S.T., M.Eng.",
+            penerima: "Dr. Ir. Almido H. Ginting, S.T., M.Eng.",
+            volume: 1,
+            satuan: "transaksi",
+            hargaSatuan: 2527950,
+            nominal: 2527950,
+            receiptUrls: ["/api/local-files/receipts/Invoice_BC-2180_IX_2026_SNT_10_Kupang.pdf"],
+          },
+          {
+            id: "atk-2",
+            tanggal: "2026-11-02",
+            lokasi: "Kab. Kupang",
+            uraian: "Pembelian ATK tahap II (50% paket) lokasi SNT Kabupaten Kupang — a.n. Bintang Cemerlang Stationery via Dr. Ir. Almido H. Ginting, S.T., M.Eng.",
+            penerima: "Dr. Ir. Almido H. Ginting, S.T., M.Eng.",
+            volume: 1,
+            satuan: "transaksi",
+            hargaSatuan: 2527950,
+            nominal: 2527950,
+            receiptUrls: ["/api/local-files/receipts/Invoice_BC-2180_IX_2026_SNT_10_Kupang.pdf"],
+          },
+          {
+            id: "atk-3",
+            tanggal: "2026-09-16",
+            lokasi: "Kab. Buton Tengah",
+            uraian: "Pembelian ATK tahap I (50% paket) lokasi SNT Kabupaten Buton Tengah — a.n. Bintang Cemerlang Stationery via Muliyadi, S.Kom., M.Cs.",
+            penerima: "Muliyadi, S.Kom., M.Cs.",
+            volume: 1,
+            satuan: "transaksi",
+            hargaSatuan: 2527950,
+            nominal: 2527950,
+            receiptUrls: ["/api/local-files/receipts/Invoice_BC-2181_IX_2026_SNT_15_Buton_Tengah.pdf"],
+          },
+        ],
+      },
+      profile,
+      includeKwitansiSlips: false,
+      fasilitators,
+    });
+    expect(b7aHtml.match(/>\s*TANDA TERIMA\s*</g)).toHaveLength(2);
+    expect(b7aHtml.match(/data-standalone-invoice="true"/g)).toHaveLength(2);
+    expect(b7aHtml).toContain("Invoice_BC-2180_IX_2026_SNT_10_Kupang.pdf");
+    expect(b7aHtml).toContain("Invoice_BC-2181_IX_2026_SNT_15_Buton_Tengah.pdf");
+    expect(b7aHtml).toContain("pdf.min.js");
   });
 
   it("picks primary W2 facilitator, extracts a.n. recipients, and renders B.3b facilitator signatures even when landlord is blank", () => {
@@ -1847,6 +2170,13 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
       pph23: 24000,
     });
     expect(resolveMaleoBkuTaxRule("1c", 200000).pph23).toBe(4000);
+    expect(resolveMaleoBkuTaxRule("A.2", 65000000)).toMatchObject({
+      taxable: true,
+      pphType: "PPH23",
+      pphPct: 2,
+      pph23: 1300000,
+      netAmount: 63700000,
+    });
     expect(resolveMaleoBkuTaxRule("4a", 21200000)).toMatchObject({
       taxable: true,
       pphType: "PPH21",
@@ -1880,10 +2210,11 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     // 2. Only B.2a and B.3a are actual-ticket transport Pos (R16/R17)
     expect(isActualTicketTransportPos("2a")).toBe(true);
     expect(isActualTicketTransportPos("B.2a")).toBe(true);
+    expect(isActualTicketTransportPos("2c")).toBe(true);
+    expect(isActualTicketTransportPos("B.2c")).toBe(true);
     expect(isActualTicketTransportPos("3a")).toBe(true);
     expect(isActualTicketTransportPos("B.3a")).toBe(true);
     expect(isActualTicketTransportPos("2b")).toBe(false);
-    expect(isActualTicketTransportPos("2c")).toBe(false);
     expect(isActualTicketTransportPos("6a")).toBe(false);
     expect(isActualTicketTransportPos("7a")).toBe(false);
 
@@ -2019,5 +2350,84 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(auditPdfHtml).toMatch(/Rp\s*10\.530\.000/);
     expect(auditPdfHtml).toMatch(/Rp\s*432\.432/);
     expect(auditPdfHtml).toMatch(/Rp\s*23\.567\.568/);
+
+    // 8. Slip Honorarium uses "Periode" label (not "Tanggal Kegiatan") and resolves each item's own month even when draft.periodeLabel is stale
+    const a3Base = buildDefaultRabPosDraft("3", profile);
+    const a3OktSingleRowHtml = renderGenericEvidencePdfHtml({
+      type: "HONOR_TIM",
+      draft: {
+        ...a3Base,
+        kopSurat: "maleo",
+        periodeLabel: "September 2026",
+        monthlyPrintFilter: "ALL",
+        includeInvoice: false,
+        includeDaftarTandaTerima: false,
+        includeSlipGaji: true,
+        includeKwitansi: false,
+        items: [
+          {
+            id: "db-a3-okt",
+            tanggal: "2026-10-30",
+            lokasi: "Wilayah 2",
+            uraian: "Honorarium Koordinator Wilayah 2 bulan Oktober 2026 (12 jam x Rp900.000) — a.n. Jully Tjindrawan, MBA",
+            penerima: "Jully Tjindrawan",
+            volume: 12,
+            satuan: "jam",
+            hargaSatuan: 900000,
+            nominal: 10800000,
+          },
+        ],
+      },
+      profile,
+      includeKwitansiSlips: true,
+    });
+    expect(a3OktSingleRowHtml).not.toContain("Tanggal Kegiatan");
+    expect(a3OktSingleRowHtml).toContain("Periode: Oktober 2026");
+    expect(a3OktSingleRowHtml).toMatch(/>Periode<\/td>\s*<td[^>]*>Oktober 2026<\/td>/);
+    expect(a3OktSingleRowHtml).toContain("055/SH-SNT/MTC/X/2026");
+    expect(a3OktSingleRowHtml).not.toContain("September 2026");
+    expect(a3OktSingleRowHtml).toMatch(/>Rekening<\/td>\s*<td[^>]*>&nbsp;<\/td>/);
+    expect(a3OktSingleRowHtml).not.toContain("7040680009");
+  });
+
+  it("emits syntactically valid inline PDF.js renderer script with worker preload for PDF receipt attachments", () => {
+    const profile = getDefaultSntReportProfile();
+    const b2cHtml = renderGenericEvidencePdfHtml({
+      type: "KORWIL_PENGINAPAN",
+      draft: {
+        ...buildDefaultRabPosDraft("2c", profile),
+        includeInvoice: false,
+        includeDaftarTandaTerima: true,
+        includeKwitansi: false,
+        includeReceiptAttachments: true,
+        items: [
+          {
+            id: "b2c-zenith",
+            tanggal: "2026-09-29",
+            lokasi: "Kab. Buton Tengah",
+            uraian: "Uang Penginapan Korwil, Zenith Premiere Hotel Baubau",
+            penerima: "Robotic Explorer",
+            volume: 1,
+            satuan: "transaksi",
+            hargaSatuan: 712340,
+            nominal: 712340,
+            receiptUrls: ["/api/local-files/receipts/1790669205676-3y3gybf4sqp.pdf"],
+          },
+        ],
+      },
+      profile,
+      includeKwitansiSlips: false,
+    });
+
+    expect(b2cHtml).toContain('src="/vendor/pdfjs/pdf.min.js"');
+    expect(b2cHtml).toContain('src="/vendor/pdfjs/pdf.worker.min.js"');
+    expect(b2cHtml).toContain("/api/receipt-data");
+    expect(b2cHtml).toContain('data-pdf-url="/api/local-files/receipts/1790669205676-3y3gybf4sqp.pdf"');
+
+    const inlineScripts = Array.from(b2cHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)).map((m) => m[1]);
+    expect(inlineScripts.length).toBeGreaterThan(0);
+    for (const scriptBody of inlineScripts) {
+      expect(() => new Function(scriptBody)).not.toThrow();
+    }
   });
 });

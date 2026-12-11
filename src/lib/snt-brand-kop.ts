@@ -2,7 +2,9 @@ import { formatCurrency, terbilangRupiah } from "./format";
 import { formatBkuAlignedUraian } from "./snt-rab-scope";
 import {
   DEFAULT_TTD_ADMIN_URL,
+  DEFAULT_TTD_KETUA_YAYASAN_URL,
   DEFAULT_TTD_KORWIL_URL,
+  DEFAULT_TTD_STEMPEL_RE_URL,
   type KopSuratOption,
   type SntReportProfile,
 } from "./snt-report-templates";
@@ -469,8 +471,9 @@ export function resolveMaleoBkuTaxRule(
     };
   }
 
-  if (code === "1a" || code === "1b" || code === "1c") {
+  if (code === "1a" || code === "1b" || code === "1c" || code === "2") {
     const pph23 = Math.round((bruto * 2) / 100);
+    const isModul = code === "2";
     return {
       taxable: true,
       rabCode: code,
@@ -480,7 +483,9 @@ export function resolveMaleoBkuTaxRule(
       pphType: "PPH23",
       pphPct: 2,
       pphLabel: "PPh 23",
-      taxNote: "PPh 23 Jasa Percetakan non-PKP (2%)",
+      taxNote: isModul
+        ? "PPh 23 Jasa Penyusunan Modul (2%)"
+        : "PPh 23 Jasa Percetakan non-PKP (2%)",
       golongan: "Non-PKP (2%)",
       bruto,
       dpp: bruto,
@@ -561,16 +566,18 @@ export function resolveBuiltInSignatureUrl(
     return undefined;
   }
 
-  // 1. Ketua Yayasan (Maleo) — jika diunggah di profil
-  if (profile?.ttdKetuaYayasanUrl?.trim()) {
-    const ketuaNorm = String(profile.ketuaYayasanMaleo || "")
+  // 1. Ketua Yayasan (Maleo) — bawaan TTD & cap Mutiara Hikma Mahendradatta (atau unggahan profil)
+  const ketuaUrl = profile?.ttdKetuaYayasanUrl?.trim() || DEFAULT_TTD_KETUA_YAYASAN_URL;
+  if (ketuaUrl) {
+    const ketuaNorm = String(profile?.ketuaYayasanMaleo || "")
       .trim()
       .toLowerCase();
     if (
       normalized.includes("mutiara hikma") ||
+      normalized.includes("ketua yayasan") ||
       (ketuaNorm && (normalized === ketuaNorm || normalized.includes(ketuaNorm.split(",")[0])))
     ) {
-      return resolveAssetUrlWithOrigin(profile.ttdKetuaYayasanUrl, originPrefix);
+      return resolveAssetUrlWithOrigin(ketuaUrl, originPrefix);
     }
   }
 
@@ -634,7 +641,7 @@ export function renderSignatureBoxHtml(
   }
   const maxImgHeight = heightPx + 8;
   const justify = align === "left" ? "flex-start" : "center";
-  return `<div style="height:${heightPx}px; display:flex; align-items:center; justify-content:${justify}; margin:2px 0;"><img src="${esc(cleanUrl)}" alt="Tanda Tangan" data-signature-img="true" style="max-height:${maxImgHeight}px; max-width:170px; width:auto; object-fit:contain; display:block;" /></div>`;
+  return `<div style="height:${heightPx}px; display:flex; align-items:center; justify-content:${justify}; margin:2px 0;"><img src="${esc(cleanUrl)}" alt="Tanda Tangan" data-signature-img="true" style="max-height:${maxImgHeight}px; max-width:215px; width:auto; object-fit:contain; display:block;" /></div>`;
 }
 
 export interface ModernKuitansiInput {
@@ -660,6 +667,9 @@ export interface ModernKuitansiInput {
   penerimaJabatan?: string;
   dibuatOleh?: string;
   dibuatOlehSignatureUrl?: string | null;
+  disiapkanOleh?: string;
+  disiapkanOlehSignatureUrl?: string | null;
+  disetujuiOleh?: string;
   disetujuiOlehSignatureUrl?: string | null;
   penerimaSignatureUrl?: string | null;
   showMateraiHint?: boolean;
@@ -819,20 +829,31 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
     `;
   }
 
+  const isRoboticKop = params.kopSurat === "robotic";
+  const kwtBarColor = isRoboticKop ? "#25407B" : "#529495";
+  const ketuaYayasanName =
+    params.disetujuiOleh?.trim() ||
+    params.profile?.ketuaYayasanMaleo?.trim() ||
+    "Mutiara Hikma Mahendradatta, BBA., MBA.";
+  const disiapkanName =
+    params.disiapkanOleh?.trim() ||
+    params.profile?.bagianAdministrasi?.trim() ||
+    DEFAULT_SLIP_ADMIN_NAME;
+
   return `
     <div style="background:#fff; border:1px solid #cbd5e1; border-radius:4px; padding:20px 24px; max-width:860px; margin:0 auto; box-sizing:border-box; font-family:'Segoe UI',Arial,sans-serif; color:#0f172a; page-break-inside:avoid;">
       ${renderBrandKopHtml(params.kopSurat, params.profile, params.originPrefix || "")}
 
-      <div style="text-align:center; font-size:20px; font-weight:800; color:#243b55; letter-spacing:1.5px; margin:8px 0 12px;">
+      <div style="text-align:center; font-size:20px; font-weight:800; color:${isRoboticKop ? "#25407B" : "#243b55"}; letter-spacing:1.5px; margin:8px 0 12px;">
         KWITANSI
       </div>
 
-      <table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:14px; background:#529495; color:#ffffff; border-radius:2px; -webkit-print-color-adjust:exact; print-color-adjust:exact;">
+      <table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:14px; background:${kwtBarColor}; color:#ffffff; border-radius:2px; -webkit-print-color-adjust:exact; print-color-adjust:exact;">
         <tr>
-          <td style="border:none; padding:7px 14px; font-weight:700; color:#ffffff; background:#529495;">
+          <td style="border:none; padding:7px 14px; font-weight:700; color:#ffffff; background:${kwtBarColor};">
             Kwitansi No. ${esc(params.noKwitansi || "KWT.2026.__.__.___")}
           </td>
-          <td style="border:none; padding:7px 14px; text-align:right; font-weight:700; color:#ffffff; background:#529495; white-space:nowrap;">
+          <td style="border:none; padding:7px 14px; text-align:right; font-weight:700; color:#ffffff; background:${kwtBarColor}; white-space:nowrap;">
             Tanggal : ${esc(formatDateSlashOrId(params.tanggal, "long"))}
           </td>
         </tr>
@@ -874,40 +895,106 @@ export function renderModernKuitansiHtml(params: ModernKuitansiInput): string {
         }
       </table>
 
-      <table style="width:100%; border-collapse:collapse; margin-top:16px;">
-        <tr>
-          <td style="width:48%; vertical-align:top; border:none; padding-top:10px;">
-            <div style="display:inline-flex; align-items:stretch; border:2px solid ${theme.primaryColor}; min-width:250px;">
-              <div style="background:${theme.primaryColor}; color:#fff; font-weight:800; font-size:14px; padding:8px 16px; display:flex; align-items:center;">
-                Rp
-              </div>
-              <div style="background:#fff; color:#166534; font-weight:800; font-size:16px; padding:8px 18px; display:flex; align-items:center; flex:1;">
-                ${esc(formattedAmt)}
-              </div>
-            </div>
-            ${
-              tax.showTaxBreakdown
-                ? `<div style="margin-top:8px; font-size:10.5px; color:#334155; line-height:1.5; border-left:3px solid ${theme.primaryColor}; padding-left:8px;">
-                    <div><strong>${tax.ppnBasis === "INCLUSIVE" && tax.ppnPct > 0 ? "DPP" : "Subtotal"}:</strong> ${esc(formatCurrency(tax.dpp))}</div>
-                    ${tax.ppnPct > 0 || tax.pphAmount === 0 ? `<div><strong>PPN (${tax.ppnPct > 0 ? tax.ppnPct : 11}%):</strong> ${tax.ppnAmount > 0 ? esc(formatCurrency(tax.ppnAmount)) : "Rp -"}</div>` : ""}
-                    ${tax.pphType !== "NONE" && tax.pphPct > 0 ? `<div style="color:#b91c1c;"><strong>Potongan ${esc(tax.pphLabel)} (${tax.pphPct}%):</strong> - ${esc(formatCurrency(tax.pphAmount))}</div>` : ""}
-                  </div>`
-                : ""
-            }
-          </td>
-          <td style="width:52%; text-align:center; vertical-align:top; border:none; font-size:11.5px;">
-            <div>${esc(params.kota || "Jakarta")}, ${esc(formatDateSlashOrId(params.tanggal, "long"))}</div>
-            <div style="margin-top:4px; color:#334155;">${esc(params.penerimaRole)}</div>
-            ${renderSignatureBoxHtml(
-              resolveEffectiveSig(params.penerimaSignatureUrl, params.penerimaDisplay, params.profile, params.originPrefix || ""),
-              56
-            )}
-            <div style="font-weight:800; color:${theme.primaryColor}; text-decoration:underline; font-size:12px;">
-              ${esc(params.penerimaDisplay)}
-            </div>
-          </td>
-        </tr>
-      </table>
+      ${
+        isRoboticKop
+          ? `
+            <table style="width:100%; border-collapse:collapse; margin-top:10px;">
+              <tr>
+                <td style="width:58%; vertical-align:top; border:none;">
+                  <div style="display:inline-flex; align-items:stretch; border:2px solid ${theme.primaryColor}; min-width:250px;">
+                    <div style="background:${theme.primaryColor}; color:#fff; font-weight:800; font-size:14px; padding:8px 16px; display:flex; align-items:center;">
+                      Rp
+                    </div>
+                    <div style="background:#fff; color:#166534; font-weight:800; font-size:16px; padding:8px 18px; display:flex; align-items:center; flex:1;">
+                      ${esc(formattedAmt)}
+                    </div>
+                  </div>
+                  ${
+                    tax.showTaxBreakdown
+                      ? `<div style="margin-top:8px; font-size:10.5px; color:#334155; line-height:1.5; border-left:3px solid ${theme.primaryColor}; padding-left:8px;">
+                          <div><strong>${tax.ppnBasis === "INCLUSIVE" && tax.ppnPct > 0 ? "DPP" : "Subtotal"}:</strong> ${esc(formatCurrency(tax.dpp))}</div>
+                          ${tax.ppnPct > 0 || tax.pphAmount === 0 ? `<div><strong>PPN (${tax.ppnPct > 0 ? tax.ppnPct : 11}%):</strong> ${tax.ppnAmount > 0 ? esc(formatCurrency(tax.ppnAmount)) : "Rp -"}</div>` : ""}
+                          ${tax.pphType !== "NONE" && tax.pphPct > 0 ? `<div style="color:#b91c1c;"><strong>Potongan ${esc(tax.pphLabel)} (${tax.pphPct}%):</strong> - ${esc(formatCurrency(tax.pphAmount))}</div>` : ""}
+                        </div>`
+                      : ""
+                  }
+                </td>
+                <td style="width:42%; text-align:right; vertical-align:top; border:none; font-size:11.5px; color:#334155; padding-top:4px;">
+                  ${esc(params.kota || "Jakarta")}, ${esc(formatDateSlashOrId(params.tanggal, "long"))}
+                </td>
+              </tr>
+            </table>
+
+            <table style="width:100%; border-collapse:collapse; margin-top:18px; font-size:11.5px;">
+              <tr>
+                <td style="width:50%; text-align:center; vertical-align:top; border:none;">
+                  <div style="color:#334155;">Disiapkan oleh,</div>
+                  ${renderSignatureBoxHtml(
+                    resolveEffectiveSig(
+                      params.disiapkanOlehSignatureUrl,
+                      disiapkanName,
+                      params.profile,
+                      params.originPrefix || ""
+                    ),
+                    58
+                  )}
+                  <div style="font-weight:700; color:#0f172a; text-decoration:underline;">${esc(disiapkanName)}</div>
+                  <div style="font-size:10.5px; color:#475569; margin-top:2px;">Bagian Administrasi</div>
+                </td>
+                <td style="width:50%; text-align:center; vertical-align:top; border:none;">
+                  <div style="color:#334155;">Disetujui oleh,</div>
+                  ${renderSignatureBoxHtml(
+                    resolveEffectiveSig(
+                      params.disetujuiOlehSignatureUrl,
+                      ketuaYayasanName,
+                      params.profile,
+                      params.originPrefix || ""
+                    ),
+                    58
+                  )}
+                  <div style="font-weight:800; color:#0f172a; text-decoration:underline;">${esc(ketuaYayasanName)}</div>
+                  <div style="font-size:10.5px; color:#009999; font-weight:700; margin-top:2px;">Ketua Yayasan</div>
+                </td>
+              </tr>
+            </table>
+          `
+          : `
+            <table style="width:100%; border-collapse:collapse; margin-top:16px;">
+              <tr>
+                <td style="width:48%; vertical-align:top; border:none; padding-top:10px;">
+                  <div style="display:inline-flex; align-items:stretch; border:2px solid ${theme.primaryColor}; min-width:250px;">
+                    <div style="background:${theme.primaryColor}; color:#fff; font-weight:800; font-size:14px; padding:8px 16px; display:flex; align-items:center;">
+                      Rp
+                    </div>
+                    <div style="background:#fff; color:#166534; font-weight:800; font-size:16px; padding:8px 18px; display:flex; align-items:center; flex:1;">
+                      ${esc(formattedAmt)}
+                    </div>
+                  </div>
+                  ${
+                    tax.showTaxBreakdown
+                      ? `<div style="margin-top:8px; font-size:10.5px; color:#334155; line-height:1.5; border-left:3px solid ${theme.primaryColor}; padding-left:8px;">
+                          <div><strong>${tax.ppnBasis === "INCLUSIVE" && tax.ppnPct > 0 ? "DPP" : "Subtotal"}:</strong> ${esc(formatCurrency(tax.dpp))}</div>
+                          ${tax.ppnPct > 0 || tax.pphAmount === 0 ? `<div><strong>PPN (${tax.ppnPct > 0 ? tax.ppnPct : 11}%):</strong> ${tax.ppnAmount > 0 ? esc(formatCurrency(tax.ppnAmount)) : "Rp -"}</div>` : ""}
+                          ${tax.pphType !== "NONE" && tax.pphPct > 0 ? `<div style="color:#b91c1c;"><strong>Potongan ${esc(tax.pphLabel)} (${tax.pphPct}%):</strong> - ${esc(formatCurrency(tax.pphAmount))}</div>` : ""}
+                        </div>`
+                      : ""
+                  }
+                </td>
+                <td style="width:52%; text-align:center; vertical-align:top; border:none; font-size:11.5px;">
+                  <div>${esc(params.kota || "Jakarta")}, ${esc(formatDateSlashOrId(params.tanggal, "long"))}</div>
+                  <div style="margin-top:4px; color:#334155;">${esc(params.penerimaRole)}</div>
+                  ${renderSignatureBoxHtml(
+                    resolveEffectiveSig(params.penerimaSignatureUrl, params.penerimaDisplay, params.profile, params.originPrefix || ""),
+                    56
+                  )}
+                  <div style="font-weight:800; color:${theme.primaryColor}; text-decoration:underline; font-size:12px;">
+                    ${esc(params.penerimaDisplay)}
+                  </div>
+                </td>
+              </tr>
+            </table>
+          `
+      }
     </div>
   `;
 }
@@ -1125,8 +1212,8 @@ export function renderSlipHonorariumHtml(params: SlipHonorariumInput): string {
           <td style="border:1px solid #b8c8d6; padding:6px 8px;">${esc(params.kegiatan || "-")}</td>
         </tr>
         <tr>
-          <td style="border:1px solid #b8c8d6; background:${softMint}; padding:6px 8px; font-weight:700;">Tanggal Kegiatan</td>
-          <td style="border:1px solid #b8c8d6; padding:6px 8px;">${esc(params.tanggalKegiatan || "-")}</td>
+          <td style="border:1px solid #b8c8d6; background:${softMint}; padding:6px 8px; font-weight:700;">Periode</td>
+          <td style="border:1px solid #b8c8d6; padding:6px 8px;">${esc(params.periode || params.tanggalKegiatan || "-")}</td>
           <td style="border:1px solid #b8c8d6; background:${softMint}; padding:6px 8px; font-weight:700;">Tanggal Bayar</td>
           <td style="border:1px solid #b8c8d6; padding:6px 8px;">${esc(params.tanggalBayar ? formatDateSlashOrId(params.tanggalBayar, "long") : "-")}</td>
         </tr>
@@ -1134,7 +1221,7 @@ export function renderSlipHonorariumHtml(params: SlipHonorariumInput): string {
           <td style="border:1px solid #b8c8d6; background:${softMint}; padding:6px 8px; font-weight:700;">NPWP / NIK</td>
           <td style="border:1px solid #b8c8d6; padding:6px 8px; font-family:Consolas,monospace;">${esc(params.npwpNik || "-")}</td>
           <td style="border:1px solid #b8c8d6; background:${softMint}; padding:6px 8px; font-weight:700;">Rekening</td>
-          <td style="border:1px solid #b8c8d6; padding:6px 8px;">${esc(params.rekening || "-")}</td>
+          <td style="border:1px solid #b8c8d6; padding:6px 8px;">&nbsp;</td>
         </tr>
       </table>
 
@@ -1375,6 +1462,21 @@ export interface ModernInvoiceCompetitionTable {
   rows: ModernInvoiceCompetitionRow[];
 }
 
+export interface ModernInvoiceCertificationRow {
+  no: number;
+  fasilitator: string;
+  lokasiPenugasan: string;
+  noSertifikat: string;
+  status: string;
+  isPending?: boolean;
+}
+
+export interface ModernInvoiceCertificationTable {
+  title: string;
+  rows: ModernInvoiceCertificationRow[];
+  footnote?: string;
+}
+
 export interface ModernInvoiceInput {
   kopSurat: KopSuratOption;
   profile?: Partial<SntReportProfile>;
@@ -1390,7 +1492,11 @@ export interface ModernInvoiceInput {
   showRabCode?: boolean;
   items: ModernInvoiceLine[];
   competitionTable?: ModernInvoiceCompetitionTable;
+  certificationTable?: ModernInvoiceCertificationTable;
   ppnPct?: number;
+  pphLabel?: string;
+  pphPct?: number;
+  pphAmount?: number;
   additionalFee?: number;
   bankName?: string;
   bankAccount?: string;
@@ -1400,6 +1506,13 @@ export interface ModernInvoiceInput {
   dibuatOleh?: string;
   dibuatOlehSignatureUrl?: string | null;
   disetujuiOlehSignatureUrl?: string | null;
+  includeApprovalBlock?: boolean;
+  hideRoboticSignerBlock?: boolean;
+  disiapkanOleh?: string;
+  disiapkanOlehTitle?: string;
+  disiapkanOlehSignatureUrl?: string | null;
+  disetujuiOleh?: string;
+  disetujuiOlehTitle?: string;
   signerName?: string;
   signerTitle?: string;
   signerSignatureUrl?: string | null;
@@ -1420,8 +1533,20 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
   );
   const ppnPct = Number(params.ppnPct) || 0;
   const ppnAmount = Math.round((subtotal * ppnPct) / 100);
+  const pphPct = Number(params.pphPct) || 0;
+  const pphAmount = Math.max(
+    0,
+    Math.round(
+      params.pphAmount !== undefined
+        ? Number(params.pphAmount) || 0
+        : pphPct > 0
+          ? (subtotal * pphPct) / 100
+          : 0
+    )
+  );
+  const pphLabel = params.pphLabel?.trim() || "PPh Pasal 23";
   const additionalFee = Number(params.additionalFee) || 0;
-  const grandTotal = subtotal + ppnAmount + additionalFee;
+  const grandTotal = Math.max(0, subtotal + ppnAmount - pphAmount + additionalFee);
 
   const bankName = params.bankName ?? theme.defaultBankName;
   const bankAccount = params.bankAccount ?? theme.defaultBankAccount;
@@ -1463,27 +1588,34 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
         .map((line) => esc(line))
         .join("<br/>");
 
+    const hasCertificationTable = Boolean(
+      params.certificationTable && params.certificationTable.rows.length > 0
+    );
+    const showApprovalBlock = params.includeApprovalBlock !== false;
+    const isCompactA4 = hasCertificationTable && showApprovalBlock;
+    const cellPadY = isCompactA4 ? "6px" : "9px";
+
     const reRows = params.items
       .map((it) => {
         if (it.rowKind === "group") {
           return `
             <tr style="background:#f1f5f9;">
-              <td style="border-bottom:1px solid #e2e8f0; padding:9px 6px; text-align:center; vertical-align:middle; color:#0f172a; font-weight:500;">
+              <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 6px; text-align:center; vertical-align:middle; color:#0f172a; font-weight:500;">
                 ${esc(it.noLabel ?? "")}
               </td>
-              <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; vertical-align:middle;">
-                <div style="font-weight:700; color:#0f172a; line-height:1.35;">${esc(it.uraian)}</div>
+              <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 8px; vertical-align:middle;">
+                <div style="font-weight:700; color:#0f172a; line-height:1.3;">${esc(it.uraian)}</div>
                 ${
                   it.subtitle
-                    ? `<div style="font-size:9.8px; color:#64748b; margin-top:2px; line-height:1.35;">${renderMultiline(it.subtitle)}</div>`
+                    ? `<div style="font-size:9.5px; color:#64748b; margin-top:1.5px; line-height:1.3;">${renderMultiline(it.subtitle)}</div>`
                     : ""
                 }
               </td>
-              <td style="border-bottom:1px solid #e2e8f0; padding:9px 6px; text-align:center; vertical-align:middle; color:#0f172a;">
+              <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 6px; text-align:center; vertical-align:middle; color:#0f172a;">
                 ${esc(it.volumeLabel || (it.qty ? `${it.qty}${it.satuan ? ` ${it.satuan}` : ""}` : ""))}
               </td>
-              <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; text-align:right; vertical-align:middle;"></td>
-              <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; text-align:right; vertical-align:middle;"></td>
+              <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 8px; text-align:right; vertical-align:middle;"></td>
+              <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 8px; text-align:right; vertical-align:middle;"></td>
             </tr>
           `;
         }
@@ -1491,8 +1623,8 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
         if (it.rowKind === "subheader") {
           return `
             <tr style="background:#ffffff;">
-              <td style="border-bottom:1px solid #e2e8f0; padding:8px 6px;"></td>
-              <td colspan="4" style="border-bottom:1px solid #e2e8f0; padding:8px 8px; font-weight:700; color:#0f172a;">
+              <td style="border-bottom:1px solid #e2e8f0; padding:${isCompactA4 ? "5px" : "8px"} 6px;"></td>
+              <td colspan="4" style="border-bottom:1px solid #e2e8f0; padding:${isCompactA4 ? "5px" : "8px"} 8px; font-weight:700; color:#0f172a;">
                 ${esc(it.uraian)}
               </td>
             </tr>
@@ -1512,30 +1644,144 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
 
         return `
           <tr style="background:#ffffff;">
-            <td style="border-bottom:1px solid #e2e8f0; padding:9px 6px; text-align:center; vertical-align:middle; color:#0f172a;">
+            <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 6px; text-align:center; vertical-align:middle; color:#0f172a;">
               ${esc(noText)}
             </td>
-            <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; vertical-align:middle;">
-              <div style="color:#0f172a; line-height:1.35;">${esc(it.uraian)}</div>
+            <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 8px; vertical-align:middle;">
+              <div style="color:#0f172a; line-height:1.3;">${esc(it.uraian)}</div>
               ${
                 it.subtitle
-                  ? `<div style="font-style:italic; font-size:9.6px; color:#64748b; margin-top:2px; line-height:1.35;">${renderMultiline(it.subtitle)}</div>`
+                  ? `<div style="font-style:italic; font-size:9.2px; color:#64748b; margin-top:1.5px; line-height:1.3;">${renderMultiline(it.subtitle)}</div>`
                   : ""
               }
             </td>
-            <td style="border-bottom:1px solid #e2e8f0; padding:9px 6px; text-align:center; vertical-align:middle; color:#0f172a; line-height:1.35;">
+            <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 6px; text-align:center; vertical-align:middle; color:#0f172a; line-height:1.3;">
               ${esc(volumeText)}
             </td>
-            <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; text-align:right; vertical-align:middle; white-space:nowrap; color:#0f172a;">
+            <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 8px; text-align:right; vertical-align:middle; white-space:nowrap; color:#0f172a;">
               ${esc(formatCurrency(it.hargaSatuan))}
             </td>
-            <td style="border-bottom:1px solid #e2e8f0; padding:9px 8px; text-align:right; vertical-align:middle; white-space:nowrap; color:#0f172a;">
+            <td style="border-bottom:1px solid #e2e8f0; padding:${cellPadY} 8px; text-align:right; vertical-align:middle; white-space:nowrap; color:#0f172a;">
               ${esc(formatCurrency(it.jumlah))}
             </td>
           </tr>
         `;
       })
       .join("");
+
+    const certificationHtml =
+      params.certificationTable && params.certificationTable.rows.length > 0
+        ? `
+          <div style="margin-top:${isCompactA4 ? "11px" : "16px"}; page-break-inside:avoid;">
+            <div style="font-size:10.5px; font-weight:800; color:${navy}; margin-bottom:5px;">
+              ${esc(params.certificationTable.title)}
+            </div>
+            <table style="width:100%; border-collapse:collapse; font-size:9.6px;">
+              <thead>
+                <tr style="background:#E6EEF8; color:${navy}; border-bottom:1.5px solid ${navy};">
+                  <th style="padding:5px 6px; text-align:center; width:28px; font-weight:700;">No</th>
+                  <th style="padding:5px 8px; text-align:left; width:29%; font-weight:700;">Fasilitator</th>
+                  <th style="padding:5px 8px; text-align:left; width:30%; font-weight:700;">Lokasi Penugasan</th>
+                  <th style="padding:5px 8px; text-align:left; width:19%; font-weight:700;">No. Sertifikat</th>
+                  <th style="padding:5px 8px; text-align:left; width:16%; font-weight:700;">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${params.certificationTable.rows
+                  .map(
+                    (row) => `
+                      <tr style="background:${row.isPending ? "#FFF8E7" : "#ffffff"};">
+                        <td style="border-bottom:1px solid #e2e8f0; padding:4.5px 6px; text-align:center; color:#0f172a;">
+                          ${row.no}
+                        </td>
+                        <td style="border-bottom:1px solid #e2e8f0; padding:4.5px 8px; color:#0f172a;">
+                          ${esc(row.fasilitator)}
+                        </td>
+                        <td style="border-bottom:1px solid #e2e8f0; padding:4.5px 8px; color:#0f172a;">
+                          ${esc(row.lokasiPenugasan)}
+                        </td>
+                        <td style="border-bottom:1px solid #e2e8f0; padding:4.5px 8px; color:#0f172a; font-family:Consolas,'Segoe UI',monospace;">
+                          ${esc(row.noSertifikat)}
+                        </td>
+                        <td style="border-bottom:1px solid #e2e8f0; padding:4.5px 8px; font-weight:700; color:${row.isPending ? "#B45309" : "#15803d"};">
+                          ${esc(row.status)}
+                        </td>
+                      </tr>
+                    `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+            ${
+              params.certificationTable.footnote
+                ? `<div style="font-style:italic; font-size:8.8px; color:#64748b; margin-top:4px;">${esc(params.certificationTable.footnote)}</div>`
+                : ""
+            }
+          </div>
+        `
+        : "";
+
+    const reResolvedSignerSig =
+      params.signerSignatureUrl === null
+        ? undefined
+        : typeof params.signerSignatureUrl === "string" && params.signerSignatureUrl.trim()
+          ? resolveAssetUrlWithOrigin(params.signerSignatureUrl, params.originPrefix || "")
+          : signerName.toLowerCase().includes("jully") ||
+              signerName.toLowerCase().includes("robotic")
+            ? resolveAssetUrlWithOrigin(DEFAULT_TTD_STEMPEL_RE_URL, params.originPrefix || "")
+            : resolveBuiltInSignatureUrl(signerName, params.profile, params.originPrefix || "");
+
+    const reSignerSigHtml = reResolvedSignerSig
+      ? `<div style="height:${isCompactA4 ? "48px" : "56px"}; display:flex; align-items:center; justify-content:center; margin:2px 0;"><img src="${esc(reResolvedSignerSig)}" alt="Tanda Tangan" data-signature-img="true" style="max-height:${isCompactA4 ? "54px" : "62px"}; max-width:225px; width:auto; object-fit:contain; display:block;" /></div>`
+      : `<div style="height:${isCompactA4 ? "48px" : "56px"};"></div>`;
+
+    const disiapkanName =
+      params.disiapkanOleh?.trim() ||
+      params.profile?.bagianAdministrasi?.trim() ||
+      DEFAULT_SLIP_ADMIN_NAME;
+    const disiapkanTitle = params.disiapkanOlehTitle?.trim() || "Bagian Administrasi";
+    const disetujuiName =
+      params.disetujuiOleh?.trim() ||
+      params.profile?.ketuaYayasanMaleo?.trim() ||
+      "Mutiara Hikma Mahendradatta, BBA., MBA.";
+    const disetujuiTitle = params.disetujuiOlehTitle?.trim() || "Ketua Yayasan";
+
+    const approvalBlockHtml = showApprovalBlock
+      ? `
+        <table style="width:100%; border-collapse:collapse; margin-top:${isCompactA4 ? "12px" : "18px"}; padding-top:8px; border-top:1px dashed #cbd5e1; font-size:10.2px; page-break-inside:avoid;">
+          <tr>
+            <td style="width:50%; text-align:center; vertical-align:top; border:none; padding-top:8px;">
+              <div style="color:#334155;">Disiapkan oleh,</div>
+              ${renderSignatureBoxHtml(
+                resolveEffectiveSig(
+                  params.disiapkanOlehSignatureUrl,
+                  disiapkanName,
+                  params.profile,
+                  params.originPrefix || ""
+                ),
+                isCompactA4 ? 44 : 52
+              )}
+              <div style="font-weight:700; color:#0f172a; text-decoration:underline;">${esc(disiapkanName)}</div>
+              <div style="font-size:9.5px; color:#64748b; margin-top:1px;">${esc(disiapkanTitle)}</div>
+            </td>
+            <td style="width:50%; text-align:center; vertical-align:top; border:none; padding-top:8px;">
+              <div style="color:#334155;">Disetujui oleh,</div>
+              ${renderSignatureBoxHtml(
+                resolveEffectiveSig(
+                  params.disetujuiOlehSignatureUrl,
+                  disetujuiName,
+                  params.profile,
+                  params.originPrefix || ""
+                ),
+                isCompactA4 ? 44 : 52
+              )}
+              <div style="font-weight:800; color:#0f172a; text-decoration:underline;">${esc(disetujuiName)}</div>
+              <div style="font-size:9.5px; color:#009999; font-weight:700; margin-top:1px;">${esc(disetujuiTitle)}</div>
+            </td>
+          </tr>
+        </table>
+      `
+      : "";
 
     const competitionHtml =
       params.competitionTable && params.competitionTable.rows.length > 0
@@ -1580,27 +1826,61 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
         `
         : "";
 
-    return `
-      <div style="background:#ffffff; padding:22px 26px; max-width:820px; margin:0 auto; box-sizing:border-box; font-family:'Segoe UI',Arial,sans-serif; color:#0f172a;">
-        <table style="width:100%; border-collapse:collapse; border-bottom:2.5px solid ${navy}; margin-bottom:16px;">
+    const showRoboticSignerBlock = !params.hideRoboticSignerBlock;
+    const paymentAndSignerHtml = showRoboticSignerBlock
+      ? `
+        <table style="width:100%; border-collapse:collapse; margin-top:${isCompactA4 ? "14px" : "22px"}; font-size:10.5px; page-break-inside:avoid;">
           <tr>
-            <td style="border:none; padding:0 16px 12px 0; vertical-align:top; width:68%;">
+            <td style="border:none; padding:0 16px 0 0; vertical-align:top; width:56%; line-height:1.45;">
+              <div style="font-size:10px; font-weight:800; color:${navy}; letter-spacing:0.4px; text-transform:uppercase; margin-bottom:3px;">
+                PEMBAYARAN
+              </div>
+              <div>Transfer ke rekening a.n. ${esc(reBankHolder)}</div>
+              <div>Bank: ${esc(reBankName)}</div>
+              <div>No. Rekening: ${esc(reBankAccount)}</div>
+              <div style="font-style:italic; font-size:9.5px; color:#64748b; margin-top:3px;">
+                ${esc(reCatatan)}
+              </div>
+            </td>
+            <td style="border:none; padding:0; vertical-align:top; text-align:center; width:44%;">
+              <div>${esc(params.kota || "Jakarta")}, ${esc(tanggalLabel)}</div>
+              <div style="margin-top:2px;">Hormat kami,</div>
+              ${reSignerSigHtml}
+              <div style="font-weight:800; color:${navy}; font-size:11.2px;">${esc(signerName)}</div>
+              <div style="font-size:9.8px; color:#64748b; margin-top:1px;">${esc(reSignerTitle)}</div>
+            </td>
+          </tr>
+        </table>
+      `
+      : `
+        <div style="margin-top:10px; padding:7px 10px; background:#f8fafc; border:1px solid #e2e8f0; border-left:3px solid ${navy}; font-size:9.8px; line-height:1.4; page-break-inside:avoid;">
+          <span style="font-weight:800; color:${navy}; text-transform:uppercase; letter-spacing:0.3px;">PEMBAYARAN:</span>
+          Transfer ke rekening a.n. <strong>${esc(reBankHolder)}</strong> · Bank <strong>${esc(reBankName)}</strong> · No. Rekening <strong>${esc(reBankAccount)}</strong>.
+          <span style="font-style:italic; color:#64748b;">${esc(reCatatan)}</span>
+        </div>
+      `;
+
+    return `
+      <div style="background:#ffffff; padding:${isCompactA4 ? "14px 22px" : "22px 26px"}; max-width:820px; margin:0 auto; box-sizing:border-box; font-family:'Segoe UI',Arial,sans-serif; color:#0f172a;">
+        <table style="width:100%; border-collapse:collapse; border-bottom:2.5px solid ${navy}; margin-bottom:${isCompactA4 ? "11px" : "16px"};">
+          <tr>
+            <td style="border:none; padding:0 16px ${isCompactA4 ? "8px" : "12px"} 0; vertical-align:top; width:68%;">
               <div style="font-size:21px; font-weight:800; color:${navy}; letter-spacing:0.4px; line-height:1.1;">
                 ROBOTIC EXPLORER
               </div>
               <div style="font-size:12.5px; font-weight:700; color:${navy}; margin-top:2px;">
                 PT Jully Tjindrawan Robotik
               </div>
-              <div style="font-size:10px; color:#64748b; margin-top:4px; line-height:1.4; max-width:390px;">
+              <div style="font-size:9.8px; color:#64748b; margin-top:3px; line-height:1.35; max-width:390px;">
                 ${esc(theme.address)}
               </div>
               ${
                 theme.contactLine
-                  ? `<div style="font-size:10px; color:#64748b; margin-top:3px;">${esc(theme.contactLine)}</div>`
+                  ? `<div style="font-size:9.8px; color:#64748b; margin-top:2px;">${esc(theme.contactLine)}</div>`
                   : ""
               }
             </td>
-            <td style="border:none; padding:0 0 12px 0; vertical-align:top; text-align:right; width:32%;">
+            <td style="border:none; padding:0 0 ${isCompactA4 ? "8px" : "12px"} 0; vertical-align:top; text-align:right; width:32%;">
               <div style="font-size:27px; font-weight:800; color:${red}; letter-spacing:0.8px; line-height:1;">
                 INVOICE
               </div>
@@ -1608,26 +1888,26 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
           </tr>
         </table>
 
-        <table style="width:100%; border-collapse:collapse; margin-bottom:18px;">
+        <table style="width:100%; border-collapse:collapse; margin-bottom:${isCompactA4 ? "12px" : "18px"};">
           <tr>
             <td style="border:none; padding:0 18px 0 0; vertical-align:top; width:54%;">
               <div style="font-size:10px; font-weight:800; color:${navy}; letter-spacing:0.4px; text-transform:uppercase;">
                 DITAGIHKAN KEPADA
               </div>
-              <div style="font-size:12px; font-weight:700; color:#0f172a; margin-top:4px;">
+              <div style="font-size:12px; font-weight:700; color:#0f172a; margin-top:3px;">
                 ${esc(params.ditagihkanKepada || "Yayasan Maleo Talenta Cendekia")}
               </div>
-              <div style="font-size:10px; color:#64748b; margin-top:3px; line-height:1.4;">
+              <div style="font-size:9.8px; color:#64748b; margin-top:2px; line-height:1.35;">
                 ${esc(alamatBillTo)}
               </div>
               ${
                 params.upTagihan
-                  ? `<div style="font-size:10px; color:#475569; margin-top:3px;">u.p. ${esc(params.upTagihan)}</div>`
+                  ? `<div style="font-size:9.8px; color:#475569; margin-top:2px;">u.p. ${esc(params.upTagihan)}</div>`
                   : ""
               }
             </td>
             <td style="border:none; padding:0; vertical-align:top; width:46%;">
-              <table style="width:100%; border-collapse:collapse; font-size:10.8px; line-height:1.45;">
+              <table style="width:100%; border-collapse:collapse; font-size:10.5px; line-height:1.4;">
                 <tr>
                   <td style="border:none; padding:2px 6px 2px 0; font-weight:700; color:${navy}; width:88px; vertical-align:top;">
                     No. Invoice
@@ -1644,6 +1924,18 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
                     : ${esc(tanggalLabel)}
                   </td>
                 </tr>
+                ${
+                  params.jatuhTempo
+                    ? `<tr>
+                        <td style="border:none; padding:2px 6px 2px 0; font-weight:700; color:${navy}; vertical-align:top;">
+                          Jatuh Tempo
+                        </td>
+                        <td style="border:none; padding:2px 0; color:#0f172a; vertical-align:top;">
+                          : ${esc(formatDateNumericId(params.jatuhTempo))}
+                        </td>
+                      </tr>`
+                    : ""
+                }
                 <tr>
                   <td style="border:none; padding:2px 6px 2px 0; font-weight:700; color:${navy}; vertical-align:top;">
                     Program
@@ -1657,22 +1949,22 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
           </tr>
         </table>
 
-        <table style="width:100%; border-collapse:collapse; font-size:10.8px; margin-bottom:0;">
+        <table style="width:100%; border-collapse:collapse; font-size:${isCompactA4 ? "10.3px" : "10.8px"}; margin-bottom:0;">
           <thead>
             <tr style="background:${navy}; color:#ffffff;">
-              <th style="padding:8px 6px; text-align:center; width:36px; font-weight:700; font-size:10px; text-transform:uppercase;">
+              <th style="padding:${isCompactA4 ? "6.5px" : "8px"} 6px; text-align:center; width:36px; font-weight:700; font-size:10px; text-transform:uppercase;">
                 NO
               </th>
-              <th style="padding:8px 8px; text-align:left; font-weight:700; font-size:10px; text-transform:uppercase;">
+              <th style="padding:${isCompactA4 ? "6.5px" : "8px"} 8px; text-align:left; font-weight:700; font-size:10px; text-transform:uppercase;">
                 URAIAN
               </th>
-              <th style="padding:8px 6px; text-align:center; width:124px; font-weight:700; font-size:10px; text-transform:uppercase;">
+              <th style="padding:${isCompactA4 ? "6.5px" : "8px"} 6px; text-align:center; width:124px; font-weight:700; font-size:10px; text-transform:uppercase;">
                 VOLUME
               </th>
-              <th style="padding:8px 8px; text-align:right; width:112px; font-weight:700; font-size:10px; text-transform:uppercase;">
+              <th style="padding:${isCompactA4 ? "6.5px" : "8px"} 8px; text-align:right; width:112px; font-weight:700; font-size:10px; text-transform:uppercase;">
                 HARGA SATUAN
               </th>
-              <th style="padding:8px 8px; text-align:right; width:122px; font-weight:700; font-size:10px; text-transform:uppercase;">
+              <th style="padding:${isCompactA4 ? "6.5px" : "8px"} 8px; text-align:right; width:122px; font-weight:700; font-size:10px; text-transform:uppercase;">
                 JUMLAH
               </th>
             </tr>
@@ -1682,65 +1974,61 @@ export function renderModernInvoiceHtml(params: ModernInvoiceInput): string {
           </tbody>
         </table>
 
-        <table style="width:45%; margin-left:auto; margin-top:12px; border-collapse:collapse; font-size:11px;">
+        <table style="width:45%; margin-left:auto; margin-top:${isCompactA4 ? "8px" : "12px"}; border-collapse:collapse; font-size:10.8px;">
           <tr>
-            <td style="border-bottom:1px solid #e2e8f0; padding:6px 10px; font-weight:700; color:#0f172a;">
-              Subtotal
+            <td style="border-bottom:1px solid #e2e8f0; padding:${isCompactA4 ? "4.5px" : "6px"} 10px; font-weight:700; color:#0f172a;">
+              ${pphAmount > 0 ? "Subtotal (DPP)" : "Subtotal"}
             </td>
-            <td style="border-bottom:1px solid #e2e8f0; padding:6px 10px; text-align:right; white-space:nowrap; color:#0f172a;">
+            <td style="border-bottom:1px solid #e2e8f0; padding:${isCompactA4 ? "4.5px" : "6px"} 10px; text-align:right; white-space:nowrap; color:#0f172a;">
               ${esc(formatCurrency(subtotal))}
             </td>
           </tr>
-          <tr>
-            <td style="border-bottom:1px solid #e2e8f0; padding:6px 10px; font-weight:700; color:#0f172a;">
-              ${ppnPct > 0 ? `PPN (${ppnPct}%)` : "PPN"}
-            </td>
-            <td style="border-bottom:1px solid #e2e8f0; padding:6px 10px; text-align:right; white-space:nowrap; color:#0f172a;">
-              ${ppnAmount > 0 ? esc(formatCurrency(ppnAmount)) : "-"}
-            </td>
-          </tr>
+          ${
+            pphAmount === 0 || ppnAmount > 0
+              ? `<tr>
+                  <td style="border-bottom:1px solid #e2e8f0; padding:${isCompactA4 ? "4.5px" : "6px"} 10px; font-weight:700; color:#0f172a;">
+                    ${ppnPct > 0 ? `PPN (${ppnPct}%)` : "PPN"}
+                  </td>
+                  <td style="border-bottom:1px solid #e2e8f0; padding:${isCompactA4 ? "4.5px" : "6px"} 10px; text-align:right; white-space:nowrap; color:#0f172a;">
+                    ${ppnAmount > 0 ? esc(formatCurrency(ppnAmount)) : "–"}
+                  </td>
+                </tr>`
+              : ""
+          }
+          ${
+            pphAmount > 0
+              ? `<tr>
+                  <td style="border-bottom:1px solid #e2e8f0; padding:${isCompactA4 ? "4.5px" : "6px"} 10px; font-weight:700; color:#0f172a;">
+                    Dikurangi: ${esc(pphLabel)}${pphPct > 0 ? ` (${pphPct}%)` : ""}
+                  </td>
+                  <td style="border-bottom:1px solid #e2e8f0; padding:${isCompactA4 ? "4.5px" : "6px"} 10px; text-align:right; white-space:nowrap; color:#b91c1c; font-weight:600;">
+                    (${esc(formatCurrency(pphAmount).replace(/^Rp\s*/i, ""))})
+                  </td>
+                </tr>`
+              : ""
+          }
           <tr style="background:${red}; color:#ffffff;">
-            <td style="padding:8px 10px; font-weight:800; font-size:12px;">
-              TOTAL
+            <td style="padding:${isCompactA4 ? "6.5px" : "8px"} 10px; font-weight:800; font-size:11.5px;">
+              ${pphAmount > 0 ? "TOTAL (Netto)" : "TOTAL"}
             </td>
-            <td style="padding:8px 10px; text-align:right; font-weight:800; font-size:12px; white-space:nowrap;">
+            <td style="padding:${isCompactA4 ? "6.5px" : "8px"} 10px; text-align:right; font-weight:800; font-size:11.5px; white-space:nowrap;">
               ${esc(formatCurrency(grandTotal))}
             </td>
           </tr>
         </table>
 
-        <div style="margin-top:12px; font-size:10.5px; line-height:1.45;">
+        <div style="margin-top:${isCompactA4 ? "8px" : "12px"}; font-size:10.3px; line-height:1.4;">
           <span style="font-weight:700; color:${navy};">Terbilang:</span>
           <span style="font-style:italic; color:#0f172a; margin-left:4px;">
             ${esc(grandTotal > 0 ? terbilangRupiah(grandTotal) : "-")}
           </span>
         </div>
 
-        <table style="width:100%; border-collapse:collapse; margin-top:22px; font-size:10.8px;">
-          <tr>
-            <td style="border:none; padding:0 16px 0 0; vertical-align:top; width:56%; line-height:1.5;">
-              <div style="font-size:10px; font-weight:800; color:${navy}; letter-spacing:0.4px; text-transform:uppercase; margin-bottom:4px;">
-                PEMBAYARAN
-              </div>
-              <div>Transfer ke rekening a.n. ${esc(reBankHolder)}</div>
-              <div>Bank: ${esc(reBankName)}</div>
-              <div>No. Rekening: ${esc(reBankAccount)}</div>
-              <div style="font-style:italic; font-size:9.8px; color:#64748b; margin-top:4px;">
-                ${esc(reCatatan)}
-              </div>
-            </td>
-            <td style="border:none; padding:0; vertical-align:top; text-align:center; width:44%;">
-              <div>${esc(params.kota || "Jakarta")}, ${esc(tanggalLabel)}</div>
-              <div style="margin-top:3px;">Hormat kami,</div>
-              ${renderSignatureBoxHtml(
-                resolveEffectiveSig(params.signerSignatureUrl, signerName, params.profile, params.originPrefix || ""),
-                54
-              )}
-              <div style="font-weight:800; color:${navy}; font-size:11.5px;">${esc(signerName)}</div>
-              <div style="font-size:10px; color:#64748b; margin-top:2px;">${esc(reSignerTitle)}</div>
-            </td>
-          </tr>
-        </table>
+        ${certificationHtml}
+
+        ${paymentAndSignerHtml}
+
+        ${approvalBlockHtml}
 
         ${competitionHtml}
       </div>

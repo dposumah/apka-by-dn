@@ -54,9 +54,9 @@ export default async function Home() {
     },
     {
       href: '/cashflow',
-      title: 'Cashflow 3 Proyek',
-      subtitle: 'Bina Insani · ASMI · IYRC',
-      description: 'Pencatatan arus kas masuk dan keluar, analisis margin profit, laporan bulanan, serta pemantauan IYRC.',
+      title: 'Cashflow IYRC 2026',
+      subtitle: 'Pencatatan & Laba Rugi IYRC',
+      description: 'Pencatatan pendapatan dan pengeluaran kegiatan IYRC China 2026, perhitungan keuntungan dinamis, serta laporan detail siap cetak.',
       icon: Layers,
       iconBg: 'bg-teal-50 text-teal-700 border-teal-200/80',
       hoverBorder: 'hover:border-teal-600',

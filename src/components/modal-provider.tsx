@@ -123,6 +123,7 @@ export function ModalProvider({ children }: { children: ReactNode }) {
       // so query parameters (e.g. ?text=...supabase.co...) are never misidentified as file links
       const basePathHref = lowerHref.split('?')[0];
       const isStorage = 
+        basePathHref.startsWith('/api/local-files/') ||
         basePathHref.includes('/storage/v1/object/public/') ||
         basePathHref.includes('/attachments/') ||
         basePathHref.includes('/receipts/') ||

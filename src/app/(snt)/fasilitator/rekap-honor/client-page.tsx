@@ -3184,7 +3184,7 @@ Atas Nama: ${namaLengkap}`;
               {!uploadKehadiranTargetRekap && (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Bulan Target (Opsional — otomatis terbaca dari PDF jika dikosongkan)
+                    Bulan Target (Wajib diisi untuk PDF rekap resmi sekolah multi-bulan, mis. 2026-11)
                   </label>
                   <input
                     type="month"

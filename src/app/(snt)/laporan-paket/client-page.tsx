@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ClipboardCheck,
@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
   FolderCheck,
   FileSpreadsheet,
+  CloudUpload,
   X,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,6 +31,7 @@ import {
 } from "@/lib/snt-report-templates";
 import { KwitansiAuditTab } from "./KwitansiAuditTab";
 import { EvidenceDocsTab } from "./EvidenceDocsTab";
+import { GoogleDriveSyncPanel } from "@/components/snt/GoogleDriveSyncPanel";
 import { RabPosCode } from "@/lib/snt-rab-pos-catalog";
 import type { KwitansiBookingRange, KwitansiRangeUsage } from "@/lib/snt-doc-numbering";
 
@@ -65,6 +67,30 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
   const [selectedRabPosCode, setSelectedRabPosCode] = useState<RabPosCode>("3");
   const [realizationBasis, setRealizationBasis] = useState<RealizationBasisMode>("PELAPORAN_ONLY");
   const [showProfilePanel, setShowProfilePanel] = useState<boolean>(false);
+  const [showDrivePanel, setShowDrivePanel] = useState<boolean>(false);
+  const [driveStatus, setDriveStatus] = useState<{
+    enabled: boolean;
+    configured: boolean;
+    queueCount: number;
+  }>({ enabled: false, configured: false, queueCount: 0 });
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/google-drive-sync", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.config) return;
+        setDriveStatus({
+          enabled: Boolean(data.config.enabled),
+          configured: Boolean(data.config.webAppUrl),
+          queueCount: Number(data.queueCount) || 0,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [profile, setProfile] = useState<SntReportProfile>(initialData.profile);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -188,6 +214,28 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
             type="button"
             variant="outline"
             size="sm"
+            onClick={() => setShowDrivePanel((v) => !v)}
+            className={`text-xs gap-1.5 ${
+              showDrivePanel
+                ? "bg-emerald-800 text-white border-emerald-900 hover:bg-emerald-900"
+                : driveStatus.queueCount > 0
+                  ? "bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100"
+                  : driveStatus.enabled && driveStatus.configured
+                    ? "bg-emerald-50 border-emerald-300 text-emerald-900 hover:bg-emerald-100"
+                    : "bg-white"
+            }`}
+          >
+            <CloudUpload className="w-3.5 h-3.5" />
+            {driveStatus.queueCount > 0
+              ? `Google Drive (${driveStatus.queueCount} Antrean)`
+              : driveStatus.enabled && driveStatus.configured
+                ? "Google Drive & Sheet (Aktif)"
+                : "Sinkron Google Drive & Sheet"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
             onClick={() => setShowProfilePanel((v) => !v)}
             className={`text-xs gap-1.5 ${
               showProfilePanel
@@ -200,6 +248,13 @@ export function PaketLaporanClientPage({ initialData }: { initialData: Workspace
           </Button>
         </div>
       </div>
+
+      {showDrivePanel && (
+        <GoogleDriveSyncPanel
+          onClose={() => setShowDrivePanel(false)}
+          onStatusChange={setDriveStatus}
+        />
+      )}
 
       {/* Sakelar Basis Sumber Angka Laporan: Pelaporan Template vs Realisasi Real */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/50 p-3.5">

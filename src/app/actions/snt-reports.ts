@@ -852,7 +852,7 @@ export async function appendBulkExpenseReceipts(expenseIds: string[], newUrls: s
       new Set((expenseIds || []).map((id) => String(id || "").trim()).filter(Boolean))
     );
     const cleanedIncoming = normalizeReceiptUrlList(newUrls || []).filter((u) =>
-      /^https?:\/\/\S+$/i.test(u)
+      /^(?:https?:\/\/|\/api\/local-files\/)\S+$/i.test(u)
     );
     if (uniqueIds.length === 0 || cleanedIncoming.length === 0) {
       return {

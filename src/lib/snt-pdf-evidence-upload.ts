@@ -2,6 +2,7 @@
 
 import { sanitizePdfFileName } from "./snt-rab-scope";
 import { appendBulkExpenseReceipts } from "@/app/actions/snt-reports";
+import type { DriveSyncMetadata } from "./google-drive-bridge";
 
 export interface GeneratedEvidencePdfResult {
   success: boolean;
@@ -9,6 +10,36 @@ export interface GeneratedEvidencePdfResult {
   fileName?: string;
   updatedCount?: number;
   error?: string;
+  driveUrl?: string;
+  driveSubfolder?: string;
+  driveSheetMatched?: boolean;
+  driveSheetName?: string;
+  driveSheetRow?: number;
+  driveSheetColumn?: string;
+  driveQueued?: boolean;
+  driveQueueCount?: number;
+  driveSkipped?: boolean;
+  driveError?: string;
+}
+
+export function formatEvidenceSaveBanner(res: GeneratedEvidencePdfResult): string {
+  const base = `PDF "${res.fileName}" tersimpan ke bukti transaksi aplikasi`;
+  if (res.driveUrl) {
+    const folderNote = res.driveSubfolder ? ` (folder ${res.driveSubfolder})` : "";
+    const sheetNote = res.driveSheetName
+      ? res.driveSheetMatched
+        ? ` + link terisi di Spreadsheet (${res.driveSheetName} ${res.driveSheetColumn || ""}${res.driveSheetRow || ""})`
+        : ` + tercatat di tab ${res.driveSheetName} baris ${res.driveSheetRow || ""}`
+      : "";
+    return `${base} + terunggah ke Google Drive${folderNote}${sheetNote} & BKU Sendiri.`;
+  }
+  if (res.driveQueued) {
+    return `${base}. Karena offline/jaringan belum tersambung, file masuk antrean Google Drive (${res.driveQueueCount || 1} antrean).`;
+  }
+  if (res.driveError) {
+    return `${base}. Catatan Google Drive: ${res.driveError}`;
+  }
+  return `${base} tanpa menghapus nota lama.`;
 }
 
 function waitForImages(doc: Document, timeoutMs = 6000): Promise<void> {
@@ -40,6 +71,148 @@ function waitForImages(doc: Document, timeoutMs = 6000): Promise<void> {
       }
     }
   });
+}
+
+type PdfJsLibLike = {
+  GlobalWorkerOptions: { workerSrc: string };
+  getDocument: (src: {
+    url?: string;
+    data?: Uint8Array;
+    withCredentials?: boolean;
+    disableWorker?: boolean;
+  }) => {
+    promise: Promise<{
+      numPages: number;
+      getPage: (n: number) => Promise<{
+        getViewport: (opts: { scale: number }) => { width: number; height: number };
+        render: (opts: {
+          canvasContext: CanvasRenderingContext2D | null;
+          viewport: { width: number; height: number };
+        }) => { promise: Promise<void> };
+      }>;
+    }>;
+  };
+};
+
+let pdfJsLoadPromise: Promise<PdfJsLibLike | null> | null = null;
+
+function loadExternalScript(src: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = false;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.head.appendChild(script);
+  });
+}
+
+function ensurePdfJsLoaded(): Promise<PdfJsLibLike | null> {
+  if (typeof window === "undefined") return Promise.resolve(null);
+  const w = window as unknown as { pdfjsLib?: PdfJsLibLike; pdfjsWorker?: unknown };
+  const workerAbsUrl = `${window.location.origin}/vendor/pdfjs/pdf.worker.min.js`;
+  if (w.pdfjsLib && w.pdfjsWorker) {
+    w.pdfjsLib.GlobalWorkerOptions.workerSrc = workerAbsUrl;
+    return Promise.resolve(w.pdfjsLib);
+  }
+  if (!pdfJsLoadPromise) {
+    pdfJsLoadPromise = (async () => {
+      if (!w.pdfjsLib) {
+        await loadExternalScript(`${window.location.origin}/vendor/pdfjs/pdf.min.js`);
+      }
+      if (!w.pdfjsWorker) {
+        await loadExternalScript(workerAbsUrl);
+      }
+      const lib = (window as unknown as { pdfjsLib?: PdfJsLibLike }).pdfjsLib || null;
+      if (lib) {
+        lib.GlobalWorkerOptions.workerSrc = workerAbsUrl;
+      }
+      return lib;
+    })();
+  }
+  return pdfJsLoadPromise;
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = window.atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function fetchPdfBytesSafely(rawUrl: string): Promise<Uint8Array> {
+  try {
+    const proxyResp = await fetch(`${window.location.origin}/api/receipt-data`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: rawUrl }),
+    });
+    if (proxyResp.ok) {
+      const payload = (await proxyResp.json()) as { ok?: boolean; base64?: string };
+      if (payload?.ok && typeof payload.base64 === "string" && payload.base64.length > 0) {
+        return base64ToUint8Array(payload.base64);
+      }
+    }
+  } catch {
+    // fallback ke direct fetch
+  }
+  const absUrl = /^https?:\/\//i.test(rawUrl)
+    ? rawUrl
+    : `${window.location.origin}${rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`}`;
+  const isSameOrigin = rawUrl.startsWith("/") || absUrl.startsWith(window.location.origin);
+  const resp = await fetch(absUrl, { credentials: isSameOrigin ? "include" : "omit" });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  if (bytes.length === 0) {
+    throw new Error("Respons PDF kosong 0 byte");
+  }
+  return bytes;
+}
+
+async function materializePdfReceiptHosts(iframeDoc: Document): Promise<void> {
+  const hosts = Array.from(iframeDoc.querySelectorAll<HTMLElement>(".pdf-receipt-host[data-pdf-url]"));
+  if (hosts.length === 0) return;
+
+  const pdfjsLib = await ensurePdfJsLoaded();
+  if (!pdfjsLib) return;
+
+  for (const host of hosts) {
+    const url = host.getAttribute("data-pdf-url");
+    if (!url) continue;
+    const isStandaloneInvoice = host.getAttribute("data-standalone-invoice") === "true";
+    try {
+      const rawBytes = await fetchPdfBytesSafely(url);
+      const pdf = await pdfjsLib.getDocument({ data: rawBytes }).promise;
+      host.innerHTML = "";
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        const page = await pdf.getPage(pageNum);
+        const viewport = page.getViewport({ scale: 1.8 });
+        const canvas = document.createElement("canvas");
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        await page.render({ canvasContext: ctx, viewport }).promise;
+
+        const wrap = iframeDoc.createElement("div");
+        wrap.className = pageNum > 1 ? "receipt-img-wrap page-break" : "receipt-img-wrap";
+        const img = iframeDoc.createElement("img");
+        img.src = canvas.toDataURL("image/jpeg", 0.92);
+        img.className = isStandaloneInvoice ? "receipt-img receipt-img-invoice" : "receipt-img";
+        img.alt = `Lampiran PDF Halaman ${pageNum}`;
+        wrap.appendChild(img);
+        host.appendChild(wrap);
+      }
+    } catch (err) {
+      console.error("Gagal merender lampiran PDF untuk gabungan bukti:", url, err);
+    }
+  }
 }
 
 function triggerBlobDownload(blob: Blob, fileName: string) {
@@ -115,6 +288,7 @@ export async function renderHtmlToPdfBlob(
       el.style.background = "#ffffff";
     });
 
+    await materializePdfReceiptHosts(iframeDoc);
     await waitForImages(iframeDoc);
 
     const targetEl = iframeDoc.body;
@@ -164,6 +338,7 @@ export async function generateAndAttachEvidencePdf(params: {
   expenseIds: string[];
   downloadCopy?: boolean;
   orientation?: "portrait" | "landscape";
+  driveMetadata?: DriveSyncMetadata;
 }): Promise<GeneratedEvidencePdfResult> {
   const uniqueIds = Array.from(
     new Set((params.expenseIds || []).map((id) => String(id || "").trim()).filter(Boolean))
@@ -216,11 +391,59 @@ export async function generateAndAttachEvidencePdf(params: {
       };
     }
 
+    // Kirim otomatis ke Google Drive + Google Sheets + BKU Sendiri bila aktif (atau masukkan antrean jika offline)
+    const driveExtras: Partial<GeneratedEvidencePdfResult> = {};
+    try {
+      const driveForm = new FormData();
+      driveForm.append("file", pdfFile);
+      driveForm.append("fileName", pdfFileName);
+      driveForm.append("sourceFileUrl", uploadJson.url);
+      driveForm.append("expenseIds", JSON.stringify(uniqueIds));
+      driveForm.append("metadata", JSON.stringify(params.driveMetadata || {}));
+
+      const driveRes = await fetch("/api/google-drive-sync", {
+        method: "POST",
+        body: driveForm,
+      });
+      const driveJson = (await driveRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        skipped?: boolean;
+        queued?: boolean;
+        queueCount?: number;
+        driveUrl?: string;
+        subfolder?: string;
+        sheetMatched?: boolean;
+        sheetName?: string;
+        sheetRow?: number;
+        sheetColumn?: string;
+        error?: string;
+      };
+      if (driveJson.skipped) {
+        driveExtras.driveSkipped = true;
+      } else if (driveJson.driveUrl) {
+        driveExtras.driveUrl = driveJson.driveUrl;
+        driveExtras.driveSubfolder = driveJson.subfolder;
+        driveExtras.driveSheetMatched = Boolean(driveJson.sheetMatched);
+        driveExtras.driveSheetName = driveJson.sheetName;
+        driveExtras.driveSheetRow = driveJson.sheetRow;
+        driveExtras.driveSheetColumn = driveJson.sheetColumn;
+      } else if (driveJson.queued) {
+        driveExtras.driveQueued = true;
+        driveExtras.driveQueueCount = driveJson.queueCount;
+      } else if (driveJson.error) {
+        driveExtras.driveError = driveJson.error;
+      }
+    } catch (driveErr) {
+      driveExtras.driveError =
+        driveErr instanceof Error ? driveErr.message : "Sinkron Google Drive gagal.";
+    }
+
     return {
       success: true,
       url: uploadJson.url,
       fileName: pdfFileName,
       updatedCount: attachRes.updatedCount,
+      ...driveExtras,
     };
   } catch (err: unknown) {
     return {

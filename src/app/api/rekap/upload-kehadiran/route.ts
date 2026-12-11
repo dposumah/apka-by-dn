@@ -3,8 +3,15 @@ import { createClient } from "@supabase/supabase-js";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiAuth, SNT_MANAGE_ROLES } from "@/lib/auth-check";
-import { matchFacilitatorFromPdfName } from "@/lib/rekap-kehadiran";
+import {
+  filterParsedAttendanceByBulan,
+  matchFacilitatorFromPdfName,
+} from "@/lib/rekap-kehadiran";
 import { parseAttendancePdfBuffer } from "@/lib/rekap-kehadiran-server";
+import {
+  isOfflineModeEnabled,
+  saveFileToOfflineStorage,
+} from "@/lib/offline-storage";
 
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 
@@ -21,23 +28,40 @@ export async function POST(req: Request) {
     const { errorResponse } = await requireApiAuth(SNT_MANAGE_ROLES);
     if (errorResponse) return errorResponse;
 
+    const offlineMode = isOfflineModeEnabled();
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
     const supabaseKey =
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
       "";
-    if (!supabaseUrl || !supabaseKey) {
+    if (!offlineMode && (!supabaseUrl || !supabaseKey)) {
       return NextResponse.json(
         { error: "Konfigurasi Supabase belum lengkap di environment server." },
         { status: 500 }
       );
     }
 
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = !offlineMode && supabaseUrl && supabaseKey
+      ? createClient(supabaseUrl, supabaseKey)
+      : null;
     const formData = await req.formData();
 
     const rekapId = String(formData.get("rekapId") || "").trim() || null;
     const bulanOverride = String(formData.get("bulan") || "").trim() || null;
+
+    const targetSingleRekap = rekapId
+      ? await prisma.rekapHonorarium.findUnique({
+          where: { id: rekapId },
+          include: { fasilitator: { select: { id: true, namaLengkap: true } } },
+        })
+      : null;
+
+    if (rekapId && !targetSingleRekap) {
+      return NextResponse.json(
+        { error: "Data rekap honorarium tidak ditemukan." },
+        { status: 404 }
+      );
+    }
 
     const rawFiles = [
       ...formData.getAll("files"),
@@ -78,40 +102,51 @@ export async function POST(req: Request) {
         continue;
       }
 
-      const parsed = await parseAttendancePdfBuffer(buf);
-      const targetBulan = bulanOverride || parsed.bulan;
+      const parseMonthHint = targetSingleRekap?.bulan || bulanOverride;
+      const parsedRaw = await parseAttendancePdfBuffer(buf, parseMonthHint);
+      const targetBulan = parseMonthHint || parsedRaw.bulan;
+      const parsed = targetBulan
+        ? filterParsedAttendanceByBulan(parsedRaw, targetBulan)
+        : parsedRaw;
 
-      const storagePath = `rekap-kehadiran/${Date.now()}-${sanitizeFileName(file.name)}`;
-      const { error: uploadErr } = await supabase.storage
-        .from("attachments")
-        .upload(storagePath, buf, {
-          contentType: "application/pdf",
-          cacheControl: "3600",
-          upsert: true,
-        });
+      const fileNameOnDisk = `${Date.now()}-${sanitizeFileName(file.name)}`;
+      let publicUrl = "";
 
-      if (uploadErr) {
-        warnings.push(`${file.name}: gagal upload ke Supabase (${uploadErr.message}).`);
-        continue;
+      if (offlineMode) {
+        const saved = await saveFileToOfflineStorage(
+          "rekap-kehadiran",
+          fileNameOnDisk,
+          buf
+        );
+        if (!saved) {
+          warnings.push(`${file.name}: gagal menyimpan file PDF ke penyimpanan lokal offline.`);
+          continue;
+        }
+        publicUrl = saved.publicUrl;
+      } else if (supabase) {
+        const storagePath = `rekap-kehadiran/${fileNameOnDisk}`;
+        const { error: uploadErr } = await supabase.storage
+          .from("attachments")
+          .upload(storagePath, buf, {
+            contentType: "application/pdf",
+            cacheControl: "3600",
+            upsert: true,
+          });
+
+        if (uploadErr) {
+          warnings.push(`${file.name}: gagal upload ke Supabase (${uploadErr.message}).`);
+          continue;
+        }
+
+        const { data: pubData } = supabase.storage
+          .from("attachments")
+          .getPublicUrl(storagePath);
+        publicUrl = pubData.publicUrl;
       }
 
-      const { data: pubData } = supabase.storage
-        .from("attachments")
-        .getPublicUrl(storagePath);
-      const publicUrl = pubData.publicUrl;
-
       // Mode 1: Upload khusus untuk 1 baris RekapHonorarium
-      if (rekapId) {
-        const targetRekap = await prisma.rekapHonorarium.findUnique({
-          where: { id: rekapId },
-          include: { fasilitator: { select: { id: true, namaLengkap: true } } },
-        });
-        if (!targetRekap) {
-          return NextResponse.json(
-            { error: "Data rekap honorarium tidak ditemukan." },
-            { status: 404 }
-          );
-        }
+      if (targetSingleRekap) {
+        const targetRekap = targetSingleRekap;
 
         let matchedEntry = parsed.facilitators.find((f) => {
           const m = matchFacilitatorFromPdfName(f.namaPdf, [targetRekap.fasilitator]);
@@ -125,7 +160,7 @@ export async function POST(req: Request) {
           where: { id: targetRekap.id },
           data: {
             filePdf: publicUrl,
-            ...(matchedEntry
+            ...(matchedEntry && matchedEntry.days.length > 0
               ? {
                   detailKehadiran:
                     matchedEntry.days as unknown as Prisma.InputJsonValue,
@@ -144,9 +179,18 @@ export async function POST(req: Request) {
           filePdf: publicUrl,
         });
 
+        if (matchedEntry?.absentDays && matchedEntry.absentDays.length > 0) {
+          const absentSummary = matchedEntry.absentDays
+            .map((a) => `${a.labelTanggal} (${a.status})`)
+            .join(", ");
+          warnings.push(
+            `${targetRekap.fasilitator.namaLengkap} (${targetRekap.bulan}): terdeteksi ${matchedEntry.absentDays.length} hari Tidak Hadir/Izin pada ${absentSummary} — periksa dan sesuaikan JP/honor bila perlu.`
+          );
+        }
+
         if (!matchedEntry) {
           warnings.push(
-            `${file.name}: PDF tersimpan, namun nama ${targetRekap.fasilitator.namaLengkap} belum terdeteksi otomatis di tabel kehadiran.`
+            `${file.name}: PDF tersimpan sebagai lampiran bukti, namun tabel kehadiran bulan ${targetRekap.bulan} belum terbaca otomatis (PDF hasil scan tanpa teks atau nama berbeda).`
           );
         }
         continue;
@@ -155,14 +199,14 @@ export async function POST(req: Request) {
       // Mode 2: Bulk upload — otomatis cocokkan semua fasilitator dalam PDF
       if (parsed.facilitators.length === 0) {
         warnings.push(
-          `${file.name}: tidak ditemukan baris tanggal kehadiran pada PDF ini.`
+          `${file.name}: tidak ditemukan baris tanggal kehadiran${targetBulan ? ` untuk bulan ${targetBulan}` : ""} pada PDF ini (jika PDF hasil scan, unggah lewat tombol per fasilitator atau pastikan GEMINI_API_KEY aktif).`
         );
         continue;
       }
 
       if (!targetBulan) {
         warnings.push(
-          `${file.name}: periode bulan tidak terdeteksi — silakan pilih bulan target lalu unggah ulang.`
+          `${file.name}: PDF mencakup beberapa bulan atau periode tidak terdeteksi — silakan isi Bulan Target (mis. 2026-11) lalu unggah ulang.`
         );
         continue;
       }
@@ -193,7 +237,11 @@ export async function POST(req: Request) {
           where: { id: rekap.id },
           data: {
             filePdf: publicUrl,
-            detailKehadiran: fac.days as unknown as Prisma.InputJsonValue,
+            ...(fac.days.length > 0
+              ? {
+                  detailKehadiran: fac.days as unknown as Prisma.InputJsonValue,
+                }
+              : {}),
           },
         });
 
@@ -206,6 +254,15 @@ export async function POST(req: Request) {
           fileName: file.name,
           filePdf: publicUrl,
         });
+
+        if (fac.absentDays && fac.absentDays.length > 0) {
+          const absentSummary = fac.absentDays
+            .map((a) => `${a.labelTanggal} (${a.status})`)
+            .join(", ");
+          warnings.push(
+            `${matchedFasil.namaLengkap} (${targetBulan}): terdeteksi ${fac.absentDays.length} hari Tidak Hadir/Izin pada ${absentSummary} — periksa dan sesuaikan JP/honor bila perlu.`
+          );
+        }
       }
     }
 

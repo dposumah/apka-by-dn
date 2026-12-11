@@ -801,7 +801,7 @@ export function PelaporanSwakelolaClientPage({
               [
                 {
                   id: "MALEO_W2" as const,
-                  label: "Versi BKU Maleo (18 Pos W2)",
+                  label: "Versi BKU Maleo (19 Pos W2)",
                 },
                 {
                   id: "WILAYAH_2" as const,
@@ -837,7 +837,7 @@ export function PelaporanSwakelolaClientPage({
           </div>
           {activeBkuVersion === "MALEO_W2" && (
             <span className="text-[11px] text-indigo-800 font-medium">
-              Pos pusat (A.1, A.2, B.5a, B.7b, B.7d) dikeluarkan dari BKU, Realisasi &amp; Rekap Pajak
+              Pos pusat (A.1, B.5a, B.7b, B.7d) dikeluarkan dari BKU, Realisasi &amp; Rekap Pajak
             </span>
           )}
         </div>

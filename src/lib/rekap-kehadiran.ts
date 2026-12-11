@@ -6,10 +6,18 @@ export interface RekapAttendanceDay {
   program?: string[];
 }
 
+export interface RekapAbsentDay {
+  tanggal: string; // ISO YYYY-MM-DD
+  labelTanggal: string;
+  status: string; // e.g. "Tidak Hadir (izin)"
+  kelas: string[];
+}
+
 export interface ParsedPdfFacilitatorAttendance {
   namaPdf: string;
   totalSesi: number;
   days: RekapAttendanceDay[];
+  absentDays?: RekapAbsentDay[];
 }
 
 export interface ParsedAttendancePdfResult {
@@ -40,13 +48,18 @@ const MONTH_NAME_TO_NUM: Record<string, number> = {
   sep: 9,
   sept: 9,
   september: 9,
+  septenmber: 9,
+  septemher: 9,
   okt: 10,
   oktober: 10,
+  oktoher: 10,
   oct: 10,
   nov: 11,
   november: 11,
+  novenmber: 11,
   des: 12,
   desember: 12,
+  desenmber: 12,
   dec: 12,
 };
 
@@ -100,10 +113,13 @@ export function parseIndonesianDateToIso(
     }
   }
 
-  // "6 Nov 2026" / "13 November 2026"
-  const textMatch = clean.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
+  // "6 Nov 2026" / "13 November 2026" (termasuk koreksi minor OCR seperti "1|" -> "11", "1S" -> "15")
+  const textMatch = clean.match(/^([0-9|IlS]{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
   if (textMatch) {
-    const day = parseInt(textMatch[1], 10);
+    const normalizedDayStr = textMatch[1]
+      .replace(/[|Il]/g, "1")
+      .replace(/S/g, "5");
+    const day = parseInt(normalizedDayStr, 10);
     const monKey = textMatch[2].toLowerCase();
     const mon = MONTH_NAME_TO_NUM[monKey];
     const year = parseInt(textMatch[3], 10);
@@ -192,11 +208,235 @@ export function matchFacilitatorFromPdfName<
 }
 
 /**
+ * Menyaring hasil parsing kehadiran ke satu bulan target (YYYY-MM) bila diberikan.
+ * Berguna untuk PDF rekap resmi sekolah yang merangkum beberapa bulan sekaligus (Sep-Des).
+ */
+export function filterParsedAttendanceByBulan(
+  result: ParsedAttendancePdfResult,
+  targetBulan?: string | null
+): ParsedAttendancePdfResult {
+  const cleanBulan = String(targetBulan || "").trim();
+  if (!/^\d{4}-\d{2}$/.test(cleanBulan)) {
+    return result;
+  }
+  const prefix = `${cleanBulan}-`;
+  const filteredFacilitators: ParsedPdfFacilitatorAttendance[] = result.facilitators
+    .map((f) => {
+      const days = f.days.filter((d) => d.tanggal.startsWith(prefix));
+      const absentDays = (f.absentDays || []).filter((d) =>
+        d.tanggal.startsWith(prefix)
+      );
+      const totalSesi = days.reduce((s, d) => s + (Number(d.jumlahSesi) || 1), 0);
+      return {
+        ...f,
+        totalSesi,
+        days,
+        ...(absentDays.length > 0 ? { absentDays } : {}),
+      };
+    })
+    .filter((f) => f.days.length > 0 || (f.absentDays && f.absentDays.length > 0));
+
+  return {
+    bulan: cleanBulan,
+    lokasiHint: result.lokasiHint,
+    facilitators: filteredFacilitators,
+  };
+}
+
+function inferProgramsFromActivityText(activity: string): string[] {
+  const lower = activity.toLowerCase();
+  const programs: string[] = [];
+  if (/\bkka\b|intrakurikuler|kelas\s*(vii|viii|ix|x|xi|xii|\d)/i.test(lower)) {
+    programs.push("Intrakurikuler (KKA)");
+  }
+  if (/ekskul|ekstrakurikuler|robotik/i.test(lower)) {
+    programs.push("Ekstrakurikuler Robotik");
+  }
+  return programs;
+}
+
+/**
+ * Parser deterministik untuk PDF format resmi sekolah per-fasilitator multi-bulan
+ * ("REKAPITULASI KEHADIRAN MENGAJAR" yang ditandatangani Kepala SNT).
+ * Membaca baris-per-baris (mengabaikan kotak ringkasan bawah yang rawan salah hitung)
+ * dan memisahkan baris Hadir vs Tidak Hadir / Izin / Sakit / Alpa.
+ */
+export function parseSchoolRecapFromTabLines(
+  lines: string[],
+  targetBulan?: string | null
+): ParsedAttendancePdfResult {
+  const fullText = lines.join("\n");
+  if (!/REKAPITULASI[\s\t]+KEHADIRAN[\s\t]+MENGAJAR/i.test(fullText)) {
+    return { bulan: null, lokasiHint: null, facilitators: [] };
+  }
+
+  // Deteksi lokasi SNT (mis. "SNT 04 MINAHASA UTARA")
+  let lokasiHint: string | null = null;
+  for (const line of lines.slice(0, 8)) {
+    const normalized = line.replace(/\t+/g, " ").replace(/\s+/g, " ").trim();
+    const locMatch = normalized.match(/\bSNT\s*\d+\s+[A-Za-z\s]+/i);
+    if (locMatch) {
+      lokasiHint = locMatch[0].trim();
+      break;
+    }
+  }
+
+  // Ekstrak Nama Guru / Fasilitator dari header
+  let namaGuru = "";
+  for (const line of lines.slice(0, 12)) {
+    const flat = line.replace(/\t+/g, " ").replace(/\s+/g, " ").trim();
+    const m = flat.match(
+      /Nama\s*(?:Guru|Fasilitator)\s*:?\s*(.+?)(?:\s+Hari\s+Tugas\b|\s+Periode\b|$)/i
+    );
+    if (m && m[1]) {
+      namaGuru = m[1].replace(/^[:\s]+/, "").trim();
+      if (namaGuru.length >= 3) break;
+    }
+  }
+
+  if (!namaGuru) {
+    return { bulan: null, lokasiHint, facilitators: [] };
+  }
+
+  const byDate = new Map<
+    string,
+    {
+      tanggal: string;
+      labelTanggal: string;
+      kelas: string[];
+      jumlahSesi: number;
+      programSet: Set<string>;
+    }
+  >();
+  const absentDays: RekapAbsentDay[] = [];
+
+  const rowDateRegex =
+    /(?:Senin|Selasa|Rabu|Kamis|Jumat|Jum'at|Sabtu|Minggu)\s+([0-9|IlS]{1,2}\s+[A-Za-z]+\s+\d{4})/i;
+
+  for (let i = 0; i < lines.length; i++) {
+    const flat = lines[i].replace(/\t+/g, " ").replace(/\s+/g, " ").trim();
+    if (!flat) continue;
+    if (/^RINGKASAN\s+KEHADIRAN/i.test(flat)) break;
+
+    const dm = flat.match(rowDateRegex);
+    if (!dm) continue;
+
+    const parsedDate = parseIndonesianDateToIso(dm[1]);
+    if (!parsedDate) continue;
+
+    const afterDate = flat.slice((dm.index || 0) + dm[0].length).trim();
+
+    // Cek status kehadiran pada baris ini (dan baris sebelum/sesudah jika OCR memecah "izin")
+    const prevFlat = i > 0 ? lines[i - 1].replace(/\t+/g, " ").trim() : "";
+    const nextFlat = i + 1 < lines.length ? lines[i + 1].replace(/\t+/g, " ").trim() : "";
+
+    const absentMatch = afterDate.match(
+      /\b(Tidak\s+Hadir|Izin|Sakit|Alpa|Alpha)\b/i
+    );
+    const hadirMatch = !absentMatch
+      ? afterDate.match(/\b(Hadir|Iladir|Hadiir)\b/i)
+      : null;
+
+    let activity = afterDate;
+    if (absentMatch && absentMatch.index !== undefined) {
+      activity = afterDate.slice(0, absentMatch.index).trim();
+    } else if (hadirMatch && hadirMatch.index !== undefined) {
+      activity = afterDate.slice(0, hadirMatch.index).trim();
+    }
+    activity = activity.replace(/\bVIl\b/g, "VII").replace(/\blRobotik\b/gi, "Robotik").trim();
+
+    if (absentMatch) {
+      const reasonFromSame = afterDate
+        .slice((absentMatch.index || 0) + absentMatch[0].length)
+        .trim();
+      const reasonExtra =
+        reasonFromSame ||
+        (/^(izin|sakit|alpa|alpha)$/i.test(prevFlat) ? prevFlat : "") ||
+        (/^(izin|sakit|alpa|alpha)$/i.test(nextFlat) ? nextFlat : "");
+      const statusLabel = reasonExtra
+        ? `${absentMatch[1]} (${reasonExtra.toLowerCase()})`
+        : absentMatch[1];
+
+      absentDays.push({
+        tanggal: parsedDate.iso,
+        labelTanggal: parsedDate.label,
+        status: statusLabel,
+        kelas: activity ? [activity] : [],
+      });
+      continue;
+    }
+
+    if (!hadirMatch) {
+      continue;
+    }
+
+    const programs = inferProgramsFromActivityText(activity);
+    const existing = byDate.get(parsedDate.iso);
+    if (existing) {
+      if (activity && !existing.kelas.includes(activity)) {
+        existing.kelas.push(activity);
+      }
+      existing.jumlahSesi += 1;
+      for (const p of programs) existing.programSet.add(p);
+    } else {
+      byDate.set(parsedDate.iso, {
+        tanggal: parsedDate.iso,
+        labelTanggal: parsedDate.label,
+        kelas: activity ? [activity] : [],
+        jumlahSesi: 1,
+        programSet: new Set(programs),
+      });
+    }
+  }
+
+  const days: RekapAttendanceDay[] = Array.from(byDate.values())
+    .sort((a, b) => a.tanggal.localeCompare(b.tanggal))
+    .map((d) => ({
+      tanggal: d.tanggal,
+      labelTanggal: d.labelTanggal,
+      kelas: d.kelas,
+      jumlahSesi: d.jumlahSesi,
+      program: Array.from(d.programSet),
+    }));
+
+  absentDays.sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+
+  if (days.length === 0 && absentDays.length === 0) {
+    return { bulan: null, lokasiHint, facilitators: [] };
+  }
+
+  // Untuk PDF multi-bulan tanpa bulan target, pilih bulan terakhir yang muncul jika semua tanggal dalam 1 bulan
+  const distinctMonths = new Set([
+    ...days.map((d) => d.tanggal.slice(0, 7)),
+    ...absentDays.map((d) => d.tanggal.slice(0, 7)),
+  ]);
+  const inferredBulan =
+    distinctMonths.size === 1 ? Array.from(distinctMonths)[0] : null;
+
+  const rawResult: ParsedAttendancePdfResult = {
+    bulan: inferredBulan,
+    lokasiHint,
+    facilitators: [
+      {
+        namaPdf: namaGuru,
+        totalSesi: days.reduce((s, d) => s + d.jumlahSesi, 0),
+        days,
+        ...(absentDays.length > 0 ? { absentDays } : {}),
+      },
+    ],
+  };
+
+  return filterParsedAttendanceByBulan(rawResult, targetBulan);
+}
+
+/**
  * Parser deterministik untuk baris tab-separated hasil ekstraksi PDF
- * "REKAP KEHADIRAN FASILITATOR" (bagian "Kehadiran per Tanggal").
+ * "REKAP KEHADIRAN FASILITATOR" (bagian "Kehadiran per Tanggal") maupun
+ * "REKAPITULASI KEHADIRAN MENGAJAR" (format resmi bertanda tangan Kepala SNT).
  */
 export function parseAttendanceTableFromTabLines(
-  lines: string[]
+  lines: string[],
+  targetBulan?: string | null
 ): ParsedAttendancePdfResult {
   const fullText = lines.join("\n");
 
@@ -235,7 +475,7 @@ export function parseAttendanceTableFromTabLines(
   }
 
   if (tableHeaderIdx < 0) {
-    return { bulan, lokasiHint, facilitators: [] };
+    return parseSchoolRecapFromTabLines(lines, targetBulan);
   }
 
   const headerCells = lines[tableHeaderIdx]
@@ -439,11 +679,14 @@ export function parseAttendanceTableFromTabLines(
     }
   );
 
-  return {
-    bulan,
-    lokasiHint,
-    facilitators: facilitators.filter((f) => f.days.length > 0),
-  };
+  return filterParsedAttendanceByBulan(
+    {
+      bulan,
+      lokasiHint,
+      facilitators: facilitators.filter((f) => f.days.length > 0),
+    },
+    targetBulan
+  );
 }
 
 /**

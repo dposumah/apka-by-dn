@@ -1,7 +1,15 @@
 import { withAuth } from "next-auth/middleware";
 import { NextResponse } from "next/server";
 
-const FASILITATOR_ALLOWED_PREFIXES = ["/portal", "/api/auth", "/api/upload", "/b/"];
+const FASILITATOR_ALLOWED_PREFIXES = [
+  "/portal",
+  "/api/auth",
+  "/api/upload",
+  "/api/local-files",
+  "/api/receipt-data",
+  "/api/runtime-mode",
+  "/b/",
+];
 
 export default withAuth(
   function middleware(req) {
@@ -52,6 +60,6 @@ export const config = {
      * - login (login page)
      * - icon.png
      */
-    "/((?!api/auth|b/|_next/static|_next/image|favicon.ico|login|icon.png|$).*)",
+    "/((?!api/auth|api/runtime-mode|vendor/|b/|_next/static|_next/image|favicon.ico|login|icon.png|$).*)",
   ],
 };

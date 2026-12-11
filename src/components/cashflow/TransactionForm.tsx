@@ -490,29 +490,29 @@ export default function TransactionForm({
       )}
 
       {/* ==================== SMART PDF INVOICE SCANNER (AI) ==================== */}
-      <div className="rounded-2xl border-2 border-dashed border-indigo-300 bg-gradient-to-br from-indigo-50/70 via-violet-50/40 to-white p-4 sm:p-5 space-y-3">
+      <div className="rounded-xl border border-dashed border-teal-300 bg-teal-50/40 p-4 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-600 text-white shadow-xs">
-                <Sparkles size={12} /> Scan Invoice PDF Otomatis (AI)
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-semibold bg-teal-700 text-white">
+                <Sparkles size={12} /> Scan Invoice PDF (AI)
               </span>
               {isScanningPdf && (
-                <span className="text-xs font-semibold text-indigo-700 flex items-center gap-1.5 animate-pulse">
-                  <Loader2 size={13} className="animate-spin" /> Membaca seluruh halaman PDF...
+                <span className="text-xs font-medium text-teal-700 flex items-center gap-1.5 animate-pulse">
+                  <Loader2 size={13} className="animate-spin" /> Membaca dokumen PDF...
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-600">
-              Upload PDF Invoice / Confirmation Letter (IDR maupun USD/asing, 1 halaman atau multi-halaman). Sistem otomatis mendeteksi rincian pengeluaran, nominal, syarat DP, rekening tujuan transfer, dan membuat draf pesan WhatsApp.
+              Unggah PDF invoice atau nota (IDR maupun mata uang asing) untuk mengisi nominal, vendor, pos biaya, dan rekening tujuan secara otomatis.
             </p>
           </div>
 
           <label
-            className={`shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white shadow-sm transition-all cursor-pointer ${
+            className={`shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold text-white transition-colors cursor-pointer ${
               isScanningPdf
-                ? "bg-indigo-400 cursor-not-allowed"
-                : "bg-indigo-600 hover:bg-indigo-700 shadow-indigo-600/20"
+                ? "bg-teal-400 cursor-not-allowed"
+                : "bg-teal-700 hover:bg-teal-800"
             }`}
           >
             {isScanningPdf ? (
@@ -523,7 +523,7 @@ export default function TransactionForm({
             ) : (
               <>
                 <FileUp size={15} />
-                <span>Pilih &amp; Scan PDF Invoice</span>
+                <span>Pilih &amp; Scan PDF</span>
               </>
             )}
             <input
@@ -595,23 +595,30 @@ export default function TransactionForm({
       {/* ==================== FORM FIELD UTAMA TRANSAKSI ==================== */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-            Proyek
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Kegiatan / Proyek
           </label>
-          <select
-            required
-            className="block w-full rounded-xl border-slate-300 shadow-xs border p-2.5 text-sm bg-white focus:ring-2 focus:ring-indigo-500"
-            value={formData.projectId}
-            onChange={(e) =>
-              setFormData((prev) => ({ ...prev, projectId: e.target.value }))
-            }
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          {projects.length === 1 ? (
+            <div className="flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50/50 px-3 py-2.5 text-sm font-semibold text-teal-900">
+              <span>IYRC China 2026 ({projects[0].name})</span>
+              <span className="text-[11px] font-medium text-teal-700">Aktif</span>
+            </div>
+          ) : (
+            <select
+              required
+              className="block w-full rounded-lg border-slate-300 border p-2.5 text-sm bg-white focus:ring-2 focus:ring-teal-600"
+              value={formData.projectId}
+              onChange={(e) =>
+                setFormData((prev) => ({ ...prev, projectId: e.target.value }))
+              }
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div>
@@ -850,11 +857,11 @@ export default function TransactionForm({
         {selectedProjectName.toUpperCase() === "IYRC" && (
           <>
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-indigo-700 mb-1">
-                Pos Laba Rugi IYRC (upNov26)
+              <label className="block text-xs font-semibold text-teal-800 mb-1">
+                Pos Biaya / Sumber IYRC
               </label>
               <select
-                className="block w-full rounded-xl border-indigo-300 shadow-xs border p-2.5 text-sm bg-indigo-50/40 focus:ring-2 focus:ring-indigo-500"
+                className="block w-full rounded-lg border-teal-300 border p-2.5 text-sm bg-teal-50/30 focus:ring-2 focus:ring-teal-600"
                 value={formData.iyrcBudgetPos}
                 onChange={(e) => {
                   const posKey = e.target.value;
@@ -895,11 +902,11 @@ export default function TransactionForm({
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-indigo-700 mb-1">
-                Alokasi Program IYRC (Bagian 7)
+              <label className="block text-xs font-semibold text-teal-800 mb-1">
+                Alokasi Program IYRC
               </label>
               <select
-                className="block w-full rounded-xl border-indigo-300 shadow-xs border p-2.5 text-sm bg-indigo-50/40 focus:ring-2 focus:ring-indigo-500"
+                className="block w-full rounded-lg border-teal-300 border p-2.5 text-sm bg-teal-50/30 focus:ring-2 focus:ring-teal-600"
                 value={formData.iyrcProgram}
                 onChange={(e) =>
                   setFormData((prev) => ({ ...prev, iyrcProgram: e.target.value }))

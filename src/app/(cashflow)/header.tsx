@@ -12,14 +12,11 @@ export async function CashflowHeader() {
       <div className="flex items-center gap-3">
         <CashflowMobileSidebar />
         <div>
-          <h1 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
-            <span>Cashflow 3 Proyek</span>
-            <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/60 rounded-full px-2 py-0.5">
-              <Sparkles size={11} className="text-indigo-600" /> Multi-Project
-            </span>
+          <h1 className="text-base font-semibold text-slate-900 tracking-tight flex items-center gap-2">
+            <span>Cashflow IYRC China 2026</span>
           </h1>
           <p className="text-xs text-slate-500 hidden md:block">
-            Bina Insani · ASMI · IYRC
+            Pencatatan Pendapatan, Pengeluaran &amp; Laba Rugi
           </p>
         </div>
       </div>
@@ -27,7 +24,7 @@ export async function CashflowHeader() {
       <div className="flex items-center gap-3">
         <Link 
           href="/"
-          className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
+          className="text-xs font-medium text-teal-700 hover:text-teal-800 hover:bg-teal-50 border border-teal-200 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
           title="Kembali ke Gateway Pemilih Ruang Kerja"
         >
           <ArrowLeftRight size={14} />
@@ -35,7 +32,7 @@ export async function CashflowHeader() {
         </Link>
         <div className="h-8 w-px bg-slate-200" />
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-indigo-600 to-violet-600 text-white flex items-center justify-center text-xs font-bold uppercase shadow-sm">
+          <div className="w-8 h-8 rounded-full bg-teal-700 text-white flex items-center justify-center text-xs font-semibold uppercase">
             {session?.user?.name?.[0] || "A"}
           </div>
           <div className="hidden sm:block text-left">

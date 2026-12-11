@@ -1241,8 +1241,7 @@ export function renderStandaloneKwitansiPdfHtml(input: {
             tanggalKegiatan: slipPeriode,
             tanggalBayar: item.tanggal,
             npwpNik: item.fasilitator?.npwpNik || "-",
-            rekening:
-              [item.fasilitator?.bankName, item.fasilitator?.bankAccount].filter(Boolean).join(" — ") || "-",
+            rekening: "",
             components: [
               {
                 komponen: "Honorarium",

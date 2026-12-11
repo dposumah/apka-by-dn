@@ -5,6 +5,7 @@ import {
   KwitansiTaxMode,
   SlipHonorariumInput,
 } from "./snt-brand-kop";
+import { normalizeReceiptUrlList } from "./expense-receipts";
 import {
   DEFAULT_KWITANSI_BOOKING_RANGE,
   formatKwitansiNumber,
@@ -235,6 +236,349 @@ export function matchWilayah2LocationId(rawLokasi?: string | null): string | nul
     }
   }
   return null;
+}
+
+/**
+ * Pos RAB yang pelaporannya pada BKU dikelompokkan berdasarkan Lokasi SNT:
+ * - B.3a: Biaya Perjalanan Pindah Fasilitator (Transport PP)
+ * - B.2a: Perjalanan Dinas Korwil — Transportasi
+ * - B.2b: Perjalanan Dinas Korwil — Uang Harian
+ * - B.2c: Perjalanan Dinas Korwil — Penginapan
+ */
+export function isPerjadinKorwilPos(rabCode?: string | null): boolean {
+  const c = String(rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  return c === "2a" || c === "2b" || c === "2c";
+}
+
+export function isSntLocationGroupedPos(rabCode?: string | null): boolean {
+  const c = String(rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  return c === "3a" || c === "2a" || c === "2b" || c === "2c";
+}
+
+export function resolveEvidenceItemLocation(
+  item: Pick<EvidenceLineItem, "lokasi" | "uraian">
+): { id: string; label: string; isCanonical: boolean } {
+  const matchedId =
+    matchWilayah2LocationId(item.lokasi) || matchWilayah2LocationId(item.uraian);
+  if (matchedId) {
+    const canonical = SNT_WILAYAH_2_LOCATIONS.find((l) => l.id === matchedId);
+    if (canonical) {
+      return { id: canonical.id, label: canonical.label, isCanonical: true };
+    }
+  }
+
+  const combined = `${item.lokasi || ""} ${item.uraian || ""}`;
+  const fallbackId = /baubau|bau-bau|buton|\bbuw\b/i.test(combined)
+    ? "buton-tengah"
+    : /ternate|tidore|\btte\b/i.test(combined)
+      ? "tidore"
+      : /kupang|\bkoe\b/i.test(combined)
+        ? "kupang"
+        : /manado|minahasa|\bmdc\b/i.test(combined)
+          ? "minahasa-utara"
+          : null;
+  if (fallbackId) {
+    const canonical = SNT_WILAYAH_2_LOCATIONS.find((l) => l.id === fallbackId);
+    if (canonical) {
+      return { id: canonical.id, label: canonical.label, isCanonical: true };
+    }
+  }
+
+  const rawLabel = (item.lokasi || "").trim() || "Wilayah 2";
+  return {
+    id: rawLabel.toLowerCase(),
+    label: rawLabel,
+    isCanonical: false,
+  };
+}
+
+export interface SntLocationItemGroup<
+  T extends Pick<
+    EvidenceLineItem,
+    "lokasi" | "uraian" | "tanggal" | "nominal" | "penerima" | "receiptUrls"
+  > = EvidenceLineItem
+> {
+  locationId: string;
+  locationLabel: string;
+  isCanonical: boolean;
+  items: T[];
+  totalNominal: number;
+  latestDate: string;
+  receiptUrls: string[];
+  receiptCount: number;
+  distinctRecipients: string[];
+  /** Kunci unik pengelompokan (default = locationId, atau `${executionDate}::${locationId}` untuk Perjadin Korwil per tanggal pelaksanaan BKU). */
+  groupKey?: string;
+  /** Tanggal pelaksanaan (YYYY-MM-DD) bila dikelompokkan per tanggal pelaksanaan BKU. */
+  executionDate?: string;
+  /** Label kunjungan (mis. "Kunjungan ke-1" / "Kunjungan ke-2") untuk Perjadin Korwil. */
+  visitLabel?: string;
+}
+
+export function detectPerjadinVisitPhase(
+  dateStr?: string | null,
+  uraian?: string | null
+): "1" | "2" {
+  const text = String(uraian || "").toLowerCase();
+  if (/kunjungan(?:\s+monitoring)?\s*ke[-\s]*2\b|\btahap\s*2\b/i.test(text)) return "2";
+  if (/kunjungan(?:\s+monitoring)?\s*ke[-\s]*1\b|\btahap\s*1\b/i.test(text)) return "1";
+  const ymd = String(dateStr || "").trim().slice(0, 10);
+  const mm = ymd.length >= 7 ? Number(ymd.slice(5, 7)) : 0;
+  return mm >= 11 ? "2" : "1";
+}
+
+/**
+ * Mengelompokkan item Perjalanan Dinas Korwil (B.2a, B.2b, B.2c) berdasarkan
+ * Kunjungan / Tanggal Pelaksanaan (Kunjungan ke-1 Sep–Okt vs Kunjungan ke-2 Nov–Des) + Lokasi SNT,
+ * diurutkan kronologis mengikuti tanggal pelaksanaan BKU.
+ * - Pada B.2b & B.2c (12 baris BKU): menghasilkan tepat 12 kelompok (1 per tanggal pelaksanaan BKU).
+ * - Pada B.2a tiket riil (berangkat + pulang + lokal dalam kunjungan yang sama): tergabung dalam 1 paket
+ *   kunjungan per lokasi tanpa mencampur Kunjungan ke-1 (Sep/Okt) dengan Kunjungan ke-2 (Nov/Des).
+ */
+export function groupPerjadinItemsByExecutionDate<
+  T extends Pick<
+    EvidenceLineItem,
+    "lokasi" | "uraian" | "tanggal" | "nominal" | "penerima" | "receiptUrls"
+  >
+>(items: T[]): SntLocationItemGroup<T>[] {
+  const map = new Map<
+    string,
+    {
+      groupKey: string;
+      visitPhase: "1" | "2";
+      locationId: string;
+      locationLabel: string;
+      isCanonical: boolean;
+      items: T[];
+    }
+  >();
+
+  for (const it of items || []) {
+    const resolved = resolveEvidenceItemLocation(it);
+    const rawDate = String(it.tanggal || "").trim();
+    const ymdMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})/);
+    const itemDate = ymdMatch ? ymdMatch[1] : "";
+    const visitPhase = detectPerjadinVisitPhase(itemDate, it.uraian);
+    const groupKey = `${resolved.id}::kunj-${visitPhase}`;
+    const existing = map.get(groupKey);
+    if (existing) {
+      existing.items.push(it);
+    } else {
+      map.set(groupKey, {
+        groupKey,
+        visitPhase,
+        locationId: resolved.id,
+        locationLabel: resolved.label,
+        isCanonical: resolved.isCanonical,
+        items: [it],
+      });
+    }
+  }
+
+  const canonicalOrder = new Map<string, number>(
+    SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => [loc.id, idx])
+  );
+
+  const built = Array.from(map.values()).map((entry) => {
+    const totalNominal = entry.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
+    const validDates = entry.items
+      .map((it) => String(it.tanggal || "").trim().slice(0, 10))
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    const executionDate = validDates.length > 0 ? validDates[validDates.length - 1] : "";
+    const receiptUrls = normalizeReceiptUrlList(
+      entry.items.flatMap((it) => it.receiptUrls || [])
+    );
+    const seenRecipients = new Set<string>();
+    const distinctRecipients: string[] = [];
+    for (const it of entry.items) {
+      const name = (it.penerima || "").trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenRecipients.has(key)) continue;
+      seenRecipients.add(key);
+      distinctRecipients.push(name);
+    }
+    return {
+      groupKey: entry.groupKey,
+      executionDate,
+      visitLabel: `Kunjungan ke-${entry.visitPhase}`,
+      locationId: entry.locationId,
+      locationLabel: entry.locationLabel,
+      isCanonical: entry.isCanonical,
+      items: entry.items,
+      totalNominal,
+      latestDate: executionDate,
+      receiptUrls,
+      receiptCount: receiptUrls.length,
+      distinctRecipients,
+    };
+  });
+
+  return built.sort((a, b) => {
+    const da = a.executionDate || "9999-99-99";
+    const db = b.executionDate || "9999-99-99";
+    if (da !== db) return da.localeCompare(db);
+    const oa = canonicalOrder.has(a.locationId) ? (canonicalOrder.get(a.locationId) as number) : 999;
+    const ob = canonicalOrder.has(b.locationId) ? (canonicalOrder.get(b.locationId) as number) : 999;
+    return oa - ob;
+  });
+}
+
+export function groupEvidenceItemsBySntLocation<
+  T extends Pick<
+    EvidenceLineItem,
+    "lokasi" | "uraian" | "tanggal" | "nominal" | "penerima" | "receiptUrls"
+  >
+>(items: T[]): SntLocationItemGroup<T>[] {
+  const map = new Map<
+    string,
+    {
+      locationId: string;
+      locationLabel: string;
+      isCanonical: boolean;
+      items: T[];
+    }
+  >();
+
+  for (const it of items || []) {
+    const resolved = resolveEvidenceItemLocation(it);
+    const existing = map.get(resolved.id);
+    if (existing) {
+      existing.items.push(it);
+    } else {
+      map.set(resolved.id, {
+        locationId: resolved.id,
+        locationLabel: resolved.label,
+        isCanonical: resolved.isCanonical,
+        items: [it],
+      });
+    }
+  }
+
+  const canonicalOrder = new Map<string, number>(
+    SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => [loc.id, idx])
+  );
+
+  const ordered = Array.from(map.values()).sort((a, b) => {
+    const oa = canonicalOrder.has(a.locationId) ? (canonicalOrder.get(a.locationId) as number) : 999;
+    const ob = canonicalOrder.has(b.locationId) ? (canonicalOrder.get(b.locationId) as number) : 999;
+    if (oa !== ob) return oa - ob;
+    return 0;
+  });
+
+  return ordered.map((entry) => {
+    const totalNominal = entry.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
+    const validDates = entry.items
+      .map((it) => (it.tanggal || "").trim())
+      .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
+      .sort();
+    const latestDate = validDates.length > 0 ? validDates[validDates.length - 1] : "";
+    const receiptUrls = normalizeReceiptUrlList(
+      entry.items.flatMap((it) => it.receiptUrls || [])
+    );
+    const seenRecipients = new Set<string>();
+    const distinctRecipients: string[] = [];
+    for (const it of entry.items) {
+      const name = (it.penerima || "").trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenRecipients.has(key)) continue;
+      seenRecipients.add(key);
+      distinctRecipients.push(name);
+    }
+    return {
+      locationId: entry.locationId,
+      locationLabel: entry.locationLabel,
+      isCanonical: entry.isCanonical,
+      items: entry.items,
+      totalNominal,
+      latestDate,
+      receiptUrls,
+      receiptCount: receiptUrls.length,
+      distinctRecipients,
+    };
+  });
+}
+
+export function formatFullWilayah2LocationLabel(locationLabel: string): string {
+  const trimmed = String(locationLabel || "").trim();
+  if (!trimmed) return "Wilayah 2";
+  return trimmed.replace(/^Kab\.\s+/i, "Kabupaten ");
+}
+
+export function buildSntLocationGroupTitle(
+  rabCode: string,
+  locationLabel: string
+): string {
+  const norm = String(rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  if (norm === "3a") {
+    const fullLoc = formatFullWilayah2LocationLabel(locationLabel);
+    return `Biaya transportasi pindah (tiket PP Jakarta - ${fullLoc}) Fasilitator KKA & Robotika ${fullLoc}`;
+  }
+  if (norm === "2a") {
+    return `Biaya Transportasi Perjalanan Dinas Korwil (Tiket & Transport) — ${locationLabel}`;
+  }
+  if (norm === "2b") {
+    return `Biaya Uang Harian Perjalanan Dinas Korwil — ${locationLabel}`;
+  }
+  if (norm === "2c") {
+    return `Biaya Penginapan Perjalanan Dinas Korwil — ${locationLabel}`;
+  }
+  return `Pengeluaran SNT — ${locationLabel}`;
+}
+
+export function resolveSntLocationGroupRecipient(params: {
+  rabCode: string;
+  group: Pick<SntLocationItemGroup, "locationId" | "distinctRecipients" | "items">;
+  fasilitators?: SntFasilitatorRecord[];
+  fallbackName?: string;
+}): string {
+  const norm = String(params.rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  if (norm === "3a") {
+    if (params.group.distinctRecipients.length === 1) {
+      return params.group.distinctRecipients[0];
+    }
+    const primary = pickPrimaryWilayah2Facilitator(
+      params.fasilitators || [],
+      params.group.locationId
+    );
+    if (primary?.namaLengkap?.trim()) {
+      return primary.namaLengkap.trim();
+    }
+    if (params.group.distinctRecipients.length > 0) {
+      return params.group.distinctRecipients[0];
+    }
+    if (params.fasilitators && params.fasilitators.length > 0) {
+      for (const it of params.group.items) {
+        const hay = `${it.uraian || ""}`.toLowerCase();
+        const byName = params.fasilitators.find((f) => {
+          const base = f.namaLengkap.split(",")[0].trim().toLowerCase();
+          return base.length >= 4 && hay.includes(base);
+        });
+        if (byName) return byName.namaLengkap;
+      }
+    }
+    return params.fallbackName || "";
+  }
+  // Perjalanan Dinas Korwil (B.2a, B.2b, B.2c)
+  return (
+    params.group.distinctRecipients[0] ||
+    params.fallbackName ||
+    DEFAULT_SNT_KORWIL_PROFILE.nama
+  );
 }
 
 const CANONICAL_PRIMARY_FASIL_KEYWORDS: Record<string, string[]> = {
@@ -505,6 +849,7 @@ export interface GenericEvidenceDraft {
   showRabCode?: boolean;
   includeInvoice?: boolean;
   useRoboticPackageInvoice?: boolean;
+  roboticInvoiceDate?: string;
   includeDaftarTandaTerima?: boolean;
   includeSlipGaji?: boolean;
   includeKwitansi?: boolean;
@@ -1269,7 +1614,7 @@ export function buildMonthlyKorwilSlipHonorariumInputs(
       tanggalKegiatan: `Bulan ${m.label}`,
       tanggalBayar: m.defaultDate,
       npwpNik: overrides?.npwpNik?.trim() || DEFAULT_SNT_KORWIL_PROFILE.npwpNik,
-      rekening: overrides?.rekening?.trim() || DEFAULT_SNT_KORWIL_PROFILE.rekening,
+      rekening: "",
       components: [
         {
           komponen: "Honorarium",
@@ -1353,7 +1698,7 @@ export function buildMonthlyTenagaAdminSlipHonorariumInputs(
       tanggalKegiatan: `Bulan ${m.label}`,
       tanggalBayar: m.defaultDate,
       npwpNik: overrides?.npwpNik?.trim() || DEFAULT_SNT_ADMIN_PROFILE.npwpNik,
-      rekening: overrides?.rekening?.trim() || DEFAULT_SNT_ADMIN_PROFILE.rekening,
+      rekening: "",
       components: [
         {
           komponen: "Honorarium",

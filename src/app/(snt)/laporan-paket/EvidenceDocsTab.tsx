@@ -19,6 +19,8 @@ import {
   Sparkles,
   RotateCcw,
   Paperclip,
+  CloudUpload,
+  MapPin,
   X,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -47,24 +49,34 @@ import {
   BastBarangMode,
   buildMonthlyFacilitatorHonorReceipt,
   buildMonthlyRabUnitHonorReceipt,
+  buildSntLocationGroupTitle,
   DEFAULT_SNT_ADMIN_PROFILE,
   DEFAULT_SNT_KORWIL_PROFILE,
+  detectItemMonthKey,
+  detectPerjadinVisitPhase,
   EvidenceLineItem,
   GenericEvidenceDraft,
   getDefaultA4MonthFraction,
   getDefaultBastHddDraft,
   getDefaultSewaRumahDraft,
   getMonthLabelId,
+  groupEvidenceItemsBySntLocation,
+  groupPerjadinItemsByExecutionDate,
   HonorPricingMode,
+  isPerjadinKorwilPos,
+  isSntLocationGroupedPos,
   matchGenericSpjRecordedExpenses,
   matchWilayah2LocationId,
   MonthlyHonorReceiptRow,
   MonthlyPrintFilter,
   pickPrimaryWilayah2Facilitator,
   RecipientMode,
+  resolveEvidenceItemLocation,
+  resolveSntLocationGroupRecipient,
   SewaRumahContractDraft,
   SNT_HONOR_MONTH_OPTIONS,
   SNT_RAB_HONOR_FASIL_UNIT_PRICE,
+  SntLocationItemGroup,
 } from "@/lib/snt-evidence-docs";
 import {
   buildBkuPelaporanLineItems,
@@ -76,6 +88,7 @@ import {
   isKorwilRealExpensePos,
   isWilayah2ExclusiveRabCode,
   RAB_POS_CATALOG,
+  WILAYAH_2_EXCLUSIVE_RAB_CODES,
   RabPosCode,
 } from "@/lib/snt-rab-pos-catalog";
 import { normalizeReceiptUrlList } from "@/lib/expense-receipts";
@@ -115,7 +128,10 @@ import {
   formatBkuAlignedUraian,
   formatBkuPdfTitle,
 } from "@/lib/snt-rab-scope";
-import { generateAndAttachEvidencePdf } from "@/lib/snt-pdf-evidence-upload";
+import {
+  formatEvidenceSaveBanner,
+  generateAndAttachEvidencePdf,
+} from "@/lib/snt-pdf-evidence-upload";
 
 interface EvidenceDocsTabProps {
   activeRabCode: RabPosCode;
@@ -135,6 +151,7 @@ const HONOR_MONTHS = ["2026-09", "2026-10", "2026-11", "2026-12"] as const;
 const TANDA_TERIMA_PAYER_OPTIONS = [
   DEFAULT_ROBOTIC_PREPARER_LABEL,
   "Yayasan Maleo Talenta Cendekia",
+  DEFAULT_SNT_ADMIN_PROFILE.nama,
 ] as const;
 
 export function EvidenceDocsTab({
@@ -200,10 +217,10 @@ export function EvidenceDocsTab({
   const [savingRowPdfId, setSavingRowPdfId] = useState<string | null>(null);
   const [batchEvidenceProgress, setBatchEvidenceProgress] = useState<{ done: number; total: number } | null>(null);
 
-  // ==================== STATE KHUSUS KONTRAK & PER LOKASI SEWA RUMAH (POS B.3b) & PER FASIL (POS B.3a) ====================
+  // ==================== STATE KHUSUS PER LOKASI SNT: SEWA RUMAH (B.3b), PINDAH FASIL (B.3a) & PERJADIN KORWIL (B.2a/2b/2c) ====================
   const [sewaIncludeKontrak, setSewaIncludeKontrak] = useState<boolean>(true);
   const [sewaLocationFilter, setSewaLocationFilter] = useState<string>("SPLIT_ALL_LOCATIONS");
-  const [pindahFasilFilter, setPindahFasilFilter] = useState<string>("SPLIT_ALL_FASIL");
+  const [travelLocationFilter, setTravelLocationFilter] = useState<string>("SPLIT_ALL_LOCATIONS");
   const [hddIncludeBast, setHddIncludeBast] = useState<boolean>(true);
   const [hddBastDraft, setHddBastDraft] = useState<BastBarangDraft>(() => {
     const base = getDefaultBastHddDraft(fasilitators);
@@ -345,17 +362,20 @@ export function EvidenceDocsTab({
               items: realItems,
               includeReceiptAttachments: true,
               recipientMode: "MANUAL",
-              periodeLabel: "September – Desember 2026 (Data Pengeluaran Riil Tiket Aktual)",
+              periodeLabel: "September – Desember 2026 (Data Pengeluaran Riil & Lampiran Bukti)",
             }
           : bkuPelaporanItems.length > 0
             ? {
                 ...freshDefault,
                 items: bkuPelaporanItems,
+                includeReceiptAttachments:
+                  freshDefault.includeReceiptAttachments ??
+                  bkuPelaporanItems.some((it) => Boolean(it.receiptUrls && it.receiptUrls.length > 0)),
                 recipientMode: "MANUAL",
                 tanggalDokumen:
                   bkuPelaporanItems[bkuPelaporanItems.length - 1]?.tanggal ||
                   freshDefault.tanggalDokumen,
-                periodeLabel: "September – 5 Desember 2026 (Selaras BKU Utama & BKU Sendiri)",
+                periodeLabel: "September – Desember 2026",
               }
             : freshDefault;
 
@@ -389,6 +409,34 @@ export function EvidenceDocsTab({
             savedDraft.items.length !== bkuPelaporanItems.length ||
             Math.abs(savedTotal - bkuTotal) > 10);
 
+        const mergedSavedItems = savedDraft.items.map((it) => {
+          if (isActualTicketPos && it.id.startsWith("real-")) {
+            const live = realItems.find((r) => r.id === it.id);
+            if (!live) return it;
+            const liveUrls = live.receiptUrls || [];
+            const savedUrls = it.receiptUrls || [];
+            const mergedUrls = Array.from(new Set([...liveUrls, ...savedUrls]));
+            return {
+              ...it,
+              receiptUrls: mergedUrls.length > 0 ? mergedUrls : undefined,
+            };
+          }
+          if (!isActualTicketPos && it.id.startsWith("db-")) {
+            const live = bkuPelaporanItems.find((r) => r.id === it.id);
+            if (!live) return it;
+            return {
+              ...it,
+              noDokumen: it.noDokumen || live.noDokumen,
+              receiptUrls:
+                it.receiptUrls && it.receiptUrls.length > 0 ? it.receiptUrls : live.receiptUrls,
+            };
+          }
+          return it;
+        });
+        const newLiveRealItems = isActualTicketPos
+          ? realItems.filter((live) => !mergedSavedItems.some((it) => it.id === live.id))
+          : [];
+
         const baseItems =
           isStaleComparedToBku
             ? bkuPelaporanItems
@@ -396,28 +444,7 @@ export function EvidenceDocsTab({
               ? defaultWithReal.items
               : isLegacyGenericKorwilTravel
                 ? realItems
-                : savedDraft.items.map((it) => {
-                    if (isActualTicketPos && it.id.startsWith("real-")) {
-                      const live = realItems.find((r) => r.id === it.id);
-                      if (!live) return it;
-                      return {
-                        ...it,
-                        receiptUrls:
-                          it.receiptUrls && it.receiptUrls.length > 0 ? it.receiptUrls : live.receiptUrls,
-                      };
-                    }
-                    if (!isActualTicketPos && it.id.startsWith("db-")) {
-                      const live = bkuPelaporanItems.find((r) => r.id === it.id);
-                      if (!live) return it;
-                      return {
-                        ...it,
-                        noDokumen: it.noDokumen || live.noDokumen,
-                        receiptUrls:
-                          it.receiptUrls && it.receiptUrls.length > 0 ? it.receiptUrls : live.receiptUrls,
-                      };
-                    }
-                    return it;
-                  });
+                : [...mergedSavedItems, ...newLiveRealItems];
 
         const shouldApplyDefaultBkuTax =
           savedDraft.kwitansiTaxMode === undefined && freshDefault.kwitansiTaxMode === "WITH_TAX";
@@ -449,8 +476,9 @@ export function EvidenceDocsTab({
               }
             : {}),
           items: baseItems,
-          includeReceiptAttachments:
-            savedDraft.includeReceiptAttachments ?? (isActualTicketPos ? true : defaultWithReal.includeReceiptAttachments),
+          includeReceiptAttachments: isLegacyGenericKorwilTravel
+            ? true
+            : (savedDraft.includeReceiptAttachments ?? (isActualTicketPos ? true : defaultWithReal.includeReceiptAttachments)),
         };
         // Pastikan default profil & tujuan rekening Korwil (dan Admin untuk A.5) terisi bila draft lama masih kosong/lama
         const isBlank = (v?: string) => !v || v.trim() === "" || v.trim() === "-";
@@ -469,9 +497,52 @@ export function EvidenceDocsTab({
         if (isBlank(mergedDraft.slipNpwpNik)) {
           mergedDraft.slipNpwpNik = freshDefault.slipNpwpNik;
         }
-        if (isBlank(mergedDraft.slipRekening) || mergedDraft.slipRekening?.trim().toUpperCase() === "BANK MANDIRI") {
-          mergedDraft.slipRekening = freshDefault.slipRekening;
+        // Auto-upgrade nomor & tanggal Invoice Paket RE Pos B.4a/4b/4c ke revisi INV/RE/2026/IX/001 (9 September 2026)
+        if (meta.code === "4a" || meta.code === "4b" || meta.code === "4c") {
+          if (
+            isBlank(mergedDraft.invoiceNo) ||
+            mergedDraft.invoiceNo?.trim() === "INV/RE/2026/XII/001" ||
+            mergedDraft.invoiceNo?.includes("/SNT-W2")
+          ) {
+            mergedDraft.invoiceNo = RE_PACKAGE_INVOICE_PRESETS.B4_PELATIHAN.defaultNoInvoice;
+          }
+          if (isBlank(mergedDraft.roboticInvoiceDate)) {
+            mergedDraft.roboticInvoiceDate = RE_PACKAGE_INVOICE_PRESETS.B4_PELATIHAN.defaultTanggal;
+          }
         }
+        // Auto-upgrade draft Pos A.2 lama (pagu 141 jt / 112 jt / tanpa PPh 23) ke Rp 65.000.000 (13 modul × Rp 5.000.000) + Invoice RE & Kwitansi Maleo
+        if (meta.code === "2") {
+          const isLegacyA2 =
+            mergedDraft.invoiceNo?.includes("/SNT-W2") ||
+            savedTotal === 141176471 ||
+            savedTotal === 112941177;
+          if (isLegacyA2) {
+            mergedDraft.invoiceNo = RE_PACKAGE_INVOICE_PRESETS.A2_MODUL.defaultNoInvoice;
+            mergedDraft.kopSurat = "robotic";
+            mergedDraft.useRoboticPackageInvoice = true;
+            mergedDraft.includeDaftarTandaTerima = false;
+            mergedDraft.includeInvoice = true;
+            mergedDraft.includeKwitansi = true;
+            mergedDraft.kwitansiTaxMode = "WITH_TAX";
+            mergedDraft.kwitansiPphType = "PPH23";
+            mergedDraft.kwitansiPphPct = 2;
+            mergedDraft.jatuhTempo = RE_PACKAGE_INVOICE_PRESETS.A2_MODUL.defaultJatuhTempo;
+            mergedDraft.periodeLabel = "Oktober 2026";
+            mergedDraft.tanggalDokumen = "2026-10-30";
+            if (!isStaleComparedToBku && bkuPelaporanItems.length === 0) {
+              mergedDraft.items = freshDefault.items;
+            }
+          }
+          if (isBlank(mergedDraft.roboticInvoiceDate)) {
+            mergedDraft.roboticInvoiceDate = RE_PACKAGE_INVOICE_PRESETS.A2_MODUL.defaultTanggal;
+          }
+          if (mergedDraft.kwitansiPphType !== "PPH23" && mergedDraft.kwitansiTaxMode !== "NON_TAX") {
+            mergedDraft.kwitansiTaxMode = "WITH_TAX";
+            mergedDraft.kwitansiPphType = "PPH23";
+            mergedDraft.kwitansiPphPct = 2;
+          }
+        }
+        mergedDraft.slipRekening = "";
         if (
           isBlank(mergedDraft.slipDisiapkanOleh) ||
           mergedDraft.slipDisiapkanOleh?.trim() === DEFAULT_ROBOTIC_PREPARER_LABEL
@@ -613,8 +684,12 @@ export function EvidenceDocsTab({
       notify("Popup diblokir browser. Izinkan popup untuk mencetak / menyimpan PDF.");
       return;
     }
+    const baseTag = `<base href="${window.location.origin}/" />`;
+    const htmlWithBase = html.includes("<head>")
+      ? html.replace("<head>", `<head>\n  ${baseTag}`)
+      : html;
     w.document.open();
-    w.document.write(html);
+    w.document.write(htmlWithBase);
     w.document.close();
   };
 
@@ -689,6 +764,100 @@ export function EvidenceDocsTab({
       expenseIds,
       recordedDate,
       noKwitansi,
+      localKey,
+    };
+  };
+
+  const checkLocationGroupRecorded = (
+    rabCode: string,
+    group: Pick<SntLocationItemGroup, "locationId" | "locationLabel" | "items"> & {
+      groupKey?: string;
+      executionDate?: string;
+    }
+  ) => {
+    const codeKey = (rabCode || "").trim().toLowerCase();
+    const isPerjadinByDate = isPerjadinKorwilPos(codeKey) && Boolean(group.executionDate);
+    const localKey = `loc:PELAPORAN:${codeKey}:${group.groupKey || group.locationId}`;
+    const list = pelaporanExpensesByRabCode.get(codeKey) || [];
+
+    const itemMatchIds: string[] = [];
+    let firstKwt: string | null = null;
+    let firstDate: string | null = null;
+    for (const it of group.items) {
+      const desc = it.uraian || activeMeta.shortTitle;
+      const rec = checkGenericLineRecorded(rabCode, it.id, desc, it.nominal, it.lokasi);
+      if (!rec.coveredByFullPosSpj) {
+        for (const id of rec.expenseIds) itemMatchIds.push(id);
+        if (!firstKwt && rec.noKwitansi) firstKwt = rec.noKwitansi;
+        if (!firstDate && rec.recordedDate) firstDate = rec.recordedDate;
+      }
+    }
+
+    const allLocMatches = list.filter((e) => {
+      const resolved = resolveEvidenceItemLocation({
+        lokasi: e.lokasiSnt || e.fasilitator?.lokasiSNT || "",
+        uraian: e.description || "",
+      });
+      return resolved.id === group.locationId;
+    });
+
+    const locMatches = isPerjadinByDate
+      ? itemMatchIds.length > 0
+        ? allLocMatches.filter((e) => itemMatchIds.includes(e.id))
+        : (() => {
+            const groupDate = group.executionDate || "";
+            const exactDateMatches = allLocMatches.filter(
+              (e) => e.date && String(e.date).slice(0, 10) === groupDate
+            );
+            if (exactDateMatches.length > 0) return exactDateMatches;
+            const groupPhase = detectPerjadinVisitPhase(
+              groupDate,
+              group.items.map((it) => it.uraian || "").join(" ")
+            );
+            const samePhaseMatches = allLocMatches.filter(
+              (e) =>
+                detectPerjadinVisitPhase(
+                  e.date ? String(e.date).slice(0, 10) : "",
+                  e.description || ""
+                ) === groupPhase
+            );
+            if (samePhaseMatches.length > 0) return [samePhaseMatches[0]];
+            return allLocMatches.slice(0, 1);
+          })()
+      : allLocMatches;
+
+    const localRec = newlyRecordedMap[localKey];
+    const expenseIds = Array.from(
+      new Set([
+        ...itemMatchIds,
+        ...locMatches.map((m) => m.id),
+        ...(localRec?.expenseId && !cancelledExpenseIds[localRec.expenseId] ? [localRec.expenseId] : []),
+      ])
+    );
+    const noKwitansi =
+      firstKwt ||
+      (locMatches[0] ? getValidKwitansiNumber(locMatches[0]) : null) ||
+      localRec?.noKwitansi ||
+      null;
+    const recordedDate =
+      firstDate ||
+      (locMatches[0]?.date ? String(locMatches[0].date).slice(0, 10) : null) ||
+      localRec?.date ||
+      null;
+    const bkuTotal = locMatches.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const matchedBkuDesc =
+      locMatches.length === 1 && locMatches[0]?.description
+        ? String(locMatches[0].description).trim()
+        : null;
+
+    return {
+      isRecorded: expenseIds.length > 0 || Boolean(localRec),
+      expenseIds,
+      bkuMatchesCount: locMatches.length,
+      bkuTotal,
+      noKwitansi,
+      recordedDate,
+      matchedBkuDesc,
       localKey,
     };
   };
@@ -1364,32 +1533,19 @@ export function EvidenceDocsTab({
       return;
     }
 
-    // Khusus Pos B.3a (Transport Pindah Fasilitator): filter ke 1 fasilitator jika dipilih, atau pisah otomatis per fasilitator
-    if (activeRabCode === "3a" && pindahFasilFilter !== "SPLIT_ALL_FASIL") {
-      const targetNorm = pindahFasilFilter.trim().toLowerCase();
-      const filteredItems = currentDraft.items.filter(
-        (it) => (it.penerima || "").trim().toLowerCase() === targetNorm
-      );
-      if (filteredItems.length === 0) {
+    // Khusus Pos B.3a (Transport Pindah Fasilitator) & Perjalanan Dinas Korwil (B.2a/B.2b/B.2c):
+    // dikelompokkan berdasarkan Lokasi SNT sesuai pelaporan BKU.
+    if (isSntLocationGroupedPos(activeRabCode) && travelLocationFilter !== "SPLIT_ALL_LOCATIONS") {
+      const grouped = groupEvidenceItemsBySntLocation(currentDraft.items);
+      const selectedGroup = grouped.find((g) => g.locationId === travelLocationFilter);
+      if (!selectedGroup || selectedGroup.items.length === 0) {
         setBanner({
           type: "err",
-          text: `Tidak ada baris transaksi Pos B.3a untuk fasilitator "${pindahFasilFilter}".`,
+          text: `Tidak ada baris transaksi Pos ${activeMeta.displayCode} untuk lokasi SNT terpilih.`,
         });
         return;
       }
-      const singleDraft: GenericEvidenceDraft = {
-        ...currentDraft,
-        judulDokumen: `Transport Pindah Fasilitator — ${pindahFasilFilter}`,
-        items: filteredItems,
-      };
-      const html = renderGenericEvidencePdfHtml({
-        type: activeMeta.pdfDocType,
-        draft: singleDraft,
-        profile,
-        includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
-        fasilitators,
-        slipRangeStart,
-      });
+      const { html } = buildLocationGroupPdf(selectedGroup);
       openHtmlWindow(html);
       return;
     }
@@ -1540,6 +1696,15 @@ export function EvidenceDocsTab({
         fileNameBase,
         expenseIds: rec.expenseIds,
         downloadCopy,
+        driveMetadata: {
+          rabCode: "A.4",
+          tanggal: a4TanggalCetak,
+          uraian: `Honorarium Fasilitator ${row.lokasi} bulan ${getMonthLabelId(a4Month)}`,
+          penerima: row.nama,
+          nominal: Number(row.totalHonor) || 0,
+          noKwitansi: rec.noKwitansi || undefined,
+          docType: "Slip Honor / Tanda Terima",
+        },
       });
       if (!res.success) {
         setBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti." });
@@ -1547,7 +1712,7 @@ export function EvidenceDocsTab({
       }
       setBanner({
         type: "ok",
-        text: `PDF "${res.fileName}" berhasil disimpan sebagai bukti pendukung (TTD Fasil/Korwil/Admin aktif).`,
+        text: formatEvidenceSaveBanner(res),
       });
       router.refresh();
     } finally {
@@ -1580,9 +1745,15 @@ export function EvidenceDocsTab({
     const singleItemWithDoc: EvidenceLineItem = rec.noKwitansi
       ? { ...enrichedItem, noDokumen: rec.noKwitansi }
       : enrichedItem;
+    const rowMonthKey = detectItemMonthKey(singleItemWithDoc);
+    const rowMonthLabel = rowMonthKey
+      ? SNT_HONOR_MONTH_OPTIONS.find((m) => m.key === rowMonthKey)?.label
+      : undefined;
     const singleDraft: GenericEvidenceDraft = {
       ...currentDraft,
       monthlyPrintFilter: "ALL",
+      periodeLabel: rowMonthLabel || currentDraft.periodeLabel,
+      tanggalDokumen: singleItemWithDoc.tanggal || currentDraft.tanggalDokumen,
       items: [singleItemWithDoc],
     };
     const html = renderGenericEvidencePdfHtml({
@@ -1626,6 +1797,15 @@ export function EvidenceDocsTab({
         fileNameBase,
         expenseIds: rec.expenseIds,
         downloadCopy,
+        driveMetadata: {
+          rabCode: activeMeta.displayCode,
+          tanggal: it.tanggal || currentDraft.tanggalDokumen,
+          uraian: it.uraian || activeMeta.shortTitle,
+          penerima: it.penerima || currentDraft.slipNamaPenerima || "",
+          nominal: Number(it.nominal) || 0,
+          noKwitansi: rec.noKwitansi || it.noDokumen || undefined,
+          docType: activeMeta.defaultDocs.includeSlipGaji ? "Slip Honor" : "Kwitansi / Tanda Terima",
+        },
       });
       if (!res.success) {
         setBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti." });
@@ -1633,7 +1813,109 @@ export function EvidenceDocsTab({
       }
       setBanner({
         type: "ok",
-        text: `PDF "${res.fileName}" berhasil disimpan sebagai bukti pendukung tanpa menghapus nota lama.`,
+        text: formatEvidenceSaveBanner(res),
+      });
+      router.refresh();
+    } finally {
+      setSavingRowPdfId(null);
+    }
+  };
+
+  const buildLocationGroupPdf = (group: SntLocationItemGroup<EvidenceLineItem>) => {
+    const locRec = checkLocationGroupRecorded(activeRabCode, group);
+    const isPerjadinByDate = isPerjadinKorwilPos(activeRabCode) && Boolean(group.executionDate);
+    const groupRecipient = resolveSntLocationGroupRecipient({
+      rabCode: activeRabCode,
+      group,
+      fasilitators,
+      fallbackName:
+        activeRabCode === "3a"
+          ? ""
+          : currentDraft.slipNamaPenerima || DEFAULT_SNT_KORWIL_PROFILE.nama,
+    });
+    const groupItemsWithDoc = group.items.map((it, idx) =>
+      idx === 0 && locRec.noKwitansi && !it.noDokumen
+        ? { ...it, noDokumen: locRec.noKwitansi }
+        : it
+    );
+    const groupTitle = isPerjadinByDate
+      ? group.items.length === 1 && group.items[0]?.uraian?.trim()
+        ? group.items[0].uraian.trim()
+        : locRec.matchedBkuDesc ||
+          `${buildSntLocationGroupTitle(activeRabCode, group.locationLabel)}${group.visitLabel ? ` (${group.visitLabel})` : ""}`
+      : buildSntLocationGroupTitle(activeRabCode, group.locationLabel);
+    const effectiveBkuDate = isPerjadinByDate
+      ? locRec.recordedDate || group.executionDate || group.latestDate || currentDraft.tanggalDokumen
+      : group.latestDate || currentDraft.tanggalDokumen;
+    const groupDraft: GenericEvidenceDraft = {
+      ...currentDraft,
+      monthlyPrintFilter: "ALL",
+      judulDokumen: `${activeMeta.shortTitle} — ${group.locationLabel}${isPerjadinByDate && group.visitLabel ? ` (${group.visitLabel})` : ""}`,
+      tanggalDokumen: effectiveBkuDate,
+      items: groupItemsWithDoc,
+    };
+    const html = renderGenericEvidencePdfHtml({
+      type: activeMeta.pdfDocType,
+      draft: groupDraft,
+      profile,
+      includeKwitansiSlips: Boolean(currentDraft.includeSlipGaji || currentDraft.includeKwitansi),
+      fasilitators,
+      slipRangeStart,
+    });
+    const fileNameBase = formatBkuPdfTitle({
+      uraian: groupTitle,
+      penerima: groupRecipient,
+      rabDisplayCode: activeMeta.displayCode,
+    });
+    return { html, fileNameBase, locRec, groupRecipient, groupTitle, effectiveBkuDate };
+  };
+
+  const handlePrintLocationGroup = (group: SntLocationItemGroup<EvidenceLineItem>) => {
+    const { html } = buildLocationGroupPdf(group);
+    openHtmlWindow(html);
+  };
+
+  const handleSaveLocationGroupEvidence = async (
+    group: SntLocationItemGroup<EvidenceLineItem>,
+    downloadCopy = true
+  ) => {
+    const { html, fileNameBase, locRec, groupRecipient, groupTitle, effectiveBkuDate } =
+      buildLocationGroupPdf(group);
+    if (locRec.expenseIds.length === 0) {
+      setBanner({
+        type: "err",
+        text: `Lokasi SNT "${group.locationLabel}" (${activeMeta.displayCode}) belum terhubung ke transaksi SPJ DB. Klik + SPJ terlebih dahulu agar PDF dapat ditautkan.`,
+      });
+      return;
+    }
+    setSavingRowPdfId(`loc-${activeRabCode}-${group.groupKey || group.locationId}`);
+    setBanner(null);
+    try {
+      const res = await generateAndAttachEvidencePdf({
+        html,
+        fileNameBase,
+        expenseIds: locRec.expenseIds,
+        downloadCopy,
+        driveMetadata: {
+          rabCode: activeMeta.displayCode,
+          tanggal: effectiveBkuDate,
+          uraian: groupTitle,
+          penerima: groupRecipient,
+          nominal:
+            locRec.bkuMatchesCount === 1 && locRec.bkuTotal > 0
+              ? locRec.bkuTotal
+              : group.totalNominal,
+          noKwitansi: locRec.noKwitansi || undefined,
+          docType: "Kwitansi / Tanda Terima",
+        },
+      });
+      if (!res.success) {
+        setBanner({ type: "err", text: res.error || "Gagal menyimpan PDF bukti lokasi SNT." });
+        return;
+      }
+      setBanner({
+        type: "ok",
+        text: formatEvidenceSaveBanner(res),
       });
       router.refresh();
     } finally {
@@ -1654,7 +1936,7 @@ export function EvidenceDocsTab({
         return;
       }
       const ok = await confirm(
-        `Generate & simpan otomatis PDF bertanda tangan (TTD Fasil, Korwil, Admin) untuk ${targetRows.length} baris Pos A.4 bulan ${getMonthLabelId(a4Month)} ke kolom Bukti/Nota DB?`
+        `Generate PDF bertanda tangan untuk semua ${targetRows.length} baris Pos A.4 bulan ${getMonthLabelId(a4Month)}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
       );
       if (!ok) return;
 
@@ -1662,6 +1944,9 @@ export function EvidenceDocsTab({
       setBanner(null);
       let okCount = 0;
       let failCount = 0;
+      let driveOkCount = 0;
+      let sheetMatchCount = 0;
+      let driveQueueCount = 0;
       try {
         for (let i = 0; i < targetRows.length; i++) {
           const { row, idx } = targetRows[i];
@@ -1671,17 +1956,38 @@ export function EvidenceDocsTab({
             fileNameBase,
             expenseIds: rec.expenseIds,
             downloadCopy: false,
+            driveMetadata: {
+              rabCode: "A.4",
+              tanggal: a4TanggalCetak,
+              uraian: `Honorarium Fasilitator ${row.lokasi} bulan ${getMonthLabelId(a4Month)}`,
+              penerima: row.nama,
+              nominal: Number(row.totalHonor) || 0,
+              noKwitansi: rec.noKwitansi || undefined,
+              docType: "Slip Honor / Tanda Terima",
+            },
           });
-          if (res.success) okCount += 1;
-          else failCount += 1;
+          if (res.success) {
+            okCount += 1;
+            if (res.driveUrl) driveOkCount += 1;
+            if (res.driveSheetMatched) sheetMatchCount += 1;
+            if (res.driveQueued) driveQueueCount += 1;
+          } else {
+            failCount += 1;
+          }
           setBatchEvidenceProgress({ done: i + 1, total: targetRows.length });
         }
+        const driveSummary =
+          driveOkCount > 0
+            ? ` · ${driveOkCount} terunggah ke Google Drive (${sheetMatchCount} link terisi di Spreadsheet) & BKU Sendiri`
+            : driveQueueCount > 0
+              ? ` · ${driveQueueCount} masuk antrean Google Drive (offline)`
+              : "";
         setBanner({
           type: failCount === 0 ? "ok" : "err",
           text:
             failCount === 0
-              ? `Berhasil menyimpan ${okCount} PDF bukti Pos A.4 (${getMonthLabelId(a4Month)}) ke Audit Kelengkapan & BKU.`
-              : `Tersimpan ${okCount} PDF bukti, ${failCount} gagal.`,
+              ? `Berhasil menyimpan ${okCount} PDF bukti Pos A.4 (${getMonthLabelId(a4Month)})${driveSummary}.`
+              : `Tersimpan ${okCount} PDF bukti${driveSummary}, ${failCount} gagal.`,
         });
         router.refresh();
       } finally {
@@ -1695,9 +2001,109 @@ export function EvidenceDocsTab({
         ? currentDraft.monthlyPrintFilter
         : null;
     const candidateItems = currentDraft.items.filter((it) => {
-      if (!activeMonthKey) return true;
-      return String(it.tanggal || "").slice(0, 7) === activeMonthKey;
+      if (activeMonthKey && detectItemMonthKey(it) !== activeMonthKey) return false;
+      if (
+        isSntLocationGroupedPos(activeRabCode) &&
+        travelLocationFilter !== "SPLIT_ALL_LOCATIONS" &&
+        resolveEvidenceItemLocation(it).id !== travelLocationFilter
+      ) {
+        return false;
+      }
+      return true;
     });
+
+    // Khusus Pos B.3a (per Lokasi SNT) & Perjalanan Dinas Korwil B.2a/B.2b/B.2c (per Tanggal Pelaksanaan sesuai BKU):
+    if (isSntLocationGroupedPos(activeRabCode)) {
+      const isPerjadinByDate = isPerjadinKorwilPos(activeRabCode);
+      const locGroups = (
+        isPerjadinByDate
+          ? groupPerjadinItemsByExecutionDate(candidateItems)
+          : groupEvidenceItemsBySntLocation(candidateItems)
+      )
+        .map((group) => ({
+          group,
+          locRec: checkLocationGroupRecorded(activeRabCode, group),
+        }))
+        .filter((x) => x.locRec.expenseIds.length > 0);
+
+      if (locGroups.length === 0) {
+        setBanner({
+          type: "err",
+          text: isPerjadinByDate
+            ? `Belum ada tanggal pelaksanaan pada Pos ${activeMeta.displayCode} yang terhubung ke transaksi SPJ DB.`
+            : `Belum ada lokasi SNT pada Pos ${activeMeta.displayCode} yang terhubung ke transaksi SPJ DB.`,
+        });
+        return;
+      }
+      const ok = await confirm(
+        isPerjadinByDate
+          ? `Generate PDF bertanda tangan per Tanggal Pelaksanaan sesuai BKU untuk ${locGroups.length} pelaksanaan pada Pos ${activeMeta.displayCode}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
+          : `Generate PDF bertanda tangan per Lokasi SNT (nama file = deskripsi BKU) untuk ${locGroups.length} Lokasi SNT pada Pos ${activeMeta.displayCode}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
+      );
+      if (!ok) return;
+
+      setBatchEvidenceProgress({ done: 0, total: locGroups.length });
+      setBanner(null);
+      let okCount = 0;
+      let failCount = 0;
+      let driveOkCount = 0;
+      let sheetMatchCount = 0;
+      let driveQueueCount = 0;
+      try {
+        for (let i = 0; i < locGroups.length; i++) {
+          const { group } = locGroups[i];
+          const { html, fileNameBase, locRec, groupRecipient, groupTitle, effectiveBkuDate } =
+            buildLocationGroupPdf(group);
+          const res = await generateAndAttachEvidencePdf({
+            html,
+            fileNameBase,
+            expenseIds: locRec.expenseIds,
+            downloadCopy: false,
+            driveMetadata: {
+              rabCode: activeMeta.displayCode,
+              tanggal: effectiveBkuDate,
+              uraian: groupTitle,
+              penerima: groupRecipient,
+              nominal:
+                locRec.bkuMatchesCount === 1 && locRec.bkuTotal > 0
+                  ? locRec.bkuTotal
+                  : group.totalNominal,
+              noKwitansi: locRec.noKwitansi || undefined,
+              docType: "Kwitansi / Tanda Terima",
+            },
+          });
+          if (res.success) {
+            okCount += 1;
+            if (res.driveUrl) driveOkCount += 1;
+            if (res.driveSheetMatched) sheetMatchCount += 1;
+            if (res.driveQueued) driveQueueCount += 1;
+          } else {
+            failCount += 1;
+          }
+          setBatchEvidenceProgress({ done: i + 1, total: locGroups.length });
+        }
+        const driveSummary =
+          driveOkCount > 0
+            ? ` · ${driveOkCount} terunggah ke Google Drive (${sheetMatchCount} link terisi di Spreadsheet) & BKU Sendiri`
+            : driveQueueCount > 0
+              ? ` · ${driveQueueCount} masuk antrean Google Drive (offline)`
+              : "";
+        setBanner({
+          type: failCount === 0 ? "ok" : "err",
+          text:
+            failCount === 0
+              ? isPerjadinByDate
+                ? `Berhasil menyimpan ${okCount} paket PDF per Tanggal Pelaksanaan BKU untuk Pos ${activeMeta.displayCode}${driveSummary}.`
+                : `Berhasil menyimpan ${okCount} paket PDF per Lokasi SNT untuk Pos ${activeMeta.displayCode}${driveSummary}.`
+              : `Tersimpan ${okCount} paket PDF${driveSummary}, ${failCount} gagal.`,
+        });
+        router.refresh();
+      } finally {
+        setBatchEvidenceProgress(null);
+      }
+      return;
+    }
+
     const targets = candidateItems
       .map((it) => ({
         it,
@@ -1719,7 +2125,7 @@ export function EvidenceDocsTab({
       return;
     }
     const ok = await confirm(
-      `Generate & simpan otomatis PDF bertanda tangan (nama file = deskripsi BKU) untuk ${targets.length} baris Pos ${activeMeta.displayCode}${activeMonthKey ? ` bulan ${getMonthLabelId(activeMonthKey)}` : ""} ke kolom Bukti/Nota DB?`
+      `Generate PDF bertanda tangan (nama file = deskripsi BKU) untuk semua ${targets.length} baris Pos ${activeMeta.displayCode}${activeMonthKey ? ` bulan ${getMonthLabelId(activeMonthKey)}` : ""}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
     );
     if (!ok) return;
 
@@ -1727,6 +2133,9 @@ export function EvidenceDocsTab({
     setBanner(null);
     let okCount = 0;
     let failCount = 0;
+    let driveOkCount = 0;
+    let sheetMatchCount = 0;
+    let driveQueueCount = 0;
     try {
       for (let i = 0; i < targets.length; i++) {
         const { it } = targets[i];
@@ -1736,17 +2145,38 @@ export function EvidenceDocsTab({
           fileNameBase,
           expenseIds: rec.expenseIds,
           downloadCopy: false,
+          driveMetadata: {
+            rabCode: activeMeta.displayCode,
+            tanggal: it.tanggal || currentDraft.tanggalDokumen,
+            uraian: it.uraian || activeMeta.shortTitle,
+            penerima: it.penerima || currentDraft.slipNamaPenerima || "",
+            nominal: Number(it.nominal) || 0,
+            noKwitansi: rec.noKwitansi || it.noDokumen || undefined,
+            docType: activeMeta.defaultDocs.includeSlipGaji ? "Slip Honor" : "Kwitansi / Tanda Terima",
+          },
         });
-        if (res.success) okCount += 1;
-        else failCount += 1;
+        if (res.success) {
+          okCount += 1;
+          if (res.driveUrl) driveOkCount += 1;
+          if (res.driveSheetMatched) sheetMatchCount += 1;
+          if (res.driveQueued) driveQueueCount += 1;
+        } else {
+          failCount += 1;
+        }
         setBatchEvidenceProgress({ done: i + 1, total: targets.length });
       }
+      const driveSummary =
+        driveOkCount > 0
+          ? ` · ${driveOkCount} terunggah ke Google Drive (${sheetMatchCount} link terisi di Spreadsheet) & BKU Sendiri`
+          : driveQueueCount > 0
+            ? ` · ${driveQueueCount} masuk antrean Google Drive (offline)`
+            : "";
       setBanner({
         type: failCount === 0 ? "ok" : "err",
         text:
           failCount === 0
-            ? `Berhasil menyimpan ${okCount} PDF bukti Pos ${activeMeta.displayCode} ke Audit Kelengkapan & BKU.`
-            : `Tersimpan ${okCount} PDF bukti, ${failCount} gagal.`,
+            ? `Berhasil menyimpan ${okCount} PDF bukti Pos ${activeMeta.displayCode}${driveSummary}.`
+            : `Tersimpan ${okCount} PDF bukti${driveSummary}, ${failCount} gagal.`,
       });
       router.refresh();
     } finally {
@@ -1816,12 +2246,14 @@ export function EvidenceDocsTab({
     });
     const bkuTaxRule = resolveMaleoBkuTaxRule(activeRabCode, 1000000);
     const hasPulledRecipient = pulled.some((it) => Boolean(it.penerima?.trim()));
+    const hasPulledReceipts = pulled.some((it) => Boolean(it.receiptUrls && it.receiptUrls.length > 0));
     updateCurrentDraft((p) => ({
       ...p,
       items: pulled,
+      includeReceiptAttachments: hasPulledReceipts ? true : p.includeReceiptAttachments,
       recipientMode: hasPulledRecipient ? "MANUAL" : p.recipientMode,
       tanggalDokumen: pulled[pulled.length - 1]?.tanggal || p.tanggalDokumen,
-      periodeLabel: "September – 5 Desember 2026 (Selaras BKU Utama & BKU Sendiri)",
+      periodeLabel: "September – Desember 2026",
       kwitansiTaxMode: bkuTaxRule.taxMode,
       kwitansiPpnPct: bkuTaxRule.ppnPct,
       kwitansiPpnBasis: bkuTaxRule.ppnBasis,
@@ -1884,6 +2316,7 @@ export function EvidenceDocsTab({
         type="button"
         onClick={() => {
           onSelectRabCode(meta.code);
+          setTravelLocationFilter("SPLIT_ALL_LOCATIONS");
           setBanner(null);
         }}
         className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all ${
@@ -1961,7 +2394,7 @@ export function EvidenceDocsTab({
           <div className="flex gap-1">
             {(
               [
-                { id: "W2_18", label: "Wilayah 2 (18)" },
+                { id: "W2_18", label: `Wilayah 2 (${WILAYAH_2_EXCLUSIVE_RAB_CODES.size})` },
                 { id: "ALL", label: `Semua (${RAB_POS_CATALOG.length})` },
                 { id: "A", label: "A (5)" },
                 { id: "B", label: "B (18)" },
@@ -2448,11 +2881,11 @@ export function EvidenceDocsTab({
                       {batchEvidenceProgress ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
                       ) : (
-                        <Save className="w-3 h-3" />
+                        <CloudUpload className="w-3 h-3" />
                       )}
                       {batchEvidenceProgress
-                        ? `Menyimpan Bukti ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
-                        : "Simpan Bukti PDF ke DB"}
+                        ? `Mengirim Bukti ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
+                        : "Simpan & Kirim Semua ke Drive & Sheet"}
                     </button>
                     <button
                       type="button"
@@ -2664,7 +3097,7 @@ export function EvidenceDocsTab({
                       <label className="block text-[11px] font-semibold text-cyan-950 mb-1">
                         Dibayarkan oleh (Teks Penandatangan Kiri)
                       </label>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mb-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 mb-2">
                         {TANDA_TERIMA_PAYER_OPTIONS.map((opt) => {
                           const isSelected = a4DibayarkanOleh.trim() === opt;
                           return (
@@ -2710,7 +3143,7 @@ export function EvidenceDocsTab({
                       <label className="block text-[11px] font-semibold text-teal-950 mb-1">
                         Disiapkan oleh (Bagian Administrasi)
                       </label>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mb-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 mb-2">
                         {[
                           { label: "Kosongkan (Tanda Tangan Manual)", value: "" },
                           {
@@ -2911,6 +3344,25 @@ export function EvidenceDocsTab({
                               <Plus className="w-3 h-3" />
                             )}
                             Masuk Semua SPJ ({a4PendingRows.length})
+                          </Button>
+                        )}
+                        {a4RecordedRows.length > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={Boolean(batchEvidenceProgress) || recordingId !== null || cancellingId !== null}
+                            onClick={handleBatchSaveActivePosEvidence}
+                            className="h-7 text-[11px] bg-emerald-700 hover:bg-emerald-800 text-white gap-1"
+                            title="Generate PDF bertanda tangan untuk semua lokasi bulan ini, simpan ke DB, lalu kirim ke Google Drive & Spreadsheet sekaligus"
+                          >
+                            {batchEvidenceProgress ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <CloudUpload className="w-3 h-3" />
+                            )}
+                            {batchEvidenceProgress
+                              ? `Mengirim ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
+                              : `Simpan & Kirim Semua ke Drive & Sheet (${a4RecordedRows.length})`}
                           </Button>
                         )}
                         {a4RecordedRows.length > 0 && (
@@ -3210,12 +3662,18 @@ export function EvidenceDocsTab({
                   const activeRePkgKey = getRoboticPackageKeyForRabCode(activeRabCode);
                   if (!activeRePkgKey) return null;
                   const preset = RE_PACKAGE_INVOICE_PRESETS[activeRePkgKey];
+                  const rawPkgInvNo = (currentDraft.invoiceNo || "").trim();
+                  const isLegacyB4Inv =
+                    activeRePkgKey === "B4_PELATIHAN" && rawPkgInvNo === "INV/RE/2026/XII/001";
                   const pkgInvNo =
-                    currentDraft.invoiceNo?.trim() &&
-                    !currentDraft.invoiceNo.includes("/SNT-W2/")
-                      ? currentDraft.invoiceNo
+                    rawPkgInvNo && !rawPkgInvNo.includes("/SNT-W2/") && !isLegacyB4Inv
+                      ? rawPkgInvNo
                       : preset.defaultNoInvoice;
-                  const pkgDate = currentDraft.tanggalDokumen || preset.defaultTanggal;
+                  const pkgDate =
+                    currentDraft.roboticInvoiceDate?.trim() ||
+                    (activeRePkgKey === "B4_PELATIHAN" || activeRePkgKey === "A2_MODUL"
+                      ? preset.defaultTanggal
+                      : currentDraft.tanggalDokumen || preset.defaultTanggal);
                   const pkgPpn = Number(currentDraft.ppnPct) || 0;
                   const isPkgActiveInBundle = currentDraft.useRoboticPackageInvoice !== false;
 
@@ -3229,14 +3687,21 @@ export function EvidenceDocsTab({
                             </span>
                             <span className="font-bold text-[#25407B]">
                               {preset.shortLabel} — {formatCurrency(preset.totalNominal)}
+                              {preset.pphAmount
+                                ? ` (Netto ${formatCurrency(preset.totalNominal - preset.pphAmount)} setelah ${preset.pphLabel || "PPh 23"} ${preset.pphPct || 2}%)`
+                                : ""}
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-700 mt-1">
-                            Format resmi Invoice PT Jully Tjindrawan Robotik untuk paket{" "}
+                            Format resmi Invoice PT Jully Tjindrawan Robotik untuk{" "}
                             <strong>{preset.rabDisplayRange}</strong> ({preset.title})
-                            {preset.competitionTable
-                              ? " lengkap dengan tabel 5 rincian kompetisi SNT Wilayah 2."
-                              : "."}
+                            {preset.certificationTable
+                              ? " lengkap dengan tabel Rincian Sertifikasi Master Trainer STEM.org (6 fasilitator) serta tanda tangan Disiapkan oleh & Disetujui oleh."
+                              : preset.competitionTable
+                                ? " lengkap dengan tabel 5 rincian kompetisi SNT Wilayah 2 serta tanda tangan Disiapkan oleh & Disetujui oleh."
+                                : preset.pphAmount
+                                  ? ` lengkap dengan potongan ${preset.pphLabel || "PPh Pasal 23"} (${preset.pphPct || 2}%) serta tanda tangan Disiapkan oleh & Disetujui oleh.`
+                                  : "."}
                           </p>
                         </div>
                         <Button
@@ -3247,10 +3712,14 @@ export function EvidenceDocsTab({
                               profile,
                               noInvoice: pkgInvNo,
                               tanggal: pkgDate,
+                              jatuhTempo: currentDraft.jatuhTempo || preset.defaultJatuhTempo,
                               ditagihkanKepada:
                                 currentDraft.ditagihkanKepada || "Yayasan Maleo Talenta Cendekia",
                               alamatTagihan: currentDraft.alamatTagihan,
                               ppnPct: pkgPpn,
+                              pphLabel: preset.pphLabel,
+                              pphPct: preset.pphPct,
+                              pphAmount: preset.pphAmount,
                               bankName: currentDraft.bankName || "BCA",
                               bankAccount:
                                 currentDraft.bankAccount && currentDraft.bankAccount !== "7040680009"
@@ -3266,6 +3735,10 @@ export function EvidenceDocsTab({
                                 currentDraft.signerTitle && currentDraft.signerTitle !== "Direktur"
                                   ? currentDraft.signerTitle
                                   : "CEO, PT Jully Tjindrawan Robotik",
+                              includeApprovalBlock: true,
+                              disiapkanOleh:
+                                currentDraft.slipDisiapkanOleh || profile.bagianAdministrasi,
+                              disetujuiOleh: profile.ketuaYayasanMaleo,
                               includeSignatures: currentDraft.includeSignatures !== false,
                             });
                             openHtmlWindow(html);
@@ -3305,7 +3778,7 @@ export function EvidenceDocsTab({
                             onChange={(e) =>
                               updateCurrentDraft((p) => ({
                                 ...p,
-                                tanggalDokumen: e.target.value,
+                                roboticInvoiceDate: e.target.value,
                               }))
                             }
                             className="h-8 text-xs bg-white"
@@ -3339,14 +3812,13 @@ export function EvidenceDocsTab({
                             updateCurrentDraft((p) => ({
                               ...p,
                               useRoboticPackageInvoice: e.target.checked,
-                              kopSurat: e.target.checked ? "robotic" : p.kopSurat,
                             }))
                           }
                           className="accent-[#25407B]"
                         />
                         <span>
                           Otomatis gunakan format <strong>{preset.shortLabel}</strong> saat mencetak
-                          paket dokumen (Kop Robotic Explorer)
+                          atau simpan bukti dokumen (tetap menyertakan Disiapkan oleh &amp; Disetujui oleh)
                         </span>
                       </label>
                     </div>
@@ -3548,53 +4020,52 @@ export function EvidenceDocsTab({
                   </div>
                 )}
 
-                {/* Selector Per Fasilitator khusus Pos B.3a (Transport Pindah Fasilitator) */}
-                {activeRabCode === "3a" && (() => {
-                  const fasilMap = new Map<string, { name: string; count: number }>();
-                  for (const it of currentDraft.items) {
-                    const name = (it.penerima || "").trim();
-                    if (!name) continue;
-                    const key = name.toLowerCase();
-                    const prev = fasilMap.get(key);
-                    if (prev) prev.count += 1;
-                    else fasilMap.set(key, { name, count: 1 });
-                  }
-                  const fasilEntries = Array.from(fasilMap.values());
-                  if (fasilEntries.length === 0) return null;
+                {/* Selector Per Lokasi SNT khusus Pos B.3a (Transport Pindah Fasil) & Perjalanan Dinas Korwil (B.2a/B.2b/B.2c) */}
+                {isSntLocationGroupedPos(activeRabCode) && (() => {
+                  const locGroups = groupEvidenceItemsBySntLocation(currentDraft.items);
+                  if (locGroups.length === 0) return null;
                   return (
                     <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-2.5 text-xs">
                       <div>
-                        <div className="font-bold text-indigo-950">
-                          Cetak Per Fasilitator — Transport Pindah Fasilitator (Pos B.3a)
+                        <div className="font-bold text-indigo-950 flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-indigo-700" />
+                          Pengelompokan Per Lokasi SNT — {activeMeta.shortTitle} (Pos {activeMeta.displayCode})
                         </div>
-                        <p className="text-[11px] text-indigo-800/80">
-                          Tanda Terima &amp; Kwitansi otomatis dipisah per fasilitator beserta TTD digital masing-masing (seperti Bantuan Sewa Rumah). Pilih satu fasilitator bila ingin menyaring atau mencetak khusus 1 orang.
+                        <p className="text-[11px] text-indigo-800/80 mt-0.5">
+                          Pelaporan di BKU dikelompokkan berdasarkan lokasi SNT. Tabel rincian, Tanda Terima, Kwitansi, dan kirim Google Drive/Sheet otomatis dikelompokkan per lokasi SNT. Pilih satu lokasi bila ingin menyaring atau mencetak khusus 1 lokasi SNT.
                         </p>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setPindahFasilFilter("SPLIT_ALL_FASIL")}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
-                            pindahFasilFilter === "SPLIT_ALL_FASIL"
+                          onClick={() => setTravelLocationFilter("SPLIT_ALL_LOCATIONS")}
+                          className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                            travelLocationFilter === "SPLIT_ALL_LOCATIONS"
                               ? "bg-indigo-700 text-white border-indigo-800"
                               : "bg-white text-slate-700 border-indigo-200 hover:bg-indigo-100"
                           }`}
                         >
-                          Semua Fasilitator ({fasilEntries.length} Fasil · Pisah Per Fasil)
+                          Semua Lokasi SNT ({locGroups.length} Lokasi · Pisah Per Lokasi)
                         </button>
-                        {fasilEntries.map((fe) => (
+                        {locGroups.map((lg) => (
                           <button
-                            key={fe.name}
+                            key={lg.locationId}
                             type="button"
-                            onClick={() => setPindahFasilFilter(fe.name)}
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
-                              pindahFasilFilter.toLowerCase() === fe.name.toLowerCase()
+                            onClick={() => setTravelLocationFilter(lg.locationId)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors text-left ${
+                              travelLocationFilter === lg.locationId
                                 ? "bg-slate-900 text-white border-slate-900"
                                 : "bg-white text-slate-700 border-slate-200 hover:bg-indigo-50"
                             }`}
                           >
-                            {fe.name} ({fe.count})
+                            <span>{lg.locationLabel}</span>
+                            <span
+                              className={`block text-[10px] font-normal ${
+                                travelLocationFilter === lg.locationId ? "text-indigo-200" : "text-slate-500"
+                              }`}
+                            >
+                              {lg.items.length} baris · {formatCurrency(lg.totalNominal)}
+                            </span>
                           </button>
                         ))}
                       </div>
@@ -4545,19 +5016,17 @@ export function EvidenceDocsTab({
                   const isSingleSewaLoc =
                     activeRabCode === "3b" &&
                     SNT_WILAYAH_2_LOCATIONS.some((l) => l.id === sewaLocationFilter);
-                  const isSinglePindahFasil =
-                    activeRabCode === "3a" && pindahFasilFilter !== "SPLIT_ALL_FASIL";
+                  const isTravelLocGrouped = isSntLocationGroupedPos(activeRabCode);
+                  const isSingleTravelLoc =
+                    isTravelLocGrouped && travelLocationFilter !== "SPLIT_ALL_LOCATIONS";
                   const visibleIndexedItems = currentDraft.items
                     .map((it, origIdx) => ({ it, origIdx }))
                     .filter(({ it }) => {
                       if (isSingleSewaLoc) {
                         return matchWilayah2LocationId(it.lokasi) === sewaLocationFilter;
                       }
-                      if (isSinglePindahFasil) {
-                        return (
-                          (it.penerima || "").trim().toLowerCase() ===
-                          pindahFasilFilter.trim().toLowerCase()
-                        );
+                      if (isSingleTravelLoc) {
+                        return resolveEvidenceItemLocation(it).id === travelLocationFilter;
                       }
                       return true;
                     });
@@ -4581,71 +5050,576 @@ export function EvidenceDocsTab({
                     new Set(genericRecordedRows.flatMap((x) => x.rec.expenseIds))
                   );
                   const genericRecordedLocalKeys = genericRecordedRows.map((x) => x.rec.localKey);
+
+                  // Pengelompokan: Pos B.3a per Lokasi SNT; Perjalanan Dinas Korwil (B.2a/B.2b/B.2c) per Tanggal Pelaksanaan sesuai BKU
+                  const isPerjadinByDate = isPerjadinKorwilPos(activeRabCode);
+                  const indexedTravelLocationGroups = isTravelLocGrouped
+                    ? (isPerjadinByDate
+                        ? groupPerjadinItemsByExecutionDate(
+                            visibleIndexedItems.map(({ it, origIdx }) => ({ ...it, __origIdx: origIdx }))
+                          )
+                        : groupEvidenceItemsBySntLocation(
+                            visibleIndexedItems.map(({ it, origIdx }) => ({ ...it, __origIdx: origIdx }))
+                          )
+                      ).map((grp) => {
+                        const rawGroup: SntLocationItemGroup<EvidenceLineItem> = {
+                          ...grp,
+                          items: grp.items.map((x) => {
+                            const { __origIdx: _omit, ...rest } = x;
+                            void _omit;
+                            return rest;
+                          }),
+                        };
+                        const locRec = checkLocationGroupRecorded(activeRabCode, rawGroup);
+                        const groupRecipient = resolveSntLocationGroupRecipient({
+                          rabCode: activeRabCode,
+                          group: rawGroup,
+                          fasilitators,
+                          fallbackName:
+                            activeRabCode === "3a"
+                              ? ""
+                              : currentDraft.slipNamaPenerima || DEFAULT_SNT_KORWIL_PROFILE.nama,
+                        });
+                        return {
+                          ...grp,
+                          rawGroup,
+                          locRec,
+                          groupRecipient,
+                        };
+                      })
+                    : [];
+                  const recordedTravelLocGroups = indexedTravelLocationGroups.filter(
+                    (g) => g.locRec.expenseIds.length > 0
+                  );
+                  const pendingTravelLocGroups = indexedTravelLocationGroups.filter(
+                    (g) => !g.locRec.isRecorded && g.totalNominal > 0
+                  );
+                  const allTravelRecordedIds = Array.from(
+                    new Set([
+                      ...genericRecordedIds,
+                      ...indexedTravelLocationGroups.flatMap((g) => g.locRec.expenseIds),
+                    ])
+                  );
+                  const allTravelRecordedLocalKeys = Array.from(
+                    new Set([
+                      ...genericRecordedLocalKeys,
+                      ...indexedTravelLocationGroups.map((g) => g.locRec.localKey),
+                    ])
+                  );
+                  const activeSingleTravelLocLabel = isSingleTravelLoc
+                    ? indexedTravelLocationGroups[0]?.locationLabel ||
+                      SNT_WILAYAH_2_LOCATIONS.find((l) => l.id === travelLocationFilter)?.label ||
+                      travelLocationFilter
+                    : "";
+
+                  const renderItemRow = (it: EvidenceLineItem, origIdx: number) => {
+                    const patchItem = (patch: Partial<EvidenceLineItem>) => {
+                      updateCurrentDraft((p) => {
+                        const next = [...p.items];
+                        const merged = { ...it, ...patch };
+                        if (patch.volume !== undefined || patch.hargaSatuan !== undefined) {
+                          merged.nominal = Math.round(
+                            (Number(merged.volume) || 0) * (Number(merged.hargaSatuan) || 0)
+                          );
+                        }
+                        next[origIdx] = merged;
+                        return { ...p, items: next };
+                      });
+                    };
+                    const lineDesc = it.uraian || activeMeta.shortTitle;
+                    const lineRec = checkGenericLineRecorded(
+                      activeRabCode,
+                      it.id,
+                      lineDesc,
+                      it.nominal,
+                      it.lokasi
+                    );
+
+                    return (
+                      <tr key={it.id || origIdx} className={lineRec.isRecorded ? "bg-emerald-50/30" : ""}>
+                        <td className="py-1.5 px-2 space-y-1">
+                          <input
+                            type="date"
+                            value={it.tanggal}
+                            onChange={(e) => patchItem({ tanggal: e.target.value })}
+                            className="w-32 border rounded px-1.5 py-1 text-[11px]"
+                          />
+                          <input
+                            type="text"
+                            value={it.lokasi}
+                            onChange={(e) => patchItem({ lokasi: e.target.value })}
+                            placeholder="Lokasi SNT..."
+                            className="w-32 block border rounded px-1.5 py-0.5 text-[11px]"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 space-y-1">
+                          <input
+                            type="text"
+                            value={it.uraian}
+                            onChange={(e) => patchItem({ uraian: e.target.value })}
+                            placeholder="Uraian kegiatan / pembayaran..."
+                            className="w-full min-w-[180px] border rounded px-1.5 py-1 text-xs"
+                          />
+                          {(["6a", "6b", "3a", "3b", "7a"].includes(activeRabCode) && fasilitators.length > 0) ? (
+                            (() => {
+                              const rowLocId =
+                                matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
+                              const localFasils = fasilitators.filter(
+                                (f) => rowLocId && matchWilayah2LocationId(f.lokasiSNT) === rowLocId
+                              );
+                              const otherFasils = fasilitators.filter(
+                                (f) => !rowLocId || matchWilayah2LocationId(f.lokasiSNT) !== rowLocId
+                              );
+                              const isMatchedFasil = fasilitators.some(
+                                (f) => f.namaLengkap === it.penerima
+                              );
+                              const selectVal =
+                                !it.penerima?.trim()
+                                  ? ""
+                                  : isMatchedFasil
+                                    ? it.penerima
+                                    : "__MANUAL__";
+                              const syncRecipientInUraian = (rawUraian: string, nextRec: string) => {
+                                const base = String(rawUraian || "")
+                                  .replace(/\s*(?:—|-|\|)\s*a\.?n\.?\s+[^(\n]+$/i, "")
+                                  .trim();
+                                return nextRec.trim()
+                                  ? formatBkuAlignedUraian(base, nextRec.trim())
+                                  : base;
+                              };
+                              return (
+                                <div className="space-y-1">
+                                  <select
+                                    value={selectVal}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      if (val === "__MANUAL__") {
+                                        if (isMatchedFasil || !it.penerima?.trim()) {
+                                          patchItem({ penerima: " " });
+                                        }
+                                        return;
+                                      }
+                                      const patch: Partial<EvidenceLineItem> = { penerima: val };
+                                      if (activeRabCode === "6a" || activeRabCode === "6b") {
+                                        patch.uraian = syncRecipientInUraian(it.uraian, val);
+                                      }
+                                      patchItem(patch);
+                                      if (val && currentDraft.recipientMode === "BLANK") {
+                                        updateCurrentDraft((p) => ({ ...p, recipientMode: "MANUAL" }));
+                                      }
+                                    }}
+                                    className="w-full h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-800"
+                                  >
+                                    <option value="">— Pilih Fasilitator / Penerima —</option>
+                                    {localFasils.length > 0 && (
+                                      <optgroup label={`Fasilitator ${it.lokasi || "Lokasi Ini"}`}>
+                                        {localFasils.map((f) => (
+                                          <option key={f.id} value={f.namaLengkap}>
+                                            {f.namaLengkap}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {otherFasils.length > 0 && (
+                                      <optgroup label="Fasilitator Lokasi Lainnya">
+                                        {otherFasils.map((f) => (
+                                          <option key={f.id} value={f.namaLengkap}>
+                                            {f.namaLengkap} ({f.lokasiSNT || "SNT"})
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    <option value="__MANUAL__">Ketik Manual / Nama Lain...</option>
+                                  </select>
+                                  {selectVal === "__MANUAL__" && (
+                                    <input
+                                      type="text"
+                                      value={it.penerima.trim() === "" ? "" : it.penerima}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.value;
+                                        const patch: Partial<EvidenceLineItem> = { penerima: nextVal };
+                                        if (activeRabCode === "6a" || activeRabCode === "6b") {
+                                          patch.uraian = syncRecipientInUraian(it.uraian, nextVal);
+                                        }
+                                        patchItem(patch);
+                                      }}
+                                      placeholder="Ketik nama penerima manual..."
+                                      className="w-full border border-indigo-200 rounded px-1.5 py-0.5 text-[11px] text-slate-700 bg-indigo-50/30"
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })()
+                          ) : (
+                            <input
+                              type="text"
+                              value={it.penerima}
+                              onChange={(e) => patchItem({ penerima: e.target.value })}
+                              placeholder={
+                                currentDraft.recipientMode === "BLANK"
+                                  ? "(Mode Blanko: akan dicetak garis kosong)"
+                                  : "Nama penerima..."
+                              }
+                              className="w-full border rounded px-1.5 py-0.5 text-[11px] text-slate-600"
+                            />
+                          )}
+                          {it.receiptUrls && it.receiptUrls.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {normalizeReceiptUrlList(it.receiptUrls).map((url, rIdx) => {
+                                const isPdf = url.toLowerCase().split("?")[0].endsWith(".pdf");
+                                return (
+                                  <a
+                                    key={url}
+                                    href={url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10px] font-semibold text-amber-900"
+                                  >
+                                    <Paperclip className="w-2.5 h-2.5" />
+                                    Receipt {rIdx + 1} ({isPdf ? "PDF" : "Foto"})
+                                  </a>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-1 text-center space-y-1">
+                          <div className="flex items-center gap-1 justify-center">
+                            <input
+                              type="number"
+                              step="0.5"
+                              value={it.volume}
+                              onChange={(e) => patchItem({ volume: Number(e.target.value) || 0 })}
+                              className="w-12 border rounded px-1 py-0.5 text-center text-[11px]"
+                            />
+                            <input
+                              type="text"
+                              value={it.satuan}
+                              onChange={(e) => patchItem({ satuan: e.target.value })}
+                              className="w-14 border rounded px-1 py-0.5 text-center text-[11px]"
+                            />
+                          </div>
+                          <input
+                            type="number"
+                            value={it.hargaSatuan}
+                            onChange={(e) => patchItem({ hargaSatuan: Number(e.target.value) || 0 })}
+                            className="w-24 border rounded px-1.5 py-0.5 text-right text-[11px]"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-semibold whitespace-nowrap">
+                          {formatCurrency(it.nominal)}
+                        </td>
+                        <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                          <div className="flex items-center justify-center gap-1">
+                            {lineRec.isRecorded ? (
+                              lineRec.coveredByFullPosSpj ? (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
+                                  title={`Pos ${activeMeta.displayCode} sudah tercatat SPJ 100% di DB. Klik Tarik Pelaporan DB atau Batal Semua SPJ untuk mengelola rinciannya.`}
+                                >
+                                  <CheckCircle2 className="w-3 h-3 shrink-0" /> SPJ 100%
+                                </span>
+                              ) : (
+                              <>
+                                <div className="flex flex-col items-center">
+                                  <span
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
+                                    title={`Sudah tercatat pada ${activeMeta.displayCode} (PELAPORAN)${lineRec.recordedDate ? ` · Tgl: ${formatShortDateId(lineRec.recordedDate)}` : ""}${lineRec.noKwitansi ? ` · ${lineRec.noKwitansi}` : ""}`}
+                                  >
+                                    <CheckCircle2 className="w-3 h-3 shrink-0" /> Masuk SPJ
+                                  </span>
+                                  {lineRec.recordedDate && (
+                                    <span
+                                      className={`text-[9px] mt-0.5 ${
+                                        lineRec.recordedDate !== it.tanggal
+                                          ? "text-amber-700 font-semibold"
+                                          : "text-slate-500"
+                                      }`}
+                                      title={
+                                        lineRec.recordedDate !== it.tanggal
+                                          ? "Tanggal di SPJ berbeda dengan tanggal baris di editor. Klik Batal lalu + SPJ untuk memperbarui."
+                                          : "Tanggal tercatat pada SPJ"
+                                      }
+                                    >
+                                      Tgl: {formatShortDateId(lineRec.recordedDate)}
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={cancellingId !== null || lineRec.expenseIds.length === 0}
+                                  onClick={() =>
+                                    handleCancelSpjEntries(
+                                      `gen-${it.id}`,
+                                      lineRec.expenseIds,
+                                      [lineRec.localKey],
+                                      `"${lineDesc}" (${activeMeta.displayCode})`
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold disabled:opacity-40"
+                                  title="Batalkan status Masuk SPJ agar bisa ubah tanggal atau nominal lalu catat ulang"
+                                >
+                                  {cancellingId === `gen-${it.id}` ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <X className="w-3 h-3" />
+                                  )}
+                                  Batal
+                                </button>
+                              </>
+                              )
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={recordingId === it.id || it.nominal <= 0}
+                                onClick={() =>
+                                  handleRecordLineToRab(
+                                    it.id,
+                                    activeRabCode,
+                                    it.tanggal,
+                                    lineDesc,
+                                    it.nominal,
+                                    { localRecordKey: lineRec.localKey }
+                                  )
+                                }
+                                className="px-1.5 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-semibold disabled:opacity-40"
+                                title={`Catat baris ini ke Pelaporan ${activeMeta.displayCode}`}
+                              >
+                                {recordingId === it.id ? "..." : "+ SPJ"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handlePrintSingleGenericRow(it)}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[10px] font-semibold"
+                              title="Cetak PDF satuan untuk baris ini (nama file = deskripsi BKU)"
+                            >
+                              <Printer className="w-3 h-3" />
+                            </button>
+                            {lineRec.expenseIds.length > 0 && !isTravelLocGrouped && (
+                              <button
+                                type="button"
+                                disabled={savingRowPdfId === `gen-${it.id}` || Boolean(batchEvidenceProgress)}
+                                onClick={() => handleSaveSingleGenericRowEvidence(it, true)}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-semibold disabled:opacity-50"
+                                title="Unduh PDF bertanda tangan (nama file = deskripsi BKU) & simpan otomatis sebagai bukti pendukung di DB"
+                              >
+                                {savingRowPdfId === `gen-${it.id}` ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Save className="w-3 h-3" />
+                                )}
+                                Bukti
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCurrentDraft((p) => ({
+                                  ...p,
+                                  items: p.items.filter((_, i) => i !== origIdx),
+                                }))
+                              }
+                              className="p-1 text-rose-500 hover:bg-rose-50 rounded"
+                              title="Hapus baris"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  };
+
                   return (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-800">
                       Rincian Item {activeMeta.displayCode}
-                      {isSingleSewaLoc ? ` — ${activeSewaDraft.lokasiSnt}` : ""} ({visibleIndexedItems.length} baris)
+                      {isSingleSewaLoc ? ` — ${activeSewaDraft.lokasiSnt}` : ""}
+                      {isSingleTravelLoc ? ` — ${activeSingleTravelLocLabel}` : ""}{" "}
+                      {isTravelLocGrouped
+                        ? isPerjadinByDate
+                          ? `(${indexedTravelLocationGroups.length} Tanggal Pelaksanaan BKU · ${visibleIndexedItems.length} baris)`
+                          : `(${indexedTravelLocationGroups.length} Lokasi SNT · ${visibleIndexedItems.length} baris)`
+                        : `(${visibleIndexedItems.length} baris)`}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {genericPendingRows.length > 0 && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={recordingId !== null || cancellingId !== null}
-                          onClick={() =>
-                            handleBulkRecordSpj(
-                              `bulk-rec-gen-${activeRabCode}`,
-                              activeRabCode,
-                              genericPendingRows.map(({ it, desc, rec }) => ({
-                                localRecordKey: rec.localKey,
-                                date: it.tanggal || currentDraft.tanggalDokumen,
-                                description: formatBkuAlignedUraian(desc, it.penerima),
-                                amount: Number(it.nominal) || 0,
-                              })),
-                              `${genericPendingRows.length} baris Pos ${activeMeta.displayCode}`
-                            )
-                          }
-                          className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-7 gap-1"
-                        >
-                          {recordingId === `bulk-rec-gen-${activeRabCode}` ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Plus className="w-3 h-3" />
+                      {isTravelLocGrouped ? (
+                        <>
+                          {pendingTravelLocGroups.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={recordingId !== null || cancellingId !== null}
+                              onClick={() =>
+                                handleBulkRecordSpj(
+                                  `bulk-rec-loc-${activeRabCode}`,
+                                  activeRabCode,
+                                  pendingTravelLocGroups.map((g) => ({
+                                    localRecordKey: g.locRec.localKey,
+                                    date: g.latestDate || currentDraft.tanggalDokumen,
+                                    description: formatBkuAlignedUraian(
+                                      buildSntLocationGroupTitle(activeRabCode, g.locationLabel),
+                                      g.groupRecipient
+                                    ),
+                                    amount: g.totalNominal,
+                                    dedupeTokens: [g.locationLabel],
+                                  })),
+                                  `${pendingTravelLocGroups.length} Lokasi SNT Pos ${activeMeta.displayCode}`
+                                )
+                              }
+                              className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-7 gap-1"
+                            >
+                              {recordingId === `bulk-rec-loc-${activeRabCode}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Plus className="w-3 h-3" />
+                              )}
+                              Masuk Semua SPJ Per Lokasi ({pendingTravelLocGroups.length} Lokasi)
+                            </Button>
                           )}
-                          Masuk Semua SPJ ({genericPendingRows.length})
-                        </Button>
-                      )}
-                      {genericRecordedRows.length > 0 && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={cancellingId !== null || recordingId !== null || genericRecordedIds.length === 0}
-                          onClick={() =>
-                            handleCancelSpjEntries(
-                              `bulk-gen-${activeRabCode}`,
-                              genericRecordedIds,
-                              genericRecordedLocalKeys,
-                              `semua ${genericRecordedRows.length} baris Pos ${activeMeta.displayCode}`
-                            )
-                          }
-                          className="bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 text-xs h-7 gap-1"
-                        >
-                          {cancellingId === `bulk-gen-${activeRabCode}` ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <RotateCcw className="w-3 h-3" />
+                          {recordedTravelLocGroups.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={Boolean(batchEvidenceProgress) || recordingId !== null || cancellingId !== null}
+                              onClick={handleBatchSaveActivePosEvidence}
+                              className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs h-7 gap-1"
+                              title={
+                                isPerjadinByDate
+                                  ? "Generate 1 PDF bertanda tangan per Tanggal Pelaksanaan sesuai BKU, simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
+                                  : "Generate 1 PDF gabungan bertanda tangan per Lokasi SNT (Tanda Terima, Kwitansi & Lampiran Receipt), simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
+                              }
+                            >
+                              {batchEvidenceProgress ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <CloudUpload className="w-3 h-3" />
+                              )}
+                              {batchEvidenceProgress
+                                ? `Mengirim ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
+                                : isPerjadinByDate
+                                  ? `Simpan & Kirim Semua ke Drive & Sheet (${recordedTravelLocGroups.length} Tgl BKU)`
+                                  : `Simpan & Kirim Semua ke Drive & Sheet (${recordedTravelLocGroups.length} Lokasi)`}
+                            </Button>
                           )}
-                          Batal Semua SPJ ({genericRecordedIds.length || genericRecordedRows.length})
-                        </Button>
+                          {allTravelRecordedIds.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={cancellingId !== null || recordingId !== null}
+                              onClick={() =>
+                                handleCancelSpjEntries(
+                                  `bulk-gen-${activeRabCode}`,
+                                  allTravelRecordedIds,
+                                  allTravelRecordedLocalKeys,
+                                  `semua ${allTravelRecordedIds.length} entri SPJ Pos ${activeMeta.displayCode}`
+                                )
+                              }
+                              className="bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 text-xs h-7 gap-1"
+                            >
+                              {cancellingId === `bulk-gen-${activeRabCode}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="w-3 h-3" />
+                              )}
+                              Batal Semua SPJ ({allTravelRecordedIds.length})
+                            </Button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {genericPendingRows.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={recordingId !== null || cancellingId !== null}
+                              onClick={() =>
+                                handleBulkRecordSpj(
+                                  `bulk-rec-gen-${activeRabCode}`,
+                                  activeRabCode,
+                                  genericPendingRows.map(({ it, desc, rec }) => ({
+                                    localRecordKey: rec.localKey,
+                                    date: it.tanggal || currentDraft.tanggalDokumen,
+                                    description: formatBkuAlignedUraian(desc, it.penerima),
+                                    amount: Number(it.nominal) || 0,
+                                  })),
+                                  `${genericPendingRows.length} baris Pos ${activeMeta.displayCode}`
+                                )
+                              }
+                              className="bg-blue-600 hover:bg-blue-700 text-white text-xs h-7 gap-1"
+                            >
+                              {recordingId === `bulk-rec-gen-${activeRabCode}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Plus className="w-3 h-3" />
+                              )}
+                              Masuk Semua SPJ ({genericPendingRows.length})
+                            </Button>
+                          )}
+                          {genericRecordedRows.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={Boolean(batchEvidenceProgress) || recordingId !== null || cancellingId !== null}
+                              onClick={handleBatchSaveActivePosEvidence}
+                              className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs h-7 gap-1"
+                              title="Generate PDF bertanda tangan untuk semua baris SPJ di pos ini, simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
+                            >
+                              {batchEvidenceProgress ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <CloudUpload className="w-3 h-3" />
+                              )}
+                              {batchEvidenceProgress
+                                ? `Mengirim ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
+                                : `Simpan & Kirim Semua ke Drive & Sheet (${genericRecordedRows.length})`}
+                            </Button>
+                          )}
+                          {genericRecordedRows.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={cancellingId !== null || recordingId !== null || genericRecordedIds.length === 0}
+                              onClick={() =>
+                                handleCancelSpjEntries(
+                                  `bulk-gen-${activeRabCode}`,
+                                  genericRecordedIds,
+                                  genericRecordedLocalKeys,
+                                  `semua ${genericRecordedRows.length} baris Pos ${activeMeta.displayCode}`
+                                )
+                              }
+                              className="bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 text-xs h-7 gap-1"
+                            >
+                              {cancellingId === `bulk-gen-${activeRabCode}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="w-3 h-3" />
+                              )}
+                              Batal Semua SPJ ({genericRecordedIds.length || genericRecordedRows.length})
+                            </Button>
+                          )}
+                        </>
                       )}
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() =>
+                        onClick={() => {
+                          const defaultLoc = isSingleSewaLoc
+                            ? activeSewaDraft.lokasiSnt
+                            : isSingleTravelLoc
+                              ? activeSingleTravelLocLabel
+                              : "Wilayah 2";
+                          const defaultPenerima = isSingleSewaLoc
+                            ? activeSewaDraft.namaPemilik || ""
+                            : isSingleTravelLoc && activeRabCode === "3a"
+                              ? pickPrimaryWilayah2Facilitator(fasilitators, travelLocationFilter)
+                                  ?.namaLengkap || ""
+                              : currentDraft.slipNamaPenerima || "";
                           updateCurrentDraft((p) => ({
                             ...p,
                             items: [
@@ -4653,19 +5627,17 @@ export function EvidenceDocsTab({
                               {
                                 id: `line-${Date.now()}`,
                                 tanggal: p.tanggalDokumen,
-                                lokasi: isSingleSewaLoc ? activeSewaDraft.lokasiSnt : "Wilayah 2",
+                                lokasi: defaultLoc,
                                 uraian: "",
-                                penerima: isSingleSewaLoc
-                                  ? activeSewaDraft.namaPemilik || ""
-                                  : p.slipNamaPenerima || "",
+                                penerima: defaultPenerima,
                                 volume: 1,
-                                satuan: "bulan",
+                                satuan: isTravelLocGrouped ? "transaksi" : "bulan",
                                 hargaSatuan: activeRabCode === "3b" ? 2000000 : 0,
                                 nominal: activeRabCode === "3b" ? 2000000 : 0,
                               },
                             ],
-                          }))
-                        }
+                          }));
+                        }}
                         className="bg-white text-xs h-7 gap-1"
                       >
                         <Plus className="w-3.5 h-3.5" /> Tambah Baris
@@ -4685,324 +5657,157 @@ export function EvidenceDocsTab({
                         </tr>
                       </thead>
                       <tbody className="divide-y bg-white">
-                        {visibleIndexedItems.map(({ it, origIdx }) => {
-                          const patchItem = (patch: Partial<EvidenceLineItem>) => {
-                            updateCurrentDraft((p) => {
-                              const next = [...p.items];
-                              const merged = { ...it, ...patch };
-                              if (patch.volume !== undefined || patch.hargaSatuan !== undefined) {
-                                merged.nominal = Math.round(
-                                  (Number(merged.volume) || 0) * (Number(merged.hargaSatuan) || 0)
-                                );
-                              }
-                              next[origIdx] = merged;
-                              return { ...p, items: next };
-                            });
-                          };
-                          const lineDesc = it.uraian || activeMeta.shortTitle;
-                          const lineRec = checkGenericLineRecorded(activeRabCode, it.id, lineDesc, it.nominal);
-
-                          return (
-                            <tr key={it.id || origIdx} className={lineRec.isRecorded ? "bg-emerald-50/30" : ""}>
-                              <td className="py-1.5 px-2 space-y-1">
-                                <input
-                                  type="date"
-                                  value={it.tanggal}
-                                  onChange={(e) => patchItem({ tanggal: e.target.value })}
-                                  className="w-32 border rounded px-1.5 py-1 text-[11px]"
-                                />
-                                <input
-                                  type="text"
-                                  value={it.lokasi}
-                                  onChange={(e) => patchItem({ lokasi: e.target.value })}
-                                  placeholder="Lokasi SNT..."
-                                  className="w-32 block border rounded px-1.5 py-0.5 text-[11px]"
-                                />
-                              </td>
-                              <td className="py-1.5 px-2 space-y-1">
-                                <input
-                                  type="text"
-                                  value={it.uraian}
-                                  onChange={(e) => patchItem({ uraian: e.target.value })}
-                                  placeholder="Uraian kegiatan / pembayaran..."
-                                  className="w-full min-w-[180px] border rounded px-1.5 py-1 text-xs"
-                                />
-                                {(["6a", "6b", "3a", "3b", "7a"].includes(activeRabCode) && fasilitators.length > 0) ? (
-                                  (() => {
-                                    const rowLocId =
-                                      matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
-                                    const localFasils = fasilitators.filter(
-                                      (f) => rowLocId && matchWilayah2LocationId(f.lokasiSNT) === rowLocId
-                                    );
-                                    const otherFasils = fasilitators.filter(
-                                      (f) => !rowLocId || matchWilayah2LocationId(f.lokasiSNT) !== rowLocId
-                                    );
-                                    const isMatchedFasil = fasilitators.some(
-                                      (f) => f.namaLengkap === it.penerima
-                                    );
-                                    const selectVal =
-                                      !it.penerima?.trim()
-                                        ? ""
-                                        : isMatchedFasil
-                                          ? it.penerima
-                                          : "__MANUAL__";
-                                    const syncRecipientInUraian = (rawUraian: string, nextRec: string) => {
-                                      const base = String(rawUraian || "")
-                                        .replace(/\s*(?:—|-|\|)\s*a\.?n\.?\s+[^(\n]+$/i, "")
-                                        .trim();
-                                      return nextRec.trim()
-                                        ? formatBkuAlignedUraian(base, nextRec.trim())
-                                        : base;
-                                    };
-                                    return (
-                                      <div className="space-y-1">
-                                        <select
-                                          value={selectVal}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            if (val === "__MANUAL__") {
-                                              if (isMatchedFasil || !it.penerima?.trim()) {
-                                                patchItem({ penerima: " " });
-                                              }
-                                              return;
-                                            }
-                                            const patch: Partial<EvidenceLineItem> = { penerima: val };
-                                            if (activeRabCode === "6a" || activeRabCode === "6b") {
-                                              patch.uraian = syncRecipientInUraian(it.uraian, val);
-                                            }
-                                            patchItem(patch);
-                                            if (val && currentDraft.recipientMode === "BLANK") {
-                                              updateCurrentDraft((p) => ({ ...p, recipientMode: "MANUAL" }));
-                                            }
-                                          }}
-                                          className="w-full h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-800"
-                                        >
-                                          <option value="">— Pilih Fasilitator / Penerima —</option>
-                                          {localFasils.length > 0 && (
-                                            <optgroup label={`Fasilitator ${it.lokasi || "Lokasi Ini"}`}>
-                                              {localFasils.map((f) => (
-                                                <option key={f.id} value={f.namaLengkap}>
-                                                  {f.namaLengkap}
-                                                </option>
-                                              ))}
-                                            </optgroup>
-                                          )}
-                                          {otherFasils.length > 0 && (
-                                            <optgroup label="Fasilitator Lokasi Lainnya">
-                                              {otherFasils.map((f) => (
-                                                <option key={f.id} value={f.namaLengkap}>
-                                                  {f.namaLengkap} ({f.lokasiSNT || "SNT"})
-                                                </option>
-                                              ))}
-                                            </optgroup>
-                                          )}
-                                          <option value="__MANUAL__">Ketik Manual / Nama Lain...</option>
-                                        </select>
-                                        {selectVal === "__MANUAL__" && (
-                                          <input
-                                            type="text"
-                                            value={it.penerima.trim() === "" ? "" : it.penerima}
-                                            onChange={(e) => {
-                                              const nextVal = e.target.value;
-                                              const patch: Partial<EvidenceLineItem> = { penerima: nextVal };
-                                              if (activeRabCode === "6a" || activeRabCode === "6b") {
-                                                patch.uraian = syncRecipientInUraian(it.uraian, nextVal);
-                                              }
-                                              patchItem(patch);
-                                            }}
-                                            placeholder="Ketik nama penerima manual..."
-                                            className="w-full border border-indigo-200 rounded px-1.5 py-0.5 text-[11px] text-slate-700 bg-indigo-50/30"
-                                          />
+                        {isTravelLocGrouped
+                          ? indexedTravelLocationGroups.map((grp) => {
+                              const grpUniqueKey = grp.groupKey || grp.locationId;
+                              const locSaveKey = `loc-${activeRabCode}-${grpUniqueKey}`;
+                              return (
+                                <React.Fragment key={grpUniqueKey}>
+                                  <tr className="bg-indigo-50/80 border-t-2 border-indigo-200">
+                                    <td colSpan={3} className="py-2 px-2.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {isPerjadinByDate && (grp.executionDate || grp.locRec.recordedDate) && (
+                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-700 text-white text-[10px] font-bold">
+                                            Tgl BKU: {formatShortDateId(grp.locRec.recordedDate || grp.executionDate || "")}
+                                          </span>
                                         )}
-                                      </div>
-                                    );
-                                  })()
-                                ) : (
-                                  <input
-                                    type="text"
-                                    value={it.penerima}
-                                    onChange={(e) => patchItem({ penerima: e.target.value })}
-                                    placeholder={
-                                      currentDraft.recipientMode === "BLANK"
-                                        ? "(Mode Blanko: akan dicetak garis kosong)"
-                                        : "Nama penerima..."
-                                    }
-                                    className="w-full border rounded px-1.5 py-0.5 text-[11px] text-slate-600"
-                                  />
-                                )}
-                                {it.receiptUrls && it.receiptUrls.length > 0 && (
-                                  <div className="flex flex-wrap gap-1 pt-0.5">
-                                    {normalizeReceiptUrlList(it.receiptUrls).map((url, rIdx) => {
-                                      const isPdf = url.toLowerCase().split("?")[0].endsWith(".pdf");
-                                      return (
-                                        <a
-                                          key={url}
-                                          href={url}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10px] font-semibold text-amber-900"
-                                        >
-                                          <Paperclip className="w-2.5 h-2.5" />
-                                          Receipt {rIdx + 1} ({isPdf ? "PDF" : "Foto"})
-                                        </a>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-1.5 px-1 text-center space-y-1">
-                                <div className="flex items-center gap-1 justify-center">
-                                  <input
-                                    type="number"
-                                    step="0.5"
-                                    value={it.volume}
-                                    onChange={(e) => patchItem({ volume: Number(e.target.value) || 0 })}
-                                    className="w-12 border rounded px-1 py-0.5 text-center text-[11px]"
-                                  />
-                                  <input
-                                    type="text"
-                                    value={it.satuan}
-                                    onChange={(e) => patchItem({ satuan: e.target.value })}
-                                    className="w-14 border rounded px-1 py-0.5 text-center text-[11px]"
-                                  />
-                                </div>
-                                <input
-                                  type="number"
-                                  value={it.hargaSatuan}
-                                  onChange={(e) => patchItem({ hargaSatuan: Number(e.target.value) || 0 })}
-                                  className="w-24 border rounded px-1.5 py-0.5 text-right text-[11px]"
-                                />
-                              </td>
-                              <td className="py-1.5 px-2 text-right font-semibold whitespace-nowrap">
-                                {formatCurrency(it.nominal)}
-                              </td>
-                              <td className="py-1.5 px-2 text-center whitespace-nowrap">
-                                <div className="flex items-center justify-center gap-1">
-                                  {lineRec.isRecorded ? (
-                                    lineRec.coveredByFullPosSpj ? (
-                                      <span
-                                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
-                                        title={`Pos ${activeMeta.displayCode} sudah tercatat SPJ 100% di DB. Klik Tarik Pelaporan DB atau Batal Semua SPJ untuk mengelola rinciannya.`}
-                                      >
-                                        <CheckCircle2 className="w-3 h-3 shrink-0" /> SPJ 100%
-                                      </span>
-                                    ) : (
-                                    <>
-                                      <div className="flex flex-col items-center">
-                                        <span
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-300"
-                                          title={`Sudah tercatat pada ${activeMeta.displayCode} (PELAPORAN)${lineRec.recordedDate ? ` · Tgl: ${formatShortDateId(lineRec.recordedDate)}` : ""}${lineRec.noKwitansi ? ` · ${lineRec.noKwitansi}` : ""}`}
-                                        >
-                                          <CheckCircle2 className="w-3 h-3 shrink-0" /> Masuk SPJ
+                                        <span className="inline-flex items-center gap-1 font-bold text-indigo-950 text-xs">
+                                          <MapPin className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                                          {grp.locationLabel}
                                         </span>
-                                        {lineRec.recordedDate && (
+                                        {isPerjadinByDate && grp.visitLabel && (
+                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 border border-indigo-200 text-[10px] font-semibold text-indigo-900">
+                                            {grp.visitLabel}
+                                          </span>
+                                        )}
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-[10px] font-semibold text-indigo-800">
+                                          {grp.items.length} baris
+                                        </span>
+                                        {grp.receiptCount > 0 && (
+                                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-900">
+                                            <Paperclip className="w-2.5 h-2.5" />
+                                            {grp.receiptCount} receipt
+                                          </span>
+                                        )}
+                                        {grp.groupRecipient && (
+                                          <span className="text-[10px] text-slate-600">
+                                            Penerima utama: <strong>{grp.groupRecipient}</strong>
+                                          </span>
+                                        )}
+                                        {grp.locRec.isRecorded && (
                                           <span
-                                            className={`text-[9px] mt-0.5 ${
-                                              lineRec.recordedDate !== it.tanggal
-                                                ? "text-amber-700 font-semibold"
-                                                : "text-slate-500"
-                                            }`}
+                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-300 text-[10px] font-bold text-emerald-800"
                                             title={
-                                              lineRec.recordedDate !== it.tanggal
-                                                ? "Tanggal di SPJ berbeda dengan tanggal baris di editor. Klik Batal lalu + SPJ untuk memperbarui."
-                                                : "Tanggal tercatat pada SPJ"
+                                              grp.locRec.bkuTotal > 0
+                                                ? `Terhubung ke ${grp.locRec.bkuMatchesCount} entri BKU PELAPORAN (${formatCurrency(grp.locRec.bkuTotal)})`
+                                                : `Terhubung ke ${grp.locRec.expenseIds.length} entri SPJ DB`
                                             }
                                           >
-                                            Tgl: {formatShortDateId(lineRec.recordedDate)}
+                                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                            SPJ BKU
+                                            {grp.locRec.bkuTotal > 0
+                                              ? ` (${formatCurrency(grp.locRec.bkuTotal)})`
+                                              : ""}
                                           </span>
                                         )}
                                       </div>
-                                      <button
-                                        type="button"
-                                        disabled={cancellingId !== null || lineRec.expenseIds.length === 0}
-                                        onClick={() =>
-                                          handleCancelSpjEntries(
-                                            `gen-${it.id}`,
-                                            lineRec.expenseIds,
-                                            [lineRec.localKey],
-                                            `"${lineDesc}" (${activeMeta.displayCode})`
-                                          )
-                                        }
-                                        className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold disabled:opacity-40"
-                                        title="Batalkan status Masuk SPJ agar bisa ubah tanggal atau nominal lalu catat ulang"
-                                      >
-                                        {cancellingId === `gen-${it.id}` ? (
-                                          <Loader2 className="w-3 h-3 animate-spin" />
-                                        ) : (
-                                          <X className="w-3 h-3" />
+                                    </td>
+                                    <td className="py-2 px-2 text-right font-bold text-indigo-950 whitespace-nowrap">
+                                      {formatCurrency(grp.totalNominal)}
+                                    </td>
+                                    <td className="py-2 px-2 text-center whitespace-nowrap">
+                                      <div className="flex items-center justify-center gap-1">
+                                        {!grp.locRec.isRecorded && (
+                                          <button
+                                            type="button"
+                                            disabled={recordingId === locSaveKey || grp.totalNominal <= 0}
+                                            onClick={() =>
+                                              handleRecordLineToRab(
+                                                locSaveKey,
+                                                activeRabCode,
+                                                grp.latestDate || currentDraft.tanggalDokumen,
+                                                formatBkuAlignedUraian(
+                                                  buildSntLocationGroupTitle(
+                                                    activeRabCode,
+                                                    grp.locationLabel
+                                                  ),
+                                                  grp.groupRecipient
+                                                ),
+                                                grp.totalNominal,
+                                                {
+                                                  dedupeTokens: [grp.locationLabel],
+                                                  localRecordKey: grp.locRec.localKey,
+                                                }
+                                              )
+                                            }
+                                            className="px-1.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold disabled:opacity-40"
+                                            title={`Catat gabungan lokasi ${grp.locationLabel} ke Pelaporan BKU ${activeMeta.displayCode}`}
+                                          >
+                                            {recordingId === locSaveKey ? "..." : "+ SPJ Lokasi"}
+                                          </button>
                                         )}
-                                        Batal
-                                      </button>
-                                    </>
-                                    )
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      disabled={recordingId === it.id || it.nominal <= 0}
-                                      onClick={() =>
-                                        handleRecordLineToRab(
-                                          it.id,
-                                          activeRabCode,
-                                          it.tanggal,
-                                          lineDesc,
-                                          it.nominal,
-                                          { localRecordKey: lineRec.localKey }
-                                        )
-                                      }
-                                      className="px-1.5 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-semibold disabled:opacity-40"
-                                      title={`Catat baris ini ke Pelaporan ${activeMeta.displayCode}`}
-                                    >
-                                      {recordingId === it.id ? "..." : "+ SPJ"}
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => handlePrintSingleGenericRow(it)}
-                                    className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[10px] font-semibold"
-                                    title="Cetak PDF satuan untuk baris ini (nama file = deskripsi BKU)"
-                                  >
-                                    <Printer className="w-3 h-3" />
-                                  </button>
-                                  {lineRec.expenseIds.length > 0 && (
-                                    <button
-                                      type="button"
-                                      disabled={savingRowPdfId === `gen-${it.id}` || Boolean(batchEvidenceProgress)}
-                                      onClick={() => handleSaveSingleGenericRowEvidence(it, true)}
-                                      className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-semibold disabled:opacity-50"
-                                      title="Unduh PDF bertanda tangan (nama file = deskripsi BKU) & simpan otomatis sebagai bukti pendukung di DB"
-                                    >
-                                      {savingRowPdfId === `gen-${it.id}` ? (
-                                        <Loader2 className="w-3 h-3 animate-spin" />
-                                      ) : (
-                                        <Save className="w-3 h-3" />
-                                      )}
-                                      Bukti
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateCurrentDraft((p) => ({
-                                        ...p,
-                                        items: p.items.filter((_, i) => i !== origIdx),
-                                      }))
-                                    }
-                                    className="p-1 text-rose-500 hover:bg-rose-50 rounded"
-                                    title="Hapus baris"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
+                                          <button
+                                            type="button"
+                                            onClick={() => handlePrintLocationGroup(grp.rawGroup)}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-300 text-[10px] font-semibold"
+                                            title={
+                                              isPerjadinByDate
+                                                ? `Cetak PDF pelaksanaan tanggal ${formatShortDateId(grp.executionDate || "")} (${grp.locationLabel})`
+                                                : `Cetak PDF gabungan 1 Lokasi SNT (${grp.locationLabel}): Tanda Terima, Kwitansi & Lampiran Receipt`
+                                            }
+                                          >
+                                            <Printer className="w-3 h-3" />
+                                            {isPerjadinByDate ? "Cetak Tgl" : "Cetak Lokasi"}
+                                          </button>
+                                          {grp.locRec.expenseIds.length > 0 && (
+                                            <button
+                                              type="button"
+                                              disabled={
+                                                savingRowPdfId === locSaveKey ||
+                                                Boolean(batchEvidenceProgress)
+                                              }
+                                              onClick={() =>
+                                                handleSaveLocationGroupEvidence(grp.rawGroup, true)
+                                              }
+                                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-semibold disabled:opacity-50"
+                                              title={
+                                                isPerjadinByDate
+                                                  ? `Unduh & simpan PDF bukti pelaksanaan tanggal ${formatShortDateId(grp.locRec.recordedDate || grp.executionDate || "")} (${grp.locationLabel}) ke DB, Google Drive & Sheet BKU`
+                                                  : `Unduh & simpan PDF bukti gabungan Lokasi SNT ${grp.locationLabel} ke DB, Google Drive & Sheet BKU`
+                                              }
+                                            >
+                                              {savingRowPdfId === locSaveKey ? (
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                              ) : (
+                                                <Save className="w-3 h-3" />
+                                              )}
+                                              {isPerjadinByDate ? "Bukti Tgl" : "Bukti Lokasi"}
+                                            </button>
+                                          )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                  {grp.items.map((itemWithIdx) => {
+                                    const { __origIdx, ...rawItem } = itemWithIdx;
+                                    return renderItemRow(rawItem, __origIdx);
+                                  })}
+                                </React.Fragment>
+                              );
+                            })
+                          : visibleIndexedItems.map(({ it, origIdx }) =>
+                              renderItemRow(it, origIdx)
+                            )}
                       </tbody>
                       <tfoot className="bg-slate-50 border-t font-bold">
                         <tr>
                           <td colSpan={3} className="py-2 px-2 text-right">
                             TOTAL {activeMeta.displayCode}
-                            {isSingleSewaLoc ? ` (${activeSewaDraft.lokasiSnt})` : ""}:
+                            {isSingleSewaLoc ? ` (${activeSewaDraft.lokasiSnt})` : ""}
+                            {isSingleTravelLoc ? ` (${activeSingleTravelLocLabel})` : ""}
+                            {isTravelLocGrouped && !isSingleTravelLoc
+                              ? ` (${indexedTravelLocationGroups.length} Lokasi SNT)`
+                              : ""}
+                            :
                           </td>
                           <td className="py-2 px-2 text-right text-blue-800 whitespace-nowrap">
                             {formatCurrency(visibleTotal)}

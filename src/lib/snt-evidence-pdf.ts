@@ -23,6 +23,7 @@ import {
   KwitansiPpnBasis,
   KwitansiTaxConfig,
   KwitansiTaxMode,
+  ModernInvoiceCertificationTable,
   ModernInvoiceCompetitionTable,
   ModernInvoiceInput,
   ModernInvoiceLine,
@@ -37,21 +38,28 @@ import {
 } from "./snt-brand-kop";
 import {
   BastBarangDraft,
+  buildSntLocationGroupTitle,
+  detectItemMonthKey,
   EvidenceDocType,
   expandDraftIntoMonthlySlices,
   formatBulanFractionLabel,
   GenericEvidenceDraft,
   getDefaultA4MonthFraction,
+  groupEvidenceItemsBySntLocation,
+  groupPerjadinItemsByExecutionDate,
   matchWilayah2LocationId,
   MonthlyHonorReceiptSheet,
   RecipientMode,
   resolveRecipientDisplay,
+  resolveSntLocationGroupRecipient,
   SewaRumahContractDraft,
   SNT_HONOR_MONTH_OPTIONS,
 } from "./snt-evidence-docs";
 import {
   DEFAULT_TTD_ADMIN_URL,
+  DEFAULT_TTD_KETUA_YAYASAN_URL,
   DEFAULT_TTD_KORWIL_URL,
+  DEFAULT_TTD_STEMPEL_RE_URL,
   KopSuratOption,
   SNT_WILAYAH_2_LOCATIONS,
   SntFasilitatorRecord,
@@ -137,16 +145,18 @@ export function resolveDigitalSignatureUrl(
 
   const profile = options?.profile;
 
-  // 3. Ketua Yayasan (Maleo)
-  if (profile?.ttdKetuaYayasanUrl) {
-    const ketuaNorm = normalizeSignerName(profile.ketuaYayasanMaleo);
+  // 3. Ketua Yayasan (Maleo) — bawaan TTD & cap Mutiara Hikma Mahendradatta (atau unggahan profil)
+  const ketuaUrl = profile?.ttdKetuaYayasanUrl?.trim() || DEFAULT_TTD_KETUA_YAYASAN_URL;
+  if (ketuaUrl) {
+    const ketuaNorm = normalizeSignerName(profile?.ketuaYayasanMaleo);
     const ketuaStripped = stripSignerTitles(ketuaNorm);
     if (
       (ketuaNorm && normalized === ketuaNorm) ||
       (ketuaStripped.length >= 4 && normalized.includes(ketuaStripped)) ||
-      normalized.includes("mutiara hikma")
+      normalized.includes("mutiara hikma") ||
+      normalized.includes("ketua yayasan")
     ) {
-      return profile.ttdKetuaYayasanUrl;
+      return ketuaUrl;
     }
   }
 
@@ -220,6 +230,9 @@ function renderKwitansiSlipHtml(params: {
   penerimaJabatan?: string;
   dibuatOleh?: string;
   dibuatOlehSignatureUrl?: string | null;
+  disiapkanOleh?: string;
+  disiapkanOlehSignatureUrl?: string | null;
+  disetujuiOleh?: string;
   disetujuiOlehSignatureUrl?: string | null;
   penerimaSignatureUrl?: string | null;
 }): string {
@@ -245,6 +258,12 @@ function renderKwitansiSlipHtml(params: {
     penerimaJabatan: params.penerimaJabatan,
     dibuatOleh: params.dibuatOleh,
     dibuatOlehSignatureUrl: params.dibuatOlehSignatureUrl ?? null,
+    disiapkanOleh: params.disiapkanOleh,
+    disiapkanOlehSignatureUrl:
+      params.disiapkanOlehSignatureUrl === undefined
+        ? undefined
+        : params.disiapkanOlehSignatureUrl,
+    disetujuiOleh: params.disetujuiOleh,
     disetujuiOlehSignatureUrl: params.disetujuiOlehSignatureUrl ?? null,
     penerimaSignatureUrl: params.penerimaSignatureUrl ?? null,
   });
@@ -375,9 +394,6 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
             ? fasilList.find((f) => matchWilayah2LocationId(f.lokasiSNT) === r.locationId)
             : undefined);
         const displayName = resolveRecipientDisplay(recipientMode, r.nama);
-        const bankStr = [matchedFasil?.bankName, matchedFasil?.bankAccount]
-          .filter(Boolean)
-          .join(" — ");
         const roleText = resolvePersonnelRoleFromRab("4", undefined, r.lokasi);
         const slipNo = resolveSntPersonnelSlipNumber({
           rabCode: "4",
@@ -403,10 +419,10 @@ function buildMonthlyFacilitatorHonorBodyHtml(input: MonthlyFacilitatorHonorPdfI
           nomorDokumen: slipNo,
           peranJabatan: roleText,
           kegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
-          tanggalKegiatan: `Bulan ${sheet.monthLabel}`,
+          tanggalKegiatan: sheet.monthLabel,
           tanggalBayar: tanggalCetak,
           npwpNik: recipientMode === "BLANK" ? "-" : matchedFasil?.npwpNik || "-",
-          rekening: recipientMode === "BLANK" ? "-" : bankStr || "-",
+          rekening: "",
           components: [
             {
               komponen: "Honorarium",
@@ -1063,22 +1079,32 @@ function buildGenericEvidencePages(
   // 1. Halaman INVOICE Resmi (opsional — sesuai format Maleo, LPD & Robotic Explorer)
   if (includeInvoice) {
     const roboticPkgKey =
-      activeKop === "robotic" && draft.useRoboticPackageInvoice !== false
+      draft.useRoboticPackageInvoice === true ||
+      (activeKop === "robotic" && draft.useRoboticPackageInvoice !== false)
         ? getRoboticPackageKeyForRabCode(draft.rabCode)
         : null;
 
     if (roboticPkgKey) {
       const preset = RE_PACKAGE_INVOICE_PRESETS[roboticPkgKey];
+      const rawInvNo = (draft.invoiceNo || "").trim();
+      const isLegacyB4InvNo =
+        roboticPkgKey === "B4_PELATIHAN" && rawInvNo === "INV/RE/2026/XII/001";
       const normalizedInvNo =
-        draft.invoiceNo?.trim() && !draft.invoiceNo.includes("/SNT-W2")
-          ? draft.invoiceNo.trim()
+        rawInvNo && !rawInvNo.includes("/SNT-W2") && !isLegacyB4InvNo
+          ? rawInvNo
           : preset.defaultNoInvoice;
+      const pkgTanggal =
+        draft.roboticInvoiceDate?.trim() ||
+        (roboticPkgKey === "B4_PELATIHAN" || roboticPkgKey === "A2_MODUL"
+          ? preset.defaultTanggal
+          : draft.tanggalDokumen || preset.defaultTanggal);
       pages.push(
         renderModernInvoiceHtml(
           buildRoboticPackageInvoiceInput(roboticPkgKey, {
             profile,
             noInvoice: normalizedInvNo,
-            tanggal: draft.tanggalDokumen || preset.defaultTanggal,
+            tanggal: pkgTanggal,
+            jatuhTempo: draft.jatuhTempo || preset.defaultJatuhTempo,
             ditagihkanKepada:
               draft.ditagihkanKepada || draft.sudahTerimaDari || "Yayasan Maleo Talenta Cendekia",
             alamatTagihan: draft.alamatTagihan,
@@ -1087,6 +1113,9 @@ function buildGenericEvidencePages(
                 ? draft.programLabel
                 : preset.program,
             ppnPct: Number(draft.ppnPct) || 0,
+            pphLabel: preset.pphLabel,
+            pphPct: preset.pphPct,
+            pphAmount: preset.pphAmount,
             bankName: draft.bankName || "BCA",
             bankAccount:
               draft.bankAccount && draft.bankAccount !== "7040680009"
@@ -1103,12 +1132,26 @@ function buildGenericEvidencePages(
               draft.signerTitle && draft.signerTitle !== "Direktur"
                 ? draft.signerTitle
                 : theme.defaultSignerTitle,
+            includeApprovalBlock: true,
+            disiapkanOleh:
+              draft.slipDisiapkanOleh || profile.bagianAdministrasi || DEFAULT_SLIP_ADMIN_NAME,
+            disetujuiOleh: ketuaYayasanName,
             includeSignatures,
           })
         )
       );
     } else {
       const invSignerName = draft.signerName || theme.defaultSignerName;
+      const invDisiapkanName =
+        draft.slipDisiapkanOleh || profile.bagianAdministrasi || DEFAULT_SLIP_ADMIN_NAME;
+      const invReSig =
+        !includeSignatures
+          ? null
+          : activeKop === "robotic" &&
+              (invSignerName.toLowerCase().includes("jully") ||
+                invSignerName.toLowerCase().includes("robotic"))
+            ? DEFAULT_TTD_STEMPEL_RE_URL
+            : resolveDigitalSignatureUrl(invSignerName, sigOpts) ?? null;
       pages.push(
         renderModernInvoiceHtml({
           kopSurat: activeKop,
@@ -1147,9 +1190,13 @@ function buildGenericEvidencePages(
               : "Mohon cantumkan No. Invoice pada berita transfer."),
           kota: profile.kotaPengesahan || "Jakarta",
           dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(profile.bagianAdministrasi, sigOpts) ?? null,
+          includeApprovalBlock: activeKop === "robotic",
+          disiapkanOleh: invDisiapkanName,
+          disiapkanOlehSignatureUrl: resolveDigitalSignatureUrl(invDisiapkanName, sigOpts) ?? null,
+          disetujuiOleh: ketuaYayasanName,
           disetujuiOlehSignatureUrl: ketuaSignatureUrl ?? null,
           signerName: invSignerName,
-          signerSignatureUrl: resolveDigitalSignatureUrl(invSignerName, sigOpts) ?? null,
+          signerSignatureUrl: invReSig,
           signerTitle:
             activeKop === "robotic"
               ? draft.signerTitle && draft.signerTitle !== "Direktur"
@@ -1166,13 +1213,49 @@ function buildGenericEvidencePages(
     draft.tandaTerimaDibayarkanOleh?.trim() ||
     DEFAULT_ROBOTIC_PREPARER_LABEL;
   const tandaTerimaPayerSigUrl = resolveDigitalSignatureUrl(tandaTerimaPayer, sigOpts);
-  const isPerjadinKorwilPos = ["2a", "2b", "2c"].includes(
-    (draft.rabCode || "").trim().toLowerCase()
-  );
-  const isPerjadinTransportPos = (draft.rabCode || "").trim().toLowerCase() === "2a";
-  const isPindahFasilPos = (draft.rabCode || "").trim().toLowerCase() === "3a";
-  const isSewaRumahPosGlobal = (draft.rabCode || "").trim().toLowerCase() === "3b";
-  const isKompetisiFasilPos = ["6a", "6b"].includes((draft.rabCode || "").trim().toLowerCase());
+  const normalizedDraftRabCode = (draft.rabCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[ab]\.?/, "");
+  const isPerjadinKorwilPos = ["2a", "2b", "2c"].includes(normalizedDraftRabCode);
+  const isPindahFasilPos = normalizedDraftRabCode === "3a";
+  const isLocationGroupedTravelPos = isPerjadinKorwilPos || isPindahFasilPos;
+  const isAtkPos = normalizedDraftRabCode === "7a";
+  const isSewaRumahPosGlobal = normalizedDraftRabCode === "3b";
+  const isKompetisiFasilPos = ["6a", "6b"].includes(normalizedDraftRabCode);
+  let atkInvoicesPairedInline = false;
+
+  const renderStandaloneInvoiceAttachmentPages = (
+    urls: string[],
+    meta: { lokasi: string; uraian: string }
+  ): string[] => {
+    const out: string[] = [];
+    const cleanUrls = normalizeReceiptUrlList(urls);
+    cleanUrls.forEach((cleanUrl, idx) => {
+      const isPdf = cleanUrl.toLowerCase().split("?")[0].endsWith(".pdf");
+      if (isPdf) {
+        out.push(`
+          <div class="receipt-att-page receipt-att-standalone">
+            <div class="pdf-receipt-host" data-pdf-url="${esc(cleanUrl)}" data-att-index="${idx + 1}" data-standalone-invoice="true">
+              <div class="pdf-receipt-loading">Memuat Invoice ATK (${esc(meta.lokasi)})...</div>
+              <div class="pdf-receipt-fallback">
+                <a href="${esc(cleanUrl)}" target="_blank" rel="noopener noreferrer">Buka / Unduh Invoice PDF Asli</a>
+              </div>
+            </div>
+          </div>
+        `);
+      } else {
+        out.push(`
+          <div class="receipt-att-page receipt-att-standalone">
+            <div class="receipt-img-wrap">
+              <img src="${esc(cleanUrl)}" alt="Invoice ATK ${esc(meta.lokasi || meta.uraian)}" class="receipt-img receipt-img-invoice" />
+            </div>
+          </div>
+        `);
+      }
+    });
+    return out;
+  };
 
   const groupItemsByFacilitator = (items: GenericEvidenceDraft["items"]) => {
     const map = new Map<
@@ -1210,36 +1293,65 @@ function buildGenericEvidencePages(
     return Array.from(map.values());
   };
 
-  const groupItemsBySnt = (items: GenericEvidenceDraft["items"]) => {
-    const map = new Map<string, { label: string; items: GenericEvidenceDraft["items"] }>();
-    for (const it of items) {
-      const locId =
-        matchWilayah2LocationId(it.lokasi) || matchWilayah2LocationId(it.uraian);
-      const canonicalLoc = locId
-        ? SNT_WILAYAH_2_LOCATIONS.find((l) => l.id === locId)
-        : undefined;
-      const groupKey = canonicalLoc
-        ? canonicalLoc.id
-        : (it.lokasi || "Wilayah 2").trim().toLowerCase();
-      const groupLabel = canonicalLoc
-        ? canonicalLoc.label
-        : (it.lokasi || "Wilayah 2").trim();
-      const existing = map.get(groupKey);
-      if (existing) {
-        existing.items.push(it);
-      } else {
-        map.set(groupKey, { label: groupLabel, items: [it] });
-      }
-    }
-    return Array.from(map.values());
-  };
-
   const multiSewaFasilGroups =
     isSewaRumahPosGlobal && draft.items.length > 0 ? groupItemsByFacilitator(draft.items) : [];
   const shouldSplitByFacilitator =
-    isPindahFasilPos ||
     isKompetisiFasilPos ||
     (isSewaRumahPosGlobal && multiSewaFasilGroups.length > 1);
+  const willEmitKwitansiEarly =
+    draft.includeSlipGaji !== undefined || draft.includeKwitansi !== undefined
+      ? Boolean(draft.includeKwitansi)
+      : includeKwitansiSlips && !isSlipHonorariumRabCode(draft.rabCode, draft.judulDokumen);
+
+  const renderLocationGroupTandaTerima = (
+    group: ReturnType<typeof groupEvidenceItemsBySntLocation>[number],
+    recDisplay: string
+  ) => {
+    const groupTanggal = group.latestDate || draft.tanggalDokumen;
+    const groupRecSigUrl = resolveDigitalSignatureUrl(recDisplay, sigOpts);
+    const groupCatatan = draft.catatan
+      ? `Lokasi SNT: ${group.locationLabel} · ${draft.catatan}`
+      : `Lokasi SNT: ${group.locationLabel}`;
+    const groupBruto = group.totalNominal;
+    const groupPph = computeEffectivePph(groupBruto);
+    return renderMaleoTandaTerimaHtml({
+      kopSurat: activeKop,
+      profile,
+      tanggal: groupTanggal,
+      kepadaYth: recDisplay,
+      items: isPindahFasilPos
+        ? [
+            {
+              deskripsi: formatBkuAlignedUraian(
+                buildSntLocationGroupTitle("3a", group.locationLabel),
+                recDisplay
+              ),
+              total: group.totalNominal,
+            },
+          ]
+        : group.items.map((it) => {
+            const cleanUraian = String(it.uraian || "")
+              .replace(/\s*\(\s*3\s*hari\s*[×x]\s*2\s*kunj(?:ungan)?\s*[×x]\s*Rp\s*400\.000\s*\)/gi, "")
+              .trim();
+            const itemLoc = (it.lokasi || group.locationLabel || "").trim();
+            const hasLocAlready =
+              Boolean(itemLoc) &&
+              cleanUraian.toLowerCase().includes(itemLoc.toLowerCase());
+            const baseDesc = `${cleanUraian}${itemLoc && !hasLocAlready ? ` (${itemLoc})` : ""}`;
+            return {
+              deskripsi: formatBkuAlignedUraian(baseDesc, it.penerima || recDisplay),
+              total: Number(it.nominal) || 0,
+            };
+          }),
+      dibayarkanOleh: tandaTerimaPayer,
+      diterimaOleh: recDisplay,
+      dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
+      diterimaOlehSignatureUrl: groupRecSigUrl,
+      catatan: groupCatatan,
+      pphLabel: groupPph.amount > 0 ? groupPph.label : undefined,
+      pphAmount: groupPph.amount,
+    });
+  };
 
   if (includeDaftar && activeKop === "maleo" && !includePph) {
     const firstRecipient =
@@ -1252,13 +1364,11 @@ function buildGenericEvidencePages(
     const firstRecipientSigUrl = resolveDigitalSignatureUrl(firstRecipient, sigOpts);
 
     if (shouldSplitByFacilitator && draft.items.length > 0) {
-      // Pos B.3a (Transport Pindah) & B.3b multi-fasilitator: dicetak terpisah per fasilitator
+      // Pos B.6a/B.6b & B.3b multi-fasilitator: dicetak terpisah per fasilitator
       const fasilGroups = groupItemsByFacilitator(draft.items);
       const willPairWithKwitansi =
-        (isPindahFasilPos || isKompetisiFasilPos) &&
-        (draft.includeSlipGaji !== undefined || draft.includeKwitansi !== undefined
-          ? Boolean(draft.includeKwitansi)
-          : includeKwitansiSlips && !isSlipHonorariumRabCode(draft.rabCode, draft.judulDokumen)) &&
+        isKompetisiFasilPos &&
+        willEmitKwitansiEarly &&
         !(includeInvoice && !includeDaftar);
 
       if (!willPairWithKwitansi) {
@@ -1313,46 +1423,62 @@ function buildGenericEvidencePages(
           );
         }
       }
-    } else if (isPerjadinKorwilPos && draft.items.length > 0) {
-      const sntGroups = groupItemsBySnt(draft.items);
-
+    } else if (isLocationGroupedTravelPos && draft.items.length > 0) {
+      // Pos B.3a (Transport Pindah Fasilitator) & Perjalanan Dinas Korwil (B.2a/2b/2c):
+      // dikelompokkan berdasarkan Lokasi SNT sesuai pelaporan BKU.
+      const willPairLocationWithKwitansi =
+        willEmitKwitansiEarly && !(includeInvoice && !includeDaftar);
+      if (!willPairLocationWithKwitansi) {
+        const sntGroups = isPerjadinKorwilPos
+        ? groupPerjadinItemsByExecutionDate(draft.items)
+        : groupEvidenceItemsBySntLocation(draft.items);
+        for (const group of sntGroups) {
+          const groupRecRaw = resolveSntLocationGroupRecipient({
+            rabCode: draft.rabCode,
+            group,
+            fasilitators,
+            fallbackName: isPindahFasilPos
+              ? sntGroups.length === 1
+                ? draft.tandaTerimaPenerima
+                : ""
+              : draft.signerName || draft.slipNamaPenerima || "",
+          });
+          const groupRec =
+            (isPerjadinKorwilPos || sntGroups.length === 1) &&
+            draft.tandaTerimaPenerima !== undefined
+              ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+              : resolveRecipientDisplay(draft.recipientMode, groupRecRaw);
+          pages.push(renderLocationGroupTandaTerima(group, groupRec));
+        }
+      }
+    } else if (isAtkPos && draft.items.length > 0) {
+      // Pos B.7a (ATK): pasangkan Tanda Terima per Lokasi SNT langsung dengan Invoice PDF tersendiri
+      // agar bisa dicetak menjadi 1 file utuh per lokasi atau seluruh 6 lokasi.
+      const sntGroups = groupEvidenceItemsBySntLocation(draft.items);
       for (const group of sntGroups) {
-        const groupDates = group.items
-          .map((it) => (it.tanggal || "").trim())
-          .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
-          .sort();
-        const groupTanggal =
-          groupDates.length > 0 ? groupDates[groupDates.length - 1] : draft.tanggalDokumen;
-        const groupCatatan = draft.catatan
-          ? `Lokasi SNT: ${group.label} · ${draft.catatan}`
-          : `Lokasi SNT: ${group.label}`;
-
-        pages.push(
-          renderMaleoTandaTerimaHtml({
-            kopSurat: activeKop,
-            profile,
-            tanggal: groupTanggal,
-            kepadaYth: firstRecipient,
-            items: group.items.map((it) => {
-              const cleanUraian = String(it.uraian || "")
-                .replace(/\s*\(\s*3\s*hari\s*[×x]\s*2\s*kunj(?:ungan)?\s*[×x]\s*Rp\s*400\.000\s*\)/gi, "")
-                .trim();
-              const hasLocAlready =
-                Boolean(it.lokasi) &&
-                cleanUraian.toLowerCase().includes(String(it.lokasi || "").trim().toLowerCase());
-              const baseDesc = `${cleanUraian}${it.lokasi && !hasLocAlready ? ` (${it.lokasi})` : ""}`;
-              return {
-                deskripsi: formatBkuAlignedUraian(baseDesc, it.penerima || firstRecipient),
-                total: Number(it.nominal) || 0,
-              };
-            }),
-            dibayarkanOleh: tandaTerimaPayer,
-            diterimaOleh: firstRecipient,
-            dibayarkanOlehSignatureUrl: tandaTerimaPayerSigUrl,
-            diterimaOlehSignatureUrl: firstRecipientSigUrl,
-            catatan: groupCatatan,
-          })
-        );
+        const groupRecRaw = resolveSntLocationGroupRecipient({
+          rabCode: "3a",
+          group,
+          fasilitators,
+          fallbackName:
+            sntGroups.length === 1 && draft.tandaTerimaPenerima !== undefined
+              ? draft.tandaTerimaPenerima
+              : group.items[0]?.penerima || "",
+        });
+        const groupRec =
+          sntGroups.length === 1 && draft.tandaTerimaPenerima !== undefined
+            ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+            : resolveRecipientDisplay(draft.recipientMode, groupRecRaw);
+        pages.push(renderLocationGroupTandaTerima(group, groupRec));
+        if (draft.includeReceiptAttachments && group.receiptUrls.length > 0) {
+          pages.push(
+            ...renderStandaloneInvoiceAttachmentPages(group.receiptUrls, {
+              lokasi: group.locationLabel,
+              uraian: group.items[0]?.uraian || "Invoice ATK",
+            })
+          );
+          atkInvoicesPairedInline = true;
+        }
       }
     } else {
       const ttBruto = draft.items.reduce((s, it) => s + (Number(it.nominal) || 0), 0);
@@ -1585,6 +1711,11 @@ function buildGenericEvidencePages(
         .replace(/^a\.?/, "");
       const isPersonnelSlipPos =
         normalizedRab === "3" || normalizedRab === "4" || normalizedRab === "5";
+      const itemMonthKey = detectItemMonthKey(it);
+      const itemMonthLabel = itemMonthKey
+        ? SNT_HONOR_MONTH_OPTIONS.find((m) => m.key === itemMonthKey)?.label
+        : undefined;
+      const slipPeriode = itemMonthLabel || draft.periodeLabel;
       const docNo = isSlipHonorariumDocNumber(it.noDokumen)
         ? String(it.noDokumen).trim()
         : isPersonnelSlipPos
@@ -1592,7 +1723,7 @@ function buildGenericEvidencePages(
               rabCode: normalizedRab,
               uraian: it.uraian,
               lokasi: it.lokasi,
-              periode: draft.periodeLabel,
+              periode: slipPeriode,
               tanggal: it.tanggal || draft.tanggalDokumen,
               locationIndex: idx,
               rangeStart: slipRangeStart,
@@ -1604,20 +1735,17 @@ function buildGenericEvidencePages(
         renderSlipHonorariumHtml({
           kopSurat: activeKop,
           profile,
-          periode: draft.periodeLabel,
+          periode: slipPeriode,
           namaPenerima: recDisplay,
           nomorDokumen: docNo,
           peranJabatan:
             draft.slipPeranJabatan?.trim() ||
             resolvePersonnelRoleFromRab(draft.rabCode, draft.judulDokumen, it.lokasi),
           kegiatan: draft.slipKegiatan?.trim() || DEFAULT_SLIP_KEGIATAN_LABEL,
-          tanggalKegiatan: draft.periodeLabel,
+          tanggalKegiatan: slipPeriode,
           tanggalBayar: it.tanggal || draft.tanggalDokumen,
           npwpNik: draft.slipNpwpNik?.trim() || "-",
-          rekening:
-            draft.slipRekening?.trim() ||
-            [draft.bankName, draft.bankAccount].filter(Boolean).join(" — ") ||
-            "-",
+          rekening: "",
           components: [
             {
               komponen: "Honorarium",
@@ -1664,8 +1792,8 @@ function buildGenericEvidencePages(
   if (emitKwitansi) {
     const isSewaRumahPos = draft.rabCode.trim().toLowerCase() === "3b";
 
-    if ((isPindahFasilPos || isKompetisiFasilPos) && draft.items.length > 0 && !(includeInvoice && !includeDaftar)) {
-      // Pos B.3a (Transport Pindah) & B.6a/B.6b (Pembinaan/Transport Kompetisi): pasangkan 1 Tanda Terima + 1 Kwitansi per fasilitator
+    if (isKompetisiFasilPos && draft.items.length > 0 && !(includeInvoice && !includeDaftar)) {
+      // Pos B.6a/B.6b (Pembinaan/Transport Kompetisi): pasangkan 1 Tanda Terima + 1 Kwitansi per fasilitator
       const fasilGroups = groupItemsByFacilitator(draft.items);
       const invRef = includeInvoice && draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
       const emitPairedTandaTerima = includeDaftar && activeKop === "maleo" && !includePph;
@@ -1742,9 +1870,7 @@ function buildGenericEvidencePages(
           singleUraian.toLowerCase().includes(group.lokasi.toLowerCase());
         const baseUntuk = singleItem
           ? `${singleUraian}${group.lokasi && !singleHasLoc ? ` (${group.lokasi})` : ""}`
-          : isKompetisiFasilPos
-            ? `${draft.rabCode.trim().toLowerCase() === "6b" ? "Transport lokal peserta/pembina kompetisi" : "Honor pembinaan kompetisi Coding, AI & Robotika"}${group.lokasi ? ` ${group.lokasi}` : ""}`
-            : `Biaya Transport / Perjalanan Pindah Fasilitator${group.lokasi ? ` (${group.lokasi})` : ""}`;
+          : `${draft.rabCode.trim().toLowerCase() === "6b" ? "Transport lokal peserta/pembina kompetisi" : "Honor pembinaan kompetisi Coding, AI & Robotika"}${group.lokasi ? ` ${group.lokasi}` : ""}`;
         const untukPembayaran = `${formatBkuAlignedUraian(baseUntuk, recDisplay)}${invRef}`;
         const detailSummary =
           group.items.length > 1
@@ -1780,46 +1906,77 @@ function buildGenericEvidencePages(
           })
         );
       });
-    } else if (isPerjadinTransportPos && draft.items.length > 0) {
-      // Pos B.2a (Transportasi Korwil): satukan tiket, transport lokal, dll menjadi 1 Kwitansi per SNT
+    } else if (isLocationGroupedTravelPos && draft.items.length > 0 && !(includeInvoice && !includeDaftar)) {
+      // Pos B.3a (Transport Pindah Fasilitator) & Perjalanan Dinas Korwil (B.2a/B.2b/B.2c):
+      // pasangkan 1 Tanda Terima + 1 Kwitansi per Lokasi SNT sesuai pelaporan BKU
       // (Lampiran bukti dukung/nota tetap dicetak terpisah per transaksi di bagian lampiran)
-      const sntGroups = groupItemsBySnt(draft.items);
+      const sntGroups = isPerjadinKorwilPos
+        ? groupPerjadinItemsByExecutionDate(draft.items)
+        : groupEvidenceItemsBySntLocation(draft.items);
       const invRef = includeInvoice && draft.invoiceNo ? ` sesuai Invoice No. ${draft.invoiceNo}` : "";
+      const emitPairedTandaTerima = includeDaftar && activeKop === "maleo" && !includePph;
+
       sntGroups.forEach((group, groupIdx) => {
-        const groupTotal = group.items.reduce((sum, it) => sum + (Number(it.nominal) || 0), 0);
-        const groupDates = group.items
-          .map((it) => (it.tanggal || "").trim())
-          .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
-          .sort();
-        const groupDate =
-          groupDates.length > 0 ? groupDates[groupDates.length - 1] : draft.tanggalDokumen;
+        const groupDate = group.latestDate || draft.tanggalDokumen;
+        const groupRecRaw = resolveSntLocationGroupRecipient({
+          rabCode: draft.rabCode,
+          group,
+          fasilitators,
+          fallbackName: isPindahFasilPos
+            ? sntGroups.length === 1
+              ? draft.tandaTerimaPenerima
+              : ""
+            : draft.signerName || draft.slipNamaPenerima || "",
+        });
+        const recDisplay =
+          (isPerjadinKorwilPos || sntGroups.length === 1) &&
+          draft.tandaTerimaPenerima !== undefined
+            ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
+            : resolveRecipientDisplay(draft.recipientMode, groupRecRaw);
+        const recSigUrl = resolveDigitalSignatureUrl(recDisplay, sigOpts);
+
+        if (emitPairedTandaTerima) {
+          pages.push(renderLocationGroupTandaTerima(group, recDisplay));
+        }
+
+        const rawTotal = group.totalNominal;
+        const groupTotal =
+          kwtTaxMode === "WITH_TAX"
+            ? rawTotal
+            : includePph
+              ? rawTotal - Math.round((rawTotal * pphPct) / 100)
+              : rawTotal;
         const firstExplicitNo = group.items
           .map((it) => (it.noDokumen || "").trim())
           .find((no) => no && !/^KWT?\//i.test(no));
         const kwtNo = firstExplicitNo
           ? resolveKwitansiNumberForRow(firstExplicitNo, groupDate, 0)
           : resolveKwitansiNumberForRow(draft.kuitansiNoPrefix, groupDate, groupIdx);
-        const recDisplay =
-          draft.tandaTerimaPenerima !== undefined
-            ? resolveRecipientDisplay("MANUAL", draft.tandaTerimaPenerima)
-            : resolveRecipientDisplay(
-                draft.recipientMode,
-                group.items[0]?.penerima || draft.signerName || ""
-              );
+        const singleItem = group.items.length === 1 ? group.items[0] : null;
+        const singleUraian = singleItem
+          ? String(singleItem.uraian || "")
+              .replace(/\s*\(\s*3\s*hari\s*[×x]\s*2\s*kunj(?:ungan)?\s*[×x]\s*Rp\s*400\.000\s*\)/gi, "")
+              .trim()
+          : "";
+        const singleHasLoc =
+          Boolean(group.locationLabel) &&
+          singleUraian.toLowerCase().includes(group.locationLabel.toLowerCase());
+        const baseUntuk = isPindahFasilPos
+          ? buildSntLocationGroupTitle("3a", group.locationLabel)
+          : singleItem
+            ? `${singleUraian}${group.locationLabel && !singleHasLoc ? ` (${group.locationLabel})` : ""}`
+            : buildSntLocationGroupTitle(draft.rabCode, group.locationLabel);
+        const untukPembayaran = `${formatBkuAlignedUraian(baseUntuk, recDisplay)}${invRef}`;
         const detailSummary =
-          group.items.length > 1
+          !isPindahFasilPos && group.items.length > 1
             ? `Rincian (${group.items.length} item): ${group.items.map((it) => it.uraian).join(" · ")}`
             : undefined;
-        const baseUntuk =
-          group.items.length === 1
-            ? `${group.items[0].uraian} (${group.label})`
-            : `Biaya Transportasi Perjalanan Dinas Korwil (Tiket & Transport) — ${group.label}`;
-        const untukPembayaran = `${formatBkuAlignedUraian(baseUntuk, recDisplay)}${invRef}`;
-
         const effectiveDibuatOleh =
           draft.kwitansiDibuatOleh !== undefined
             ? draft.kwitansiDibuatOleh
-            : DEFAULT_ROBOTIC_PREPARER_LABEL;
+            : isPindahFasilPos
+              ? recDisplay
+              : DEFAULT_ROBOTIC_PREPARER_LABEL;
 
         pages.push(
           renderKwitansiSlipHtml({
@@ -1843,10 +2000,12 @@ function buildGenericEvidencePages(
             penerimaRole: "Yang menerima,",
             ...(draft.kwitansiDibuatOleh !== undefined
               ? { dibuatOleh: draft.kwitansiDibuatOleh }
-              : {}),
+              : isPindahFasilPos
+                ? { dibuatOleh: recDisplay }
+                : {}),
             dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(effectiveDibuatOleh, sigOpts),
             disetujuiOlehSignatureUrl: ketuaSignatureUrl,
-            penerimaSignatureUrl: resolveDigitalSignatureUrl(recDisplay, sigOpts),
+            penerimaSignatureUrl: recSigUrl,
           })
         );
       });
@@ -1903,7 +2062,15 @@ function buildGenericEvidencePages(
               ? { dibuatOleh: firstRec }
               : {}),
           dibuatOlehSignatureUrl: resolveDigitalSignatureUrl(effectiveDibuatOleh, sigOpts),
-          disetujuiOlehSignatureUrl: ketuaSignatureUrl,
+          disiapkanOleh:
+            draft.slipDisiapkanOleh || profile.bagianAdministrasi || DEFAULT_SLIP_ADMIN_NAME,
+          disiapkanOlehSignatureUrl:
+            resolveDigitalSignatureUrl(
+              draft.slipDisiapkanOleh || profile.bagianAdministrasi || DEFAULT_SLIP_ADMIN_NAME,
+              sigOpts
+            ) ?? null,
+          disetujuiOleh: ketuaYayasanName,
+          disetujuiOlehSignatureUrl: ketuaSignatureUrl ?? null,
           penerimaSignatureUrl: resolveDigitalSignatureUrl(firstRec, sigOpts),
         })
       );
@@ -1967,7 +2134,7 @@ function buildGenericEvidencePages(
   }
 
   // 4. Lampiran Dokumen Pendukung (Receipt Tiket / Bill Hotel / Bukti Upload per transaksi)
-  if (draft.includeReceiptAttachments) {
+  if (draft.includeReceiptAttachments && !atkInvoicesPairedInline) {
     const attachmentEntries: Array<{
       url: string;
       tanggal: string;
@@ -1976,7 +2143,13 @@ function buildGenericEvidencePages(
       nominal: number;
     }> = [];
     const seenUrls = new Set<string>();
-    for (const it of draft.items) {
+    const receiptSourceItems = isLocationGroupedTravelPos
+      ? (isPerjadinKorwilPos
+          ? groupPerjadinItemsByExecutionDate(draft.items)
+          : groupEvidenceItemsBySntLocation(draft.items)
+        ).flatMap((g) => g.items)
+      : draft.items;
+    for (const it of receiptSourceItems) {
       const urls = normalizeReceiptUrlList(it.receiptUrls || []);
       for (const u of urls) {
         if (seenUrls.has(u)) continue;
@@ -2131,34 +2304,66 @@ export function renderMultiBundleGenericEvidencePdfHtml(
   return wrapPrintableHtml(sanitizePdfFileName(docTitle), combinedHtml);
 }
 
-export type RoboticPackageInvoiceKey = "B4_PELATIHAN" | "B6_KOMPETISI";
+export type RoboticPackageInvoiceKey = "A2_MODUL" | "B4_PELATIHAN" | "B6_KOMPETISI";
 
 export interface RoboticPackageInvoicePreset {
   id: RoboticPackageInvoiceKey;
   title: string;
   shortLabel: string;
-  rabCodes: Array<"4a" | "4b" | "4c" | "6a" | "6b">;
+  rabCodes: Array<"2" | "4a" | "4b" | "4c" | "6a" | "6b">;
   rabDisplayRange: string;
   defaultNoInvoice: string;
   defaultTanggal: string;
+  defaultJatuhTempo?: string;
   program: string;
   totalNominal: number;
+  pphLabel?: string;
+  pphPct?: number;
+  pphAmount?: number;
   items: ModernInvoiceLine[];
   competitionTable?: ModernInvoiceCompetitionTable;
+  certificationTable?: ModernInvoiceCertificationTable;
 }
 
 export const RE_PACKAGE_INVOICE_PRESETS: Record<
   RoboticPackageInvoiceKey,
   RoboticPackageInvoicePreset
 > = {
+  A2_MODUL: {
+    id: "A2_MODUL",
+    title: "Paket Penyusunan Modul Koding, KA & Robotika Jenjang SMP",
+    shortLabel: "Invoice RE Pos A.2",
+    rabCodes: ["2"],
+    rabDisplayRange: "A.2",
+    defaultNoInvoice: "INV/RE/2026/X/001",
+    defaultTanggal: "2026-10-23",
+    defaultJatuhTempo: "2026-10-30",
+    program: "SNT Wilayah 2 (KKA & Robotika)",
+    totalNominal: 65000000,
+    pphLabel: "PPh Pasal 23",
+    pphPct: 2,
+    pphAmount: 1300000,
+    items: [
+      {
+        rowKind: "item",
+        noLabel: "1",
+        uraian: "Paket penyusunan modul Koding dan Kecerdasan Artifisial (KKA) & Robotika jenjang SMP",
+        qty: 13,
+        satuan: "modul",
+        volumeLabel: "13 modul",
+        hargaSatuan: 5000000,
+        jumlah: 65000000,
+      },
+    ],
+  },
   B4_PELATIHAN: {
     id: "B4_PELATIHAN",
     title: "Paket Pelatihan In (On Boarding) Calon Fasilitator",
     shortLabel: "Invoice Paket B.4a + B.4b + B.4c",
     rabCodes: ["4a", "4b", "4c"],
     rabDisplayRange: "B.4a, B.4b & B.4c",
-    defaultNoInvoice: "INV/RE/2026/XII/001",
-    defaultTanggal: "2026-12-02",
+    defaultNoInvoice: "INV/RE/2026/IX/001",
+    defaultTanggal: "2026-09-09",
     program: "SNT Wilayah 2 (KKA & Robotika)",
     totalNominal: 58640000,
     items: [
@@ -2177,7 +2382,7 @@ export const RE_PACKAGE_INVOICE_PRESETS: Record<
         rowKind: "item",
         noLabel: "",
         uraian: "a. Pelatihan oleh Tim Program Koding, KA & Robotika",
-        subtitle: "1 trainer dari Robotic Explorer",
+        subtitle: "1 trainer dari Robotic Explorer · 26 Agustus – 8 September 2026 (14 hari)",
         qty: 106,
         satuan: "jam",
         volumeLabel: "1 orang × 106 jam",
@@ -2196,7 +2401,8 @@ export const RE_PACKAGE_INVOICE_PRESETS: Record<
         rowKind: "item",
         noLabel: "",
         uraian: "– Biaya Sertifikasi Internasional (Master of Trainer STEM.org)",
-        subtitle: "6 fasilitator SNT Wilayah 2 · USD 152,50/orang · kurs Rp 18.250",
+        subtitle:
+          "6 fasilitator SNT Wilayah 2 · USD 152,50/orang · kurs Rp 18.250 · 5 sertifikat terbit, 1 dalam proses (lihat rincian)",
         qty: 6,
         satuan: "paket",
         volumeLabel: "6 orang × 1 paket",
@@ -2218,7 +2424,7 @@ export const RE_PACKAGE_INVOICE_PRESETS: Record<
         rowKind: "item",
         noLabel: "",
         uraian: "– Biaya akomodasi pelatihan (sewa tempat tinggal)",
-        subtitle: "6 kamar × 14 hari",
+        subtitle: "6 kamar × 14 hari · 26 Agustus – 8 September 2026",
         qty: 84,
         satuan: "hari",
         volumeLabel: "6 orang × 14 hari",
@@ -2226,6 +2432,56 @@ export const RE_PACKAGE_INVOICE_PRESETS: Record<
         jumlah: 13440000,
       },
     ],
+    certificationTable: {
+      title: "Rincian Sertifikasi Master Trainer STEM.org per Fasilitator",
+      rows: [
+        {
+          no: 1,
+          fasilitator: "Cahyana Putra Pratama",
+          lokasiPenugasan: "SNT 16 Tebo",
+          noSertifikat: "#900002480",
+          status: "Terbit",
+        },
+        {
+          no: 2,
+          fasilitator: "Chindra Saputra",
+          lokasiPenugasan: "SNT 17 Tanjung Jabung Timur",
+          noSertifikat: "#900002481",
+          status: "Terbit",
+        },
+        {
+          no: 3,
+          fasilitator: "Agung Ramadhan",
+          lokasiPenugasan: "SNT 5 Tidore Kepulauan",
+          noSertifikat: "#900002482",
+          status: "Terbit",
+        },
+        {
+          no: 4,
+          fasilitator: "Almido Haryanto Ginting",
+          lokasiPenugasan: "SNT 10 Kupang",
+          noSertifikat: "#900002483",
+          status: "Terbit",
+        },
+        {
+          no: 5,
+          fasilitator: "Rocky Lumowa",
+          lokasiPenugasan: "SNT 4 Minahasa Utara",
+          noSertifikat: "#900002485",
+          status: "Terbit",
+        },
+        {
+          no: 6,
+          fasilitator: "Muliyadi",
+          lokasiPenugasan: "SNT 15 Buton Tengah",
+          noSertifikat: "–",
+          status: "Dalam proses",
+          isPending: true,
+        },
+      ],
+      footnote:
+        "Sertifikat dapat diverifikasi di https://stem.org/verify/ · Sertifikat fasilitator no. 6 akan disampaikan setelah terbit.",
+    },
   },
   B6_KOMPETISI: {
     id: "B6_KOMPETISI",
@@ -2315,7 +2571,8 @@ export const RE_PACKAGE_INVOICE_PRESETS: Record<
 export function getRoboticPackageKeyForRabCode(
   rabCode?: string | null
 ): RoboticPackageInvoiceKey | null {
-  const c = String(rabCode || "").trim().toLowerCase().replace(/^b\.?/, "");
+  const c = String(rabCode || "").trim().toLowerCase().replace(/^[ab]\.?/, "");
+  if (c === "2") return "A2_MODUL";
   if (c === "4a" || c === "4b" || c === "4c") return "B4_PELATIHAN";
   if (c === "6a" || c === "6b") return "B6_KOMPETISI";
   return null;
@@ -2327,10 +2584,14 @@ export function buildRoboticPackageInvoiceInput(
     profile?: Partial<SntReportProfile>;
     noInvoice?: string;
     tanggal?: string;
+    jatuhTempo?: string;
     ditagihkanKepada?: string;
     alamatTagihan?: string;
     program?: string;
     ppnPct?: number;
+    pphLabel?: string;
+    pphPct?: number;
+    pphAmount?: number;
     bankName?: string;
     bankAccount?: string;
     bankHolder?: string;
@@ -2338,20 +2599,48 @@ export function buildRoboticPackageInvoiceInput(
     kota?: string;
     signerName?: string;
     signerTitle?: string;
+    includeApprovalBlock?: boolean;
+    hideRoboticSignerBlock?: boolean;
+    disiapkanOleh?: string;
+    disetujuiOleh?: string;
     includeSignatures?: boolean;
   }
 ): ModernInvoiceInput {
   const preset = RE_PACKAGE_INVOICE_PRESETS[packageKey];
   const profile = overrides?.profile;
+  const includeSignatures = overrides?.includeSignatures ?? true;
   const resolvedSignerName =
     overrides?.signerName?.trim() ||
     profile?.ketuaTimPelaksana?.trim() ||
     "Jully Tjindrawan, MBA";
+  const resolvedDisiapkanOleh =
+    overrides?.disiapkanOleh?.trim() ||
+    profile?.bagianAdministrasi?.trim() ||
+    DEFAULT_SLIP_ADMIN_NAME;
+  const resolvedDisetujuiOleh =
+    overrides?.disetujuiOleh?.trim() ||
+    profile?.ketuaYayasanMaleo?.trim() ||
+    "Mutiara Hikma Mahendradatta, BBA., MBA.";
+  const isJullySigner =
+    resolvedSignerName.toLowerCase().includes("jully") ||
+    resolvedSignerName.toLowerCase().includes("robotic");
+  const resolvedSignerSigUrl = !includeSignatures
+    ? null
+    : profile?.ttdKorwilUrl?.trim() &&
+        profile.ttdKorwilUrl.trim() !== DEFAULT_TTD_KORWIL_URL
+      ? profile.ttdKorwilUrl.trim()
+      : isJullySigner
+        ? DEFAULT_TTD_STEMPEL_RE_URL
+        : resolveDigitalSignatureUrl(resolvedSignerName, {
+            profile,
+            includeSignatures,
+          }) ?? null;
   return {
     kopSurat: "robotic",
     profile,
     noInvoice: overrides?.noInvoice?.trim() || preset.defaultNoInvoice,
     tanggal: overrides?.tanggal?.trim() || preset.defaultTanggal,
+    jatuhTempo: overrides?.jatuhTempo?.trim() || preset.defaultJatuhTempo,
     ditagihkanKepada:
       overrides?.ditagihkanKepada?.trim() ||
       profile?.namaYayasan?.trim() ||
@@ -2363,7 +2652,11 @@ export function buildRoboticPackageInvoiceInput(
     program: overrides?.program?.trim() || preset.program,
     items: preset.items,
     competitionTable: preset.competitionTable,
+    certificationTable: preset.certificationTable,
     ppnPct: Number(overrides?.ppnPct) || 0,
+    pphLabel: overrides?.pphLabel ?? preset.pphLabel,
+    pphPct: overrides?.pphPct ?? preset.pphPct,
+    pphAmount: overrides?.pphAmount ?? preset.pphAmount,
     bankName: overrides?.bankName?.trim() || profile?.reBankName?.trim() || "BCA",
     bankAccount: overrides?.bankAccount?.trim() || profile?.reBankAccount?.trim() || "704 082 7000",
     bankHolder:
@@ -2376,10 +2669,25 @@ export function buildRoboticPackageInvoiceInput(
     kota: overrides?.kota?.trim() || profile?.kotaPengesahan?.trim() || "Jakarta",
     signerName: resolvedSignerName,
     signerTitle: overrides?.signerTitle?.trim() || "CEO, PT Jully Tjindrawan Robotik",
-    signerSignatureUrl: resolveDigitalSignatureUrl(resolvedSignerName, {
-      profile,
-      includeSignatures: overrides?.includeSignatures ?? true,
-    }),
+    signerSignatureUrl: resolvedSignerSigUrl,
+    includeApprovalBlock: overrides?.includeApprovalBlock ?? true,
+    hideRoboticSignerBlock:
+      overrides?.hideRoboticSignerBlock ??
+      (packageKey === "B4_PELATIHAN" || packageKey === "A2_MODUL"),
+    disiapkanOleh: resolvedDisiapkanOleh,
+    disiapkanOlehSignatureUrl: includeSignatures
+      ? resolveDigitalSignatureUrl(resolvedDisiapkanOleh, {
+          profile,
+          includeSignatures,
+        }) ?? null
+      : null,
+    disetujuiOleh: resolvedDisetujuiOleh,
+    disetujuiOlehSignatureUrl: includeSignatures
+      ? resolveDigitalSignatureUrl(resolvedDisetujuiOleh, {
+          profile,
+          includeSignatures,
+        }) ?? null
+      : null,
   };
 }
 
@@ -2397,43 +2705,130 @@ function wrapPrintableHtml(title: string, innerHtml: string): string {
   const hasPdfReceipts = innerHtml.includes("pdf-receipt-host");
   const pdfJsScript = hasPdfReceipts
     ? `
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="/vendor/pdfjs/pdf.min.js"></script>
+  <script src="/vendor/pdfjs/pdf.worker.min.js"></script>
   <script>
     (async function renderPdfReceiptAttachments() {
-      const hosts = Array.from(document.querySelectorAll(".pdf-receipt-host"));
+      var hosts = Array.from(document.querySelectorAll(".pdf-receipt-host"));
       if (hosts.length === 0) return;
-      const statusEl = document.getElementById("pdf-att-status");
-      const printBtn = document.getElementById("btn-print-doc");
+      var statusEl = document.getElementById("pdf-att-status");
+      var printBtn = document.getElementById("btn-print-doc");
+      var baseOrigin = "";
+      try {
+        if (window.opener && window.opener.location && window.opener.location.origin && window.opener.location.origin !== "null") {
+          baseOrigin = window.opener.location.origin;
+        }
+      } catch (e) {}
+      if (!baseOrigin && location.origin && location.origin !== "null") {
+        baseOrigin = location.origin;
+      }
+      var resolveAbsUrl = function(u) {
+        if (!u) return u;
+        var lowerU = String(u).toLowerCase();
+        if (
+          lowerU.indexOf("http://") === 0 ||
+          lowerU.indexOf("https://") === 0 ||
+          lowerU.indexOf("data:") === 0 ||
+          lowerU.indexOf("blob:") === 0
+        ) {
+          return u;
+        }
+        return baseOrigin ? (baseOrigin + (u.charAt(0) === "/" ? u : "/" + u)) : u;
+      };
+      var loadScript = function(src) {
+        return new Promise(function(resolve) {
+          var s = document.createElement("script");
+          s.src = src;
+          s.async = false;
+          s.onload = function() { resolve(true); };
+          s.onerror = function() { resolve(false); };
+          document.head.appendChild(s);
+        });
+      };
+      var escHtml = function(val) {
+        return String(val == null ? "" : val)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      };
+      if (!window.pdfjsLib) {
+        await loadScript(resolveAbsUrl("/vendor/pdfjs/pdf.min.js"));
+      }
+      if (!window.pdfjsWorker) {
+        await loadScript(resolveAbsUrl("/vendor/pdfjs/pdf.worker.min.js"));
+      }
       if (!window.pdfjsLib) {
         if (statusEl) statusEl.textContent = "PDF.js tidak tersedia — gunakan tautan pada tiap lampiran PDF.";
         return;
       }
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = resolveAbsUrl("/vendor/pdfjs/pdf.worker.min.js");
       if (printBtn) {
         printBtn.disabled = true;
         printBtn.textContent = "Memuat " + hosts.length + " Lampiran PDF...";
       }
-      let done = 0;
-      for (const host of hosts) {
-        const url = host.getAttribute("data-pdf-url");
+      var base64ToBytes = function(b64) {
+        var bin = window.atob(b64);
+        var out = new Uint8Array(bin.length);
+        for (var k = 0; k < bin.length; k++) {
+          out[k] = bin.charCodeAt(k);
+        }
+        return out;
+      };
+      var fetchPdfBytes = async function(rawUrl) {
+        var proxyUrl = resolveAbsUrl("/api/receipt-data");
+        try {
+          var proxyResp = await fetch(proxyUrl, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: rawUrl }),
+          });
+          if (proxyResp.ok) {
+            var json = await proxyResp.json();
+            if (json && json.ok && typeof json.base64 === "string" && json.base64.length > 0) {
+              return base64ToBytes(json.base64);
+            }
+          }
+        } catch (proxyErr) {
+          console.warn("Fallback direct PDF fetch:", proxyErr);
+        }
+        var absUrl = resolveAbsUrl(rawUrl);
+        var isSameOrigin = rawUrl.charAt(0) === "/" || (baseOrigin && absUrl.indexOf(baseOrigin) === 0);
+        var resp = await fetch(absUrl, { credentials: isSameOrigin ? "include" : "omit" });
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        var directBytes = new Uint8Array(await resp.arrayBuffer());
+        if (!directBytes || directBytes.length === 0) {
+          throw new Error("Respons PDF kosong 0 byte (cek apakah download manager/IDM mencegat file PDF)");
+        }
+        return directBytes;
+      };
+      var done = 0;
+      for (var i = 0; i < hosts.length; i++) {
+        var host = hosts[i];
+        var url = host.getAttribute("data-pdf-url");
         if (!url) continue;
         try {
-          const pdf = await window.pdfjsLib.getDocument({ url: url, withCredentials: false }).promise;
+          var rawBytes = await fetchPdfBytes(url);
+          var pdf = await window.pdfjsLib.getDocument({ data: rawBytes }).promise;
           host.innerHTML = "";
-          for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-            const page = await pdf.getPage(pageNum);
-            const viewport = page.getViewport({ scale: 1.75 });
-            const canvas = document.createElement("canvas");
-            const ctx = canvas.getContext("2d");
+          for (var pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+            var page = await pdf.getPage(pageNum);
+            var viewport = page.getViewport({ scale: 1.75 });
+            var canvas = document.createElement("canvas");
+            var ctx = canvas.getContext("2d");
             canvas.width = viewport.width;
             canvas.height = viewport.height;
+            if (ctx) {
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
             await page.render({ canvasContext: ctx, viewport: viewport }).promise;
-            const imgWrap = document.createElement("div");
+            var imgWrap = document.createElement("div");
             imgWrap.className = pageNum > 1 ? "receipt-img-wrap page-break" : "receipt-img-wrap";
-            const img = document.createElement("img");
+            var img = document.createElement("img");
             img.src = canvas.toDataURL("image/jpeg", 0.92);
-            img.className = "receipt-img";
+            img.className = host.getAttribute("data-standalone-invoice") === "true" ? "receipt-img receipt-img-invoice" : "receipt-img";
             img.alt = "Lampiran PDF Halaman " + pageNum;
             imgWrap.appendChild(img);
             host.appendChild(imgWrap);
@@ -2442,9 +2837,12 @@ function wrapPrintableHtml(title: string, innerHtml: string): string {
           if (statusEl) statusEl.textContent = "Lampiran PDF termuat: " + done + "/" + hosts.length;
         } catch (err) {
           console.error("Gagal render PDF lampiran:", url, err);
+          var errMsg = err && err.message ? " (" + escHtml(err.message) + ")" : "";
           host.innerHTML =
-            '<div class="pdf-receipt-error">Lampiran PDF tidak dapat dirender otomatis. <a href="' +
-            url +
+            '<div class="pdf-receipt-error">Lampiran PDF tidak dapat dirender otomatis' +
+            errMsg +
+            '. <a href="' +
+            escHtml(resolveAbsUrl(url)) +
             '" target="_blank" rel="noopener noreferrer">Klik di sini untuk membuka PDF asli</a></div>';
         }
       }
@@ -2513,6 +2911,8 @@ function wrapPrintableHtml(title: string, innerHtml: string): string {
     }
     .page-break { page-break-before: always; break-before: page; padding-top: 8px; }
     .receipt-att-page { page-break-inside: avoid; }
+    .receipt-att-standalone { padding: 0; }
+    .receipt-img-invoice { max-width: 100%; max-height: 266mm; object-fit: contain; border: none; border-radius: 0; }
     .receipt-att-head {
       border: 1px solid #cbd5e1;
       border-left: 4px solid #00ADB5;

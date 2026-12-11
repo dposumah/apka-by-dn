@@ -55,9 +55,10 @@ export type RabPosCode =
   | "7d";
 
 /**
- * 18 Pos RAB khusus lingkup Wilayah 2 (mengeluarkan 5 pos pusat/lintas-wilayah A.1, A.2, B.5a, B.7b, B.7d).
+ * 19 Pos RAB aktif lingkup Wilayah 2 (mengeluarkan 4 pos pusat/lintas-wilayah A.1, B.5a, B.7b, B.7d).
  */
 export const WILAYAH_2_EXCLUSIVE_RAB_CODES: ReadonlySet<string> = new Set([
+  "2",
   "3",
   "4",
   "5",
@@ -80,7 +81,6 @@ export const WILAYAH_2_EXCLUSIVE_RAB_CODES: ReadonlySet<string> = new Set([
 
 export const CENTRAL_SHARED_RAB_CODES: ReadonlySet<string> = new Set([
   "1",
-  "2",
   "5a",
   "7b",
   "7d",
@@ -138,15 +138,14 @@ export const RAB_POS_CATALOG: RabPosCatalogMeta[] = [
     displayCode: "A.2",
     group: "A",
     shortTitle: "Tim Program — Penyusunan Modul",
-    fullTitle: "Pos A.2 — Tim Program Koding KA & Robotika (Penyusunan Modul SMP & SMA)",
-    rabFormula: "porsi 6/17 × 40 modul × 2 jenjang",
-    rabBudget: 141176471,
-    template13Ref: "Pos A.2 · SK Tim Program, naskah modul SMP & SMA, BAST, invoice & kwitansi",
+    fullTitle: "Pos A.2 — Tim Program Koding KA & Robotika (Penyusunan Modul SMP)",
+    rabFormula: "13 modul × Rp5.000.000",
+    rabBudget: 65000000,
+    template13Ref: "Pos A.2 · SK Tim Program, naskah modul SMP (13 modul), BAST, invoice RE & kwitansi (PPh 23 2%)",
     defaultKop: "robotic",
-    defaultDocs: { includeInvoice: true, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: true },
+    defaultDocs: { includeInvoice: true, includeTandaTerima: false, includeSlipGaji: false, includeKwitansi: true },
     isMonthlyByDefault: false,
-    hasTahap1Preset: true,
-    tahap1Label: "Tahap I 80% = Rp112.941.177",
+    hasTahap1Preset: false,
     pdfDocType: "INVOICE_KUITANSI_MITRA",
   },
   {
@@ -431,9 +430,9 @@ export const RAB_POS_CATALOG: RabPosCatalogMeta[] = [
     fullTitle: "Pos B.7a — Pengadaan ATK, Pencetakan Buku & Perlengkapan (6 Lokasi)",
     rabFormula: "6 lokasi × Rp5.055.900",
     rabBudget: 30335400,
-    template13Ref: "Pos B.7a · Nota/invoice cetak & ATK, berita acara serah terima, kwitansi",
-    defaultKop: "lpd",
-    defaultDocs: { includeInvoice: true, includeTandaTerima: false, includeSlipGaji: false, includeKwitansi: true },
+    template13Ref: "Pos B.7a · Invoice tersendiri Bintang Cemerlang Stationery (PDF) + Tanda Terima per lokasi SNT",
+    defaultKop: "maleo",
+    defaultDocs: { includeInvoice: false, includeTandaTerima: true, includeSlipGaji: false, includeKwitansi: false },
     isMonthlyByDefault: false,
     hasTahap1Preset: true,
     tahap1Label: "Tahap I 80% = Rp24.268.320",
@@ -509,16 +508,13 @@ function defaultSlipProfileForPos(meta: RabPosCatalogMeta) {
   const npwpNik = isAdmin
     ? DEFAULT_SNT_ADMIN_PROFILE.npwpNik
     : DEFAULT_SNT_KORWIL_PROFILE.npwpNik;
-  const bankStr = isAdmin
-    ? DEFAULT_SNT_ADMIN_PROFILE.rekening
-    : DEFAULT_SNT_KORWIL_PROFILE.rekening;
 
   return {
     slipNamaPenerima: nama,
     slipPeranJabatan: peran,
     slipKegiatan: DEFAULT_SLIP_KEGIATAN_LABEL,
     slipNpwpNik: npwpNik,
-    slipRekening: bankStr,
+    slipRekening: "",
     slipDisiapkanOleh: DEFAULT_SNT_ADMIN_PROFILE.nama,
   };
 }
@@ -585,9 +581,10 @@ export function isKorwilRealExpensePos(code: string): boolean {
 }
 
 /**
- * Pos RAB transportasi PP yang tetap wajib menggunakan nilai tiket aktual (REAL)
- * beserta lampiran bukti tiket sesuai catatan R16/R17 BKU Utama:
- * - B.2a: Perjalanan Dinas Korwil - Transportasi
+ * Pos RAB tiket transportasi PP & penginapan yang menggunakan data pengeluaran aktual (REAL)
+ * beserta lampiran dokumen pendukung (tiket / boarding pass / bill hotel) yang sudah diupload:
+ * - B.2a: Perjalanan Dinas Korwil - Transportasi (Tiket)
+ * - B.2c: Perjalanan Dinas Korwil - Penginapan (Bill Hotel)
  * - B.3a: Biaya Perjalanan Pindah Fasilitator (Transport PP)
  */
 export function isActualTicketTransportPos(code: string): boolean {
@@ -595,7 +592,7 @@ export function isActualTicketTransportPos(code: string): boolean {
     .trim()
     .toLowerCase()
     .replace(/^[ab]\.?/, "");
-  return c === "2a" || c === "3a";
+  return c === "2a" || c === "2c" || c === "3a";
 }
 
 /**
@@ -805,19 +802,33 @@ export function buildDefaultRabPosDraft(
       ...d,
       ...baseFlags,
       ...defaultBank,
+      kopSurat: "robotic",
+      useRoboticPackageInvoice: true,
+      invoiceNo: "INV/RE/2026/X/001",
+      roboticInvoiceDate: "2026-10-23",
+      jatuhTempo: "2026-10-30",
+      tanggalDokumen: "2026-10-30",
+      bankName: profile?.reBankName?.trim() || "BCA",
+      bankAccount: profile?.reBankAccount?.trim() || "704 082 7000",
+      bankHolder: profile?.reBankHolder?.trim() || "PT Jully Tjindrawan Robotik",
+      programLabel: "SNT Wilayah 2 (KKA & Robotika)",
+      catatanInvoice: "Mohon cantumkan nomor invoice pada keterangan transfer.",
       signerName,
-      periodeLabel: "September – Desember 2026 (Pagu RAB Penuh)",
+      signerTitle: "CEO, PT Jully Tjindrawan Robotik",
+      judulDokumen: "Paket Penyusunan Modul Koding, KA & Robotika Jenjang SMP",
+      periodeLabel: "Oktober 2026",
+      catatan: "Pagu RAB A.2: 13 modul × Rp5.000.000 = Rp65.000.000 (PPh 23 2% = Rp1.300.000, Netto Rp63.700.000)",
       items: [
         {
           id: "a2-rab-1",
-          tanggal: "2026-11-26",
+          tanggal: "2026-10-30",
           lokasi: "Wilayah 2 (6 Lokasi)",
-          uraian: "Penyusunan Modul Pembelajaran Koding, KA & Robotika Jenjang SMP & SMA (Porsi 6/17 × 40 modul × 2 jenjang)",
-          penerima: signerName,
-          volume: 1,
-          satuan: "paket",
-          hargaSatuan: 141176471,
-          nominal: 141176471,
+          uraian: "Paket penyusunan modul Koding dan Kecerdasan Artifisial (KKA) & Robotika jenjang SMP (13 modul × Rp5.000.000)",
+          penerima: "PT Jully Tjindrawan Robotik",
+          volume: 13,
+          satuan: "modul",
+          hargaSatuan: 5000000,
+          nominal: 65000000,
         },
       ],
     };
@@ -1068,7 +1079,8 @@ export function buildDefaultRabPosDraft(
       ...d,
       ...baseFlags,
       ...roboticBank,
-      invoiceNo: "INV/RE/2026/XII/001",
+      invoiceNo: "INV/RE/2026/IX/001",
+      roboticInvoiceDate: "2026-09-09",
       tanggalDokumen: "2026-10-09",
       signerName,
       items: [
@@ -1093,7 +1105,8 @@ export function buildDefaultRabPosDraft(
       ...d,
       ...baseFlags,
       ...roboticBank,
-      invoiceNo: "INV/RE/2026/XII/001",
+      invoiceNo: "INV/RE/2026/IX/001",
+      roboticInvoiceDate: "2026-09-09",
       tanggalDokumen: "2026-09-15",
       signerName,
       items: [
@@ -1118,7 +1131,8 @@ export function buildDefaultRabPosDraft(
       ...legacy,
       ...baseFlags,
       ...roboticBank,
-      invoiceNo: "INV/RE/2026/XII/001",
+      invoiceNo: "INV/RE/2026/IX/001",
+      roboticInvoiceDate: "2026-09-09",
       tanggalDokumen: "2026-09-21",
       signerName,
       judulDokumen: meta.fullTitle,
@@ -1226,6 +1240,8 @@ export function buildDefaultRabPosDraft(
       ...d,
       ...baseFlags,
       ...defaultBank,
+      includeReceiptAttachments: true,
+      catatan: "Invoice ATK Bintang Cemerlang Stationery terlampir.",
       signerName,
       periodeLabel: "September – Desember 2026 (Pagu RAB Penuh)",
       items: SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => ({

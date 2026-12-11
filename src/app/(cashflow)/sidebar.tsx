@@ -26,26 +26,19 @@ interface MenuItem {
 
 const menuItems: MenuItem[] = [
   { 
-    title: "Dashboard & Profit", 
+    title: "Ringkasan & Input", 
     href: "/cashflow", 
     icon: LayoutDashboard,
-    badge: "AI Insights" 
   },
   { 
-    title: "Transaksi Keuangan", 
+    title: "Buku Transaksi", 
     href: "/cashflow/transactions", 
     icon: Wallet 
   },
   { 
-    title: "Laporan Arus Kas", 
+    title: "Laporan Detail & Cetak", 
     href: "/cashflow/laporan", 
     icon: ClipboardList 
-  },
-  { 
-    title: "IYRC China 2026", 
-    href: "/cashflow/iyrc", 
-    icon: Globe,
-    badge: "RAB & Laba Rugi"
   },
 ]
 
