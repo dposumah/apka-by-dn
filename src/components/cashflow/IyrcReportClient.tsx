@@ -16,7 +16,6 @@ import {
   Download,
   Share2,
   Check,
-  AlertTriangle,
   ChevronDown,
   ChevronRight,
 } from "lucide-react";
@@ -24,8 +23,11 @@ import { formatCurrency, formatCompactRupiah } from "@/lib/format";
 import {
   IYRC_INFO,
   IYRC_PROGRAM_OPTIONS,
-  IYRC_UNBUDGETED_NOTES,
+  IYRC_SCOPE_OPTIONS,
+  type IyrcScopeFilter,
   computeIyrcLedgerSummary,
+  filterIyrcProgramsByScope,
+  filterIyrcTransactionsByScope,
 } from "@/lib/iyrc-utils";
 import type { CashflowTxRecord } from "@/components/cashflow/MarkPaidModal";
 
@@ -40,14 +42,25 @@ const PROGRAM_LABEL_MAP = new Map<string, string>(
 export default function IyrcReportClient({
   initialTransactions,
 }: IyrcReportClientProps) {
+  const [scope, setScope] = useState<IyrcScopeFilter>("ALL");
   const [selectedMonth, setSelectedMonth] = useState<string>("ALL");
   const [copiedWa, setCopiedWa] = useState(false);
   const [collapsedPos, setCollapsedPos] = useState<Record<string, boolean>>({});
 
-  // Daftar bulan unik dari data transaksi
+  const scopeMeta = useMemo(
+    () => IYRC_SCOPE_OPTIONS.find((s) => s.key === scope) || IYRC_SCOPE_OPTIONS[0],
+    [scope]
+  );
+
+  const scopeFilteredTransactions = useMemo(
+    () => filterIyrcTransactionsByScope(initialTransactions, scope),
+    [initialTransactions, scope]
+  );
+
+  // Daftar bulan unik dari data transaksi sesuai cakupan aktif
   const availableMonths = useMemo(() => {
     const map = new Map<string, string>();
-    for (const tx of initialTransactions) {
+    for (const tx of scopeFilteredTransactions) {
       const d = new Date(tx.date);
       if (Number.isNaN(d.getTime())) continue;
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
@@ -59,21 +72,26 @@ export default function IyrcReportClient({
       }
     }
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [initialTransactions]);
+  }, [scopeFilteredTransactions]);
 
   const scopedTransactions = useMemo(() => {
-    if (selectedMonth === "ALL") return initialTransactions;
-    return initialTransactions.filter((tx) => {
+    if (selectedMonth === "ALL") return scopeFilteredTransactions;
+    return scopeFilteredTransactions.filter((tx) => {
       const d = new Date(tx.date);
       if (Number.isNaN(d.getTime())) return false;
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
       return key === selectedMonth;
     });
-  }, [initialTransactions, selectedMonth]);
+  }, [scopeFilteredTransactions, selectedMonth]);
 
   const ledger = useMemo(
     () => computeIyrcLedgerSummary(scopedTransactions),
     [scopedTransactions]
+  );
+
+  const visiblePrograms = useMemo(
+    () => filterIyrcProgramsByScope(ledger.byProgram, scope),
+    [ledger.byProgram, scope]
   );
 
   const incomeRows = useMemo(
@@ -99,7 +117,8 @@ export default function IyrcReportClient({
 
   const handleCopyWhatsApp = async () => {
     const lines: string[] = [
-      `*LAPORAN LABA RUGI IYRC CHINA 2026*`,
+      `*${scopeMeta.reportTitle}*`,
+      `Cakupan: ${scopeMeta.label}`,
       `Periode: ${periodLabel}`,
       ``,
       `*RINGKASAN UTAMA*`,
@@ -108,12 +127,14 @@ export default function IyrcReportClient({
       `• *Laba Bersih: ${formatCurrency(ledger.projectedProfit)} (Margin ${ledger.projectedMarginPct.toFixed(1)}%)*`,
       ``,
       `*RINCIAN PENGELUARAN PER POS*`,
-      ...ledger.byBudgetPos.map(
-        (p) => `• ${p.code} ${p.shortLabel}: ${formatCurrency(p.total)} (${p.sharePct.toFixed(1)}%)`
-      ),
+      ...ledger.byBudgetPos
+        .filter((p) => p.total > 0)
+        .map(
+          (p) => `• ${p.code} ${p.shortLabel}: ${formatCurrency(p.total)} (${p.sharePct.toFixed(1)}%)`
+        ),
       ``,
       `*KEUNTUNGAN PER PROGRAM*`,
-      ...ledger.byProgram.map(
+      ...visiblePrograms.map(
         (p) =>
           `• ${p.shortLabel}: ${formatCurrency(p.profit)}${
             p.marginPct !== null ? ` (${p.marginPct.toFixed(1)}%)` : ""
@@ -132,7 +153,7 @@ export default function IyrcReportClient({
 
   const handleExportDetailCsv = () => {
     const rows: Array<Array<string | number>> = [
-      ["LAPORAN DETAIL LABA RUGI IYRC CHINA 2026", periodLabel, "", "", "", ""],
+      [scopeMeta.reportTitle, periodLabel, scopeMeta.label, "", "", ""],
       [],
       ["RINGKASAN EKSEKUTIF", "Nominal (IDR)", "Keterangan", "", "", ""],
       ["Total Pendapatan", ledger.totalIncome, `${ledger.incomeCount} transaksi`, "", "", ""],
@@ -167,7 +188,7 @@ export default function IyrcReportClient({
       ]),
       [],
       ["KEUNTUNGAN PER PROGRAM", "Pendapatan (IDR)", "Pengeluaran (IDR)", "Laba / (Rugi) (IDR)", "Margin (%)", "Jumlah Trx"],
-      ...ledger.byProgram.map((p) => [
+      ...visiblePrograms.map((p) => [
         p.label,
         p.incomeTotal,
         p.expenseTotal,
@@ -202,7 +223,7 @@ export default function IyrcReportClient({
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `Laporan_Detail_IYRC_2026_${selectedMonth}.csv`;
+    link.download = `Laporan_Detail_IYRC_2026_${scope}_${selectedMonth}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -212,66 +233,94 @@ export default function IyrcReportClient({
   return (
     <div className="space-y-6">
       {/* Toolbar Aksi Laporan (No Print) */}
-      <div className="no-print bg-white rounded-xl border border-slate-200 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl sm:text-2xl font-semibold text-slate-900 tracking-tight">
-            Laporan Detail &amp; Cetak IYRC China 2026
-          </h1>
-          <p className="text-sm text-slate-600">
-            Laporan laba rugi terperinci per sumber pendapatan, pos pengeluaran, program, dan arus kas bulanan.
-          </p>
+      <div className="no-print bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-xl sm:text-2xl font-semibold text-slate-900 tracking-tight">
+              Laporan Detail &amp; Cetak IYRC China 2026
+            </h1>
+            <p className="text-sm text-slate-600">
+              Pilih cakupan Semua IYRC, Tunas Bangsa, atau Gretha untuk melihat dan mencetak laporan terpisah.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 cursor-pointer"
+              aria-label="Pilih periode laporan"
+            >
+              <option value="ALL">Semua Periode (Kumulatif)</option>
+              {availableMonths.map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={handleCopyWhatsApp}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
+            >
+              {copiedWa ? (
+                <>
+                  <Check className="h-4 w-4 text-emerald-600" />
+                  Tersalin
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-4 w-4 text-teal-700" />
+                  Salin WA
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportDetailCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 transition-colors cursor-pointer"
+            >
+              <Download className="h-4 w-4" />
+              Export CSV
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer"
+            >
+              <Printer className="h-4 w-4" />
+              Cetak / PDF
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <select
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 cursor-pointer"
-            aria-label="Pilih periode laporan"
-          >
-            <option value="ALL">Semua Periode (Kumulatif)</option>
-            {availableMonths.map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
+        {/* Scope Switcher */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium">
+            {IYRC_SCOPE_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  setScope(opt.key);
+                  setSelectedMonth("ALL");
+                }}
+                className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                  scope === opt.key
+                    ? "bg-white text-slate-900 shadow-2xs font-semibold"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {opt.shortLabel}
+              </button>
             ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={handleCopyWhatsApp}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
-          >
-            {copiedWa ? (
-              <>
-                <Check className="h-4 w-4 text-emerald-600" />
-                Tersalin
-              </>
-            ) : (
-              <>
-                <Share2 className="h-4 w-4 text-teal-700" />
-                Salin WA
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportDetailCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 transition-colors cursor-pointer"
-          >
-            <Download className="h-4 w-4" />
-            Export CSV
-          </button>
-
-          <button
-            type="button"
-            onClick={handlePrint}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer"
-          >
-            <Printer className="h-4 w-4" />
-            Cetak / PDF
-          </button>
+          </div>
+          <span className="text-xs text-slate-500">
+            Cakupan aktif: <strong className="text-slate-800">{scopeMeta.label}</strong>
+          </span>
         </div>
       </div>
 
@@ -289,7 +338,7 @@ export default function IyrcReportClient({
           </div>
           <div className="text-right">
             <div className="text-sm font-bold text-slate-900">
-              LAPORAN LABA RUGI IYRC CHINA 2026
+              {scopeMeta.reportTitle}
             </div>
             <div className="text-xs text-slate-600">Periode: {periodLabel}</div>
             <div className="text-xs text-slate-500">
@@ -308,7 +357,7 @@ export default function IyrcReportClient({
       <section className="bg-white rounded-xl border border-slate-200 overflow-hidden print-break-inside-avoid">
         <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-900">
-            A. Ringkasan Eksekutif Laba Rugi ({periodLabel})
+            A. Ringkasan Eksekutif Laba Rugi · {scopeMeta.shortLabel} ({periodLabel})
           </h2>
           <span className="text-xs text-slate-500 tabular-nums">
             {ledger.totalCount} transaksi
@@ -522,7 +571,7 @@ export default function IyrcReportClient({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {ledger.byProgram.map((p) => (
+              {visiblePrograms.map((p) => (
                 <tr key={p.program}>
                   <td className="px-4 py-2.5">
                     <div className="font-medium text-slate-900">{p.label}</div>
@@ -682,19 +731,6 @@ export default function IyrcReportClient({
           </div>
         </section>
       )}
-
-      {/* BAGIAN F: CATATAN RISIKO & PENGESAHAN CETAK */}
-      <section className="bg-amber-50/60 rounded-xl border border-amber-200 p-5 space-y-2.5 print-break-inside-avoid">
-        <div className="flex items-center gap-2 text-amber-950 font-semibold text-sm">
-          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-          <span>Catatan Pos yang Perlu Diwaspadai</span>
-        </div>
-        <ul className="list-disc pl-5 space-y-1 text-xs text-amber-950">
-          {IYRC_UNBUDGETED_NOTES.map((note, idx) => (
-            <li key={idx}>{note}</li>
-          ))}
-        </ul>
-      </section>
 
       {/* BLOK TANDA TANGAN (KHUSUS CETAK) */}
       <div className="hidden print:grid grid-cols-2 gap-12 pt-10 text-xs text-slate-800 print-break-inside-avoid">

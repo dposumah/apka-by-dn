@@ -34,7 +34,11 @@ import {
   IYRC_PNL_VERSION,
   IYRC_PROGRAM_OPTIONS,
   IYRC_EXPENSE_BUDGET_POSITIONS,
+  IYRC_SCOPE_OPTIONS,
+  type IyrcScopeFilter,
   computeIyrcLedgerSummary,
+  filterIyrcProgramsByScope,
+  filterIyrcTransactionsByScope,
 } from "@/lib/iyrc-utils";
 import { resyncIyrcCashflowAndJournals } from "@/actions/iyrc";
 import TransactionForm from "@/components/cashflow/TransactionForm";
@@ -71,6 +75,7 @@ export default function IyrcOverviewClient({
   coaAccounts,
 }: IyrcOverviewClientProps) {
   const router = useRouter();
+  const [scope, setScope] = useState<IyrcScopeFilter>("ALL");
   const [showFormModal, setShowFormModal] = useState(false);
   const [autoOpenScanner, setAutoOpenScanner] = useState(false);
   const [defaultType, setDefaultType] = useState<"INCOME" | "EXPENSE">("EXPENSE");
@@ -84,10 +89,27 @@ export default function IyrcOverviewClient({
     [iyrcProject]
   );
 
-  const ledger = useMemo(
-    () => computeIyrcLedgerSummary(initialTransactions),
-    [initialTransactions]
+  const scopedTransactions = useMemo(
+    () => filterIyrcTransactionsByScope(initialTransactions, scope),
+    [initialTransactions, scope]
   );
+
+  const ledger = useMemo(
+    () => computeIyrcLedgerSummary(scopedTransactions),
+    [scopedTransactions]
+  );
+
+  const visiblePrograms = useMemo(
+    () => filterIyrcProgramsByScope(ledger.byProgram, scope),
+    [ledger.byProgram, scope]
+  );
+
+  const scopeDefaultProgram =
+    scope === "TUNAS_BANGSA"
+      ? "TUNAS_BANGSA"
+      : scope === "GRETHA"
+      ? "GRETHA"
+      : "";
 
   const posChartData = useMemo(
     () =>
@@ -103,18 +125,18 @@ export default function IyrcOverviewClient({
 
   const programChartData = useMemo(
     () =>
-      ledger.byProgram.map((p) => ({
+      visiblePrograms.map((p) => ({
         name: p.shortLabel,
         Pendapatan: p.incomeTotal,
         Pengeluaran: p.expenseTotal,
         Laba: p.profit,
       })),
-    [ledger.byProgram]
+    [visiblePrograms]
   );
 
   const recentTransactions = useMemo(
-    () => initialTransactions.slice(0, 8),
-    [initialTransactions]
+    () => scopedTransactions.slice(0, 8),
+    [scopedTransactions]
   );
 
   const openQuickInput = (
@@ -180,7 +202,14 @@ export default function IyrcOverviewClient({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => openQuickInput("EXPENSE", "TAMBAHAN", "STAF_RE", false)}
+              onClick={() =>
+                openQuickInput(
+                  "EXPENSE",
+                  "TAMBAHAN",
+                  scopeDefaultProgram || "STAF_RE",
+                  false
+                )
+              }
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer"
             >
               <Plus className="h-4 w-4" />
@@ -188,7 +217,14 @@ export default function IyrcOverviewClient({
             </button>
             <button
               type="button"
-              onClick={() => openQuickInput("INCOME", "", "SNT", false)}
+              onClick={() =>
+                openQuickInput(
+                  "INCOME",
+                  "",
+                  scopeDefaultProgram || "SNT",
+                  false
+                )
+              }
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium bg-teal-700 hover:bg-teal-800 text-white transition-colors cursor-pointer"
             >
               <Plus className="h-4 w-4" />
@@ -196,7 +232,14 @@ export default function IyrcOverviewClient({
             </button>
             <button
               type="button"
-              onClick={() => openQuickInput("EXPENSE", "", "", true)}
+              onClick={() =>
+                openQuickInput(
+                  "EXPENSE",
+                  "",
+                  scopeDefaultProgram,
+                  true
+                )
+              }
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
             >
               <Sparkles className="h-4 w-4 text-teal-700" />
@@ -212,6 +255,41 @@ export default function IyrcOverviewClient({
               <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`} />
               <span className="hidden sm:inline">Sinkron</span>
             </button>
+          </div>
+        </div>
+
+        {/* Scope Switcher: Semua IYRC | Tanpa Tunas Bangsa | Khusus Tunas Bangsa */}
+        <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap items-center gap-1 bg-slate-200/70 p-1 rounded-lg text-xs font-medium">
+            {IYRC_SCOPE_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setScope(opt.key)}
+                className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                  scope === opt.key
+                    ? "bg-white text-slate-900 shadow-2xs font-semibold"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {opt.shortLabel}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4">
+            <Link
+              href="/cashflow/tunas-bangsa"
+              className="text-xs font-medium text-teal-700 hover:text-teal-900 inline-flex items-center gap-1"
+            >
+              Halaman Tunas Bangsa <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
+            <Link
+              href="/cashflow/gretha"
+              className="text-xs font-medium text-teal-700 hover:text-teal-900 inline-flex items-center gap-1"
+            >
+              Halaman Gretha <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
           </div>
         </div>
 
@@ -384,7 +462,7 @@ export default function IyrcOverviewClient({
                 Pendapatan vs Pengeluaran per Program
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Perbandingan arus masuk dan keluar pada 5 alokasi program IYRC
+                Perbandingan arus masuk dan keluar pada {visiblePrograms.length} alokasi program IYRC
               </p>
             </div>
             <Link
@@ -479,7 +557,14 @@ export default function IyrcOverviewClient({
                     <td className="px-3 py-3 text-center">
                       <button
                         type="button"
-                        onClick={() => openQuickInput("EXPENSE", pos.key, "", false)}
+                        onClick={() =>
+                          openQuickInput(
+                            "EXPENSE",
+                            pos.key,
+                            scopeDefaultProgram,
+                            false
+                          )
+                        }
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 transition-colors cursor-pointer"
                       >
                         <Plus className="h-3 w-3" /> Catat
@@ -508,7 +593,7 @@ export default function IyrcOverviewClient({
                 Keuntungan per Program
               </h2>
               <p className="text-xs text-slate-500">
-                Rekonsiliasi live pendapatan dan pengeluaran 5 alokasi program
+                Rekonsiliasi live pendapatan dan pengeluaran {visiblePrograms.length} alokasi program
               </p>
             </div>
           </div>
@@ -524,7 +609,7 @@ export default function IyrcOverviewClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {ledger.byProgram.map((prog) => {
+                {visiblePrograms.map((prog) => {
                   const isThinMargin =
                     prog.marginPct !== null && prog.marginPct < 5 && prog.incomeTotal > 0;
                   return (
@@ -608,7 +693,7 @@ export default function IyrcOverviewClient({
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Transaksi Terbaru ({initialTransactions.length} total)
+              Transaksi Terbaru ({scopedTransactions.length} total)
             </h2>
             <p className="text-xs text-slate-500">
               Menampilkan 8 catatan paling mutakhir pada kegiatan IYRC China 2026

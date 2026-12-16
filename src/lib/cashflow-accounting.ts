@@ -145,6 +145,39 @@ export function inferIyrcBudgetPos(params: {
 }
 
 /**
+ * Menebak alokasi program IYRC dari deskripsi/vendor/kategori bila belum diisi manual.
+ */
+export function inferIyrcProgram(params: {
+  existingProgram?: string | null;
+  category?: string | null;
+  vendorName?: string | null;
+  description?: string | null;
+}): string | null {
+  if (params.existingProgram && params.existingProgram.trim() !== "") {
+    return params.existingProgram;
+  }
+  const text = `${params.category || ""} ${params.vendorName || ""} ${params.description || ""}`.toLowerCase();
+  if (
+    text.includes("tunas bangsa") ||
+    text.includes("hardian") ||
+    text.includes("benjamin") ||
+    text.includes("sebastian")
+  ) {
+    return "TUNAS_BANGSA";
+  }
+  if (text.includes("gretha") || text.includes("greta") || text.includes("kupang")) {
+    return "GRETHA";
+  }
+  if (text.includes("penawaran 001") || text.includes("kit snt") || text.includes("ppn keluaran")) {
+    return "KIT_SNT";
+  }
+  if (text.includes("snt") || text.includes("kemendikdasmen") || text.includes("chindra") || text.includes("farid")) {
+    return "SNT";
+  }
+  return null;
+}
+
+/**
  * Menghitung baris double-entry (totalDebit === totalCredit) untuk sinkronisasi
  * CashflowTransaction ke Jurnal Umum Akuntansi Utama.
  */

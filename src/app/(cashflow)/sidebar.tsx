@@ -15,6 +15,8 @@ import {
   Sparkles,
   Layers,
   Globe,
+  Users,
+  UserCircle,
 } from "lucide-react"
 
 interface MenuItem {
@@ -34,6 +36,16 @@ const menuItems: MenuItem[] = [
     title: "Buku Transaksi", 
     href: "/cashflow/transactions", 
     icon: Wallet 
+  },
+  { 
+    title: "Tunas Bangsa", 
+    href: "/cashflow/tunas-bangsa", 
+    icon: Users 
+  },
+  { 
+    title: "Gretha", 
+    href: "/cashflow/gretha", 
+    icon: UserCircle 
   },
   { 
     title: "Laporan Detail & Cetak", 

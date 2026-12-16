@@ -304,11 +304,47 @@ export async function ensureIyrcPnLCashflowSeeded(userId?: string | null) {
 }
 
 /**
- * Helper terpadu untuk seluruh 3 halaman Ruang Kerja Cashflow IYRC
- * (/cashflow, /cashflow/transactions, /cashflow/laporan).
+ * Helper terpadu untuk seluruh halaman Ruang Kerja Cashflow IYRC
+ * (/cashflow, /cashflow/transactions, /cashflow/laporan, /cashflow/tunas-bangsa, /cashflow/gretha).
  */
 export async function getIyrcWorkspaceData() {
   return getIyrcData();
+}
+
+/**
+ * Memindahkan satu atau beberapa transaksi IYRC ke alokasi program tertentu
+ * (misal memindahkan transaksi Tunas Bangsa yang sebelumnya belum ter-tag).
+ */
+export async function assignTransactionsToIyrcProgram(
+  transactionIds: string[],
+  program: "SNT" | "GRETHA" | "TUNAS_BANGSA" | "KIT_SNT" | "STAF_RE"
+) {
+  try {
+    const { error: authError, session } = await checkAuth(CASHFLOW_WRITE_ROLES);
+    if (authError || !session) {
+      return { success: false, error: authError || "Unauthorized" };
+    }
+    const cleanIds = Array.from(new Set((transactionIds || []).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { success: false, error: "Tidak ada transaksi yang dipilih" };
+    }
+
+    const updated = await prisma.cashflowTransaction.updateMany({
+      where: { id: { in: cleanIds } },
+      data: { iyrcProgram: program },
+    });
+
+    revalidatePath("/cashflow");
+    revalidatePath("/cashflow/transactions");
+    revalidatePath("/cashflow/laporan");
+    revalidatePath("/cashflow/tunas-bangsa");
+    revalidatePath("/cashflow/gretha");
+    revalidatePath("/cashflow/iyrc");
+    return { success: true, count: updated.count };
+  } catch (error: any) {
+    console.error("Error in assignTransactionsToIyrcProgram:", error);
+    return { success: false, error: error?.message || "Gagal memperbarui alokasi program" };
+  }
 }
 
 /**
@@ -418,6 +454,9 @@ export async function resyncIyrcCashflowAndJournals() {
 
     revalidatePath("/cashflow/iyrc");
     revalidatePath("/cashflow/transactions");
+    revalidatePath("/cashflow/laporan");
+    revalidatePath("/cashflow/tunas-bangsa");
+    revalidatePath("/cashflow/gretha");
     revalidatePath("/cashflow");
     revalidatePath("/jurnal");
     revalidatePath("/buku-besar");

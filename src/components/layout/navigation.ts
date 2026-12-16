@@ -274,6 +274,8 @@ export const NAV_GROUPS: Record<WorkspaceId, NavGroup[]> = {
       items: [
         { title: "Ringkasan & Input", href: "/cashflow", icon: LayoutDashboard },
         { title: "Buku Transaksi", href: "/cashflow/transactions", icon: Wallet },
+        { title: "Tunas Bangsa", href: "/cashflow/tunas-bangsa", icon: Users },
+        { title: "Gretha", href: "/cashflow/gretha", icon: UserCircle },
         { title: "Laporan Detail & Cetak", href: "/cashflow/laporan", icon: ClipboardList },
       ],
     },

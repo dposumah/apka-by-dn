@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth-check";
 import {
   inferIyrcBudgetPos,
+  inferIyrcProgram,
   syncCashflowTransactionToJournal,
 } from "@/lib/cashflow-accounting";
 import { ensureIyrcPnLCashflowSeeded } from "@/actions/iyrc";
@@ -146,7 +147,13 @@ function buildTransactionPersistenceData(data: any) {
         vendorName: data.vendorName,
         description: data.description,
       }),
-    iyrcProgram: data.iyrcProgram || null,
+    iyrcProgram:
+      data.iyrcProgram ||
+      inferIyrcProgram({
+        category: data.category,
+        vendorName: data.vendorName,
+        description: data.description,
+      }),
     taxWithheldAmount:
       data.taxWithheldAmount !== undefined &&
       data.taxWithheldAmount !== null &&
@@ -160,6 +167,8 @@ function revalidateCashflowRoutes() {
   revalidatePath("/cashflow");
   revalidatePath("/cashflow/transactions");
   revalidatePath("/cashflow/laporan");
+  revalidatePath("/cashflow/tunas-bangsa");
+  revalidatePath("/cashflow/gretha");
   revalidatePath("/cashflow/iyrc");
   revalidatePath("/jurnal");
   revalidatePath("/buku-besar");

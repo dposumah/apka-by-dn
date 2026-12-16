@@ -1729,10 +1729,122 @@ export interface IyrcLiveTransactionLike {
   status: string;
   description: string;
   category?: string | null;
+  vendorName?: string | null;
   iyrcBudgetPos?: string | null;
   iyrcProgram?: string | null;
   taxWithheldAmount?: number | null;
   journalEntry?: { id: string; entryNumber: string; status: string } | null;
+}
+
+export type IyrcScopeFilter =
+  | "ALL"
+  | "NON_TUNAS_BANGSA"
+  | "TUNAS_BANGSA"
+  | "NON_GRETHA"
+  | "GRETHA";
+
+export const IYRC_SCOPE_OPTIONS: Array<{
+  key: IyrcScopeFilter;
+  label: string;
+  shortLabel: string;
+  reportTitle: string;
+}> = [
+  {
+    key: "ALL",
+    label: "Semua Kegiatan IYRC",
+    shortLabel: "Semua IYRC",
+    reportTitle: "LAPORAN LABA RUGI IYRC CHINA 2026",
+  },
+  {
+    key: "NON_TUNAS_BANGSA",
+    label: "IYRC Tanpa Tunas Bangsa (SNT, Gretha, Kit & Bersama)",
+    shortLabel: "Tanpa Tunas Bangsa",
+    reportTitle: "LAPORAN LABA RUGI IYRC CHINA 2026 (NON TUNAS BANGSA)",
+  },
+  {
+    key: "TUNAS_BANGSA",
+    label: "Khusus Tunas Bangsa",
+    shortLabel: "Khusus Tunas Bangsa",
+    reportTitle: "LAPORAN LABA RUGI TUNAS BANGSA – IYRC CHINA 2026",
+  },
+  {
+    key: "NON_GRETHA",
+    label: "IYRC Tanpa Gretha (SNT, Tunas Bangsa, Kit & Bersama)",
+    shortLabel: "Tanpa Gretha",
+    reportTitle: "LAPORAN LABA RUGI IYRC CHINA 2026 (NON GRETHA)",
+  },
+  {
+    key: "GRETHA",
+    label: "Khusus Gretha (Pemda Kab. Kupang)",
+    shortLabel: "Khusus Gretha",
+    reportTitle: "LAPORAN LABA RUGI GRETHA – IYRC CHINA 2026",
+  },
+];
+
+export function filterIyrcTransactionsByScope<T extends IyrcLiveTransactionLike>(
+  transactions: T[],
+  scope: IyrcScopeFilter
+): T[] {
+  if (scope === "ALL") return transactions;
+  if (scope === "TUNAS_BANGSA") {
+    return transactions.filter((t) => t.iyrcProgram === "TUNAS_BANGSA");
+  }
+  if (scope === "NON_TUNAS_BANGSA") {
+    return transactions.filter((t) => t.iyrcProgram !== "TUNAS_BANGSA");
+  }
+  if (scope === "GRETHA") {
+    return transactions.filter((t) => t.iyrcProgram === "GRETHA");
+  }
+  return transactions.filter((t) => t.iyrcProgram !== "GRETHA");
+}
+
+const TUNAS_BANGSA_HINT_RE = /tunas\s*bangsa|hardian|benjamin|sebastian/i;
+const GRETHA_HINT_RE = /greth?a|tameno|pemda\s*(?:kab\.?\s*)?kupang/i;
+
+/**
+ * Mendeteksi transaksi IYRC yang teks uraian/vendornya menyebut Tunas Bangsa
+ * (mis. "Subsidi robot peserta Tunas Bangsa") tetapi belum dialokasikan ke program TUNAS_BANGSA.
+ */
+export function isPotentialTunasBangsaTransaction(
+  tx: Pick<IyrcLiveTransactionLike, "iyrcProgram" | "description" | "category" | "vendorName">
+): boolean {
+  if (tx.iyrcProgram === "TUNAS_BANGSA") return false;
+  const hay = `${tx.description || ""} ${tx.vendorName || ""} ${tx.category || ""}`;
+  return TUNAS_BANGSA_HINT_RE.test(hay);
+}
+
+/**
+ * Mendeteksi transaksi IYRC yang teks uraian/vendornya menyebut Gretha / Greta / Pemda Kupang
+ * tetapi belum dialokasikan ke program GRETHA.
+ */
+export function isPotentialGrethaTransaction(
+  tx: Pick<IyrcLiveTransactionLike, "iyrcProgram" | "description" | "category" | "vendorName">
+): boolean {
+  if (tx.iyrcProgram === "GRETHA") return false;
+  const hay = `${tx.description || ""} ${tx.vendorName || ""} ${tx.category || ""}`;
+  return GRETHA_HINT_RE.test(hay);
+}
+
+/**
+ * Mengembalikan daftar ringkasan program yang relevan untuk cakupan filter aktif.
+ */
+export function filterIyrcProgramsByScope<T extends { program: string }>(
+  programs: T[],
+  scope: IyrcScopeFilter
+): T[] {
+  if (scope === "TUNAS_BANGSA") {
+    return programs.filter((p) => p.program === "TUNAS_BANGSA");
+  }
+  if (scope === "NON_TUNAS_BANGSA") {
+    return programs.filter((p) => p.program !== "TUNAS_BANGSA");
+  }
+  if (scope === "GRETHA") {
+    return programs.filter((p) => p.program === "GRETHA");
+  }
+  if (scope === "NON_GRETHA") {
+    return programs.filter((p) => p.program !== "GRETHA");
+  }
+  return programs;
 }
 
 /**

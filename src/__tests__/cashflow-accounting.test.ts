@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildCashflowJournalLines,
   inferIyrcBudgetPos,
+  inferIyrcProgram,
   resolveCashAccountCode,
   suggestCashflowAccountCode,
 } from "../lib/cashflow-accounting";
@@ -14,6 +15,10 @@ import {
   IYRC_REVENUE_ITEMS,
   calculateIyrcUpNov26Scenario,
   computeIyrcLedgerSummary,
+  filterIyrcProgramsByScope,
+  filterIyrcTransactionsByScope,
+  isPotentialGrethaTransaction,
+  isPotentialTunasBangsaTransaction,
 } from "../lib/iyrc-utils";
 
 describe("cashflow-accounting & IYRC final sheet realisasi helpers", () => {
@@ -252,5 +257,161 @@ describe("cashflow-accounting & IYRC final sheet realisasi helpers", () => {
     });
     expect(plus1000.totalExpense - base.totalExpense).toBe(9566 * 1000 + 1500000);
     expect(base.netProfit - plus1000.netProfit).toBe(9566 * 1000 + 1500000);
+  });
+
+  it("separates Tunas Bangsa vs Non-Tunas Bangsa cleanly and detects misallocated Tunas Bangsa items", () => {
+    const seededTxs = [
+      ...IYRC_REVENUE_ITEMS.map((r, i) => ({
+        id: `rev-${i}`,
+        date: `${r.defaultDate}T00:00:00.000Z`,
+        type: "INCOME" as const,
+        amount: r.amount,
+        status: r.initialStatus,
+        description: r.description,
+        category: r.category,
+        vendorName: r.vendorName,
+        iyrcBudgetPos: r.budgetPos,
+        iyrcProgram: r.program,
+      })),
+      ...IYRC_CORE_EXPENSE_SEED_ITEMS.map((e, i) => ({
+        id: `core-${i}`,
+        date: `${e.date}T00:00:00.000Z`,
+        type: "EXPENSE" as const,
+        amount: e.amount,
+        status: e.initialStatus,
+        description: e.description,
+        category: e.category,
+        vendorName: e.vendorName,
+        iyrcBudgetPos: e.budgetPos,
+        iyrcProgram: e.program,
+      })),
+      ...IYRC_ADDITIONAL_EXPENSE_ITEMS.map((a, i) => ({
+        id: `add-${i}`,
+        date: `${a.date}T00:00:00.000Z`,
+        type: "EXPENSE" as const,
+        amount: a.amount,
+        status: a.initialStatus,
+        description: a.description,
+        category: a.category,
+        vendorName: a.vendorName,
+        iyrcBudgetPos: a.budgetPos,
+        iyrcProgram: a.program,
+      })),
+    ];
+
+    const tbOnly = computeIyrcLedgerSummary(
+      filterIyrcTransactionsByScope(seededTxs, "TUNAS_BANGSA")
+    );
+    const nonTb = computeIyrcLedgerSummary(
+      filterIyrcTransactionsByScope(seededTxs, "NON_TUNAS_BANGSA")
+    );
+
+    expect(tbOnly.totalIncome).toBe(79500000);
+    expect(tbOnly.totalExpense).toBe(77741000);
+    expect(tbOnly.actualProfit).toBe(1759000);
+
+    expect(nonTb.totalIncome).toBe(299345360);
+    expect(nonTb.totalExpense).toBe(250435602);
+    expect(nonTb.actualProfit).toBe(48909758);
+    expect(tbOnly.actualProfit + nonTb.actualProfit).toBe(50668758);
+
+    expect(
+      inferIyrcProgram({
+        description: "Subsidi robot peserta Tunas Bangsa",
+      })
+    ).toBe("TUNAS_BANGSA");
+
+    expect(
+      isPotentialTunasBangsaTransaction({
+        iyrcProgram: "STAF_RE",
+        description: "Subsidi robot peserta Tunas Bangsa",
+      })
+    ).toBe(true);
+    expect(
+      isPotentialTunasBangsaTransaction({
+        iyrcProgram: "TUNAS_BANGSA",
+        description: "Subsidi robot peserta Tunas Bangsa",
+      })
+    ).toBe(false);
+  });
+
+  it("separates Gretha vs Non-Gretha cleanly and detects misallocated Gretha items without false positives", () => {
+    const seededTxs = [
+      ...IYRC_REVENUE_ITEMS.map((r, i) => ({
+        id: `rev-${i}`,
+        date: `${r.defaultDate}T00:00:00.000Z`,
+        type: "INCOME" as const,
+        amount: r.amount,
+        status: r.initialStatus,
+        description: r.description,
+        category: r.category,
+        vendorName: r.vendorName,
+        iyrcBudgetPos: r.budgetPos,
+        iyrcProgram: r.program,
+      })),
+      ...IYRC_CORE_EXPENSE_SEED_ITEMS.map((e, i) => ({
+        id: `core-${i}`,
+        date: `${e.date}T00:00:00.000Z`,
+        type: "EXPENSE" as const,
+        amount: e.amount,
+        status: e.initialStatus,
+        description: e.description,
+        category: e.category,
+        vendorName: e.vendorName,
+        iyrcBudgetPos: e.budgetPos,
+        iyrcProgram: e.program,
+      })),
+      ...IYRC_ADDITIONAL_EXPENSE_ITEMS.map((a, i) => ({
+        id: `add-${i}`,
+        date: `${a.date}T00:00:00.000Z`,
+        type: "EXPENSE" as const,
+        amount: a.amount,
+        status: a.initialStatus,
+        description: a.description,
+        category: a.category,
+        vendorName: a.vendorName,
+        iyrcBudgetPos: a.budgetPos,
+        iyrcProgram: a.program,
+      })),
+    ];
+
+    const grethaOnly = computeIyrcLedgerSummary(
+      filterIyrcTransactionsByScope(seededTxs, "GRETHA")
+    );
+    const nonGretha = computeIyrcLedgerSummary(
+      filterIyrcTransactionsByScope(seededTxs, "NON_GRETHA")
+    );
+
+    expect(grethaOnly.totalIncome).toBe(47150000);
+    expect(grethaOnly.totalExpense).toBe(30400000);
+    expect(grethaOnly.actualProfit).toBe(16750000);
+
+    expect(nonGretha.totalIncome).toBe(331695360);
+    expect(nonGretha.totalExpense).toBe(297776602);
+    expect(nonGretha.actualProfit).toBe(33918758);
+    expect(grethaOnly.actualProfit + nonGretha.actualProfit).toBe(50668758);
+
+    expect(
+      filterIyrcProgramsByScope(grethaOnly.byProgram, "GRETHA").map((p) => p.program)
+    ).toEqual(["GRETHA"]);
+
+    expect(
+      isPotentialGrethaTransaction({
+        iyrcProgram: "STAF_RE",
+        description: "Tambahan biaya akomodasi Greta Tameno",
+      })
+    ).toBe(true);
+    expect(
+      isPotentialGrethaTransaction({
+        iyrcProgram: "SNT",
+        description: "Spanduk Flexy IYRC SNT Tidore & SNT Kupang",
+      })
+    ).toBe(false);
+    expect(
+      isPotentialGrethaTransaction({
+        iyrcProgram: "GRETHA",
+        description: "Biaya Peserta IYRC Pemda Kupang a.n Greta Tameno",
+      })
+    ).toBe(false);
   });
 });
