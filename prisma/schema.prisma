@@ -628,12 +628,17 @@ model Fasilitator {
   email             String?
   bankName          String?
   bankAccount       String?
+  namaRekening      String?
+  nik               String?
+  npwp              String?
   npwpNik           String?
   statusKepegawaian String?
   pangkatGolongan   String?
   lokasiSNT         String?
   ktpUrl            String?
+  pasFotoUrl        String?
   ttdUrl            String?
+  dokumenData       Json?
 
   userId String? @unique
   user   User?   @relation(fields: [userId], references: [id])

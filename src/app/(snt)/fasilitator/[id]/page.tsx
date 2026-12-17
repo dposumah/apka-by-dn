@@ -10,7 +10,7 @@ import Link from 'next/link'
 export default async function FasilitatorDetailPage(props: { params: Promise<{ id: string }> }) {
   const params = await props.params
   const f = await getFasilitatorDetail(params.id)
-  
+
   if (!f) return <div className="p-8">Fasilitator tidak ditemukan.</div>
 
   const totalHonor = f.expenses
@@ -20,23 +20,48 @@ export default async function FasilitatorDetailPage(props: { params: Promise<{ i
   return (
     <div className="p-8 space-y-6 max-w-5xl mx-auto">
       <Link href="/fasilitator" className="text-blue-600 hover:underline mb-4 inline-block">&larr; Kembali ke Daftar Fasilitator</Link>
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl font-bold tracking-tight">Profil Fasilitator</h1>
-        <Link href={`/fasilitator/` + f.id + `/edit`} className="inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:pointer-events-none ring-offset-background border border-slate-200 bg-white hover:bg-slate-100 hover:text-slate-900 h-10 py-2 px-4">
-          âœï¸ Edit Profil
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href={`/fasilitator/${f.id}/dokumen`}
+            className="inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors bg-[#0F2942] text-white hover:bg-[#173B5E] h-10 py-2 px-4"
+          >
+            SPK &amp; Pakta Integritas
+          </Link>
+          <Link
+            href={`/fasilitator/${f.id}/edit`}
+            className="inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors border border-slate-200 bg-white hover:bg-slate-100 hover:text-slate-900 h-10 py-2 px-4"
+          >
+            Edit Profil
+          </Link>
+        </div>
       </div>
-      
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="md:col-span-2 space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle>Data Akademik & Profil</CardTitle>
+              <CardTitle>Data Akademik &amp; Profil</CardTitle>
             </CardHeader>
             <CardContent className="grid grid-cols-2 gap-4 text-sm">
-              <div>
-                <span className="text-slate-500 block">Nama Lengkap</span>
-                <span className="font-medium text-lg">{f.namaLengkap}</span>
+              <div className="col-span-2 flex flex-wrap items-center gap-4 pb-2 border-b">
+                {f.pasFotoUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={f.pasFotoUrl}
+                    alt={`Pas Foto ${f.namaLengkap}`}
+                    className="h-24 w-20 rounded border border-slate-200 object-cover shrink-0"
+                  />
+                )}
+                <div>
+                  <span className="text-slate-500 block">Nama Lengkap</span>
+                  <span className="font-medium text-lg">{f.namaLengkap}</span>
+                  <div className="text-xs text-slate-600 mt-1 space-x-3 tabular-nums">
+                    <span>NIK: {f.nik || '-'}</span>
+                    <span>NPWP: {f.npwp || f.npwpNik || '-'}</span>
+                  </div>
+                </div>
               </div>
               <div>
                 <span className="text-slate-500 block">NIP / NUPTK</span>
@@ -45,7 +70,7 @@ export default async function FasilitatorDetailPage(props: { params: Promise<{ i
               <div>
                 <span className="text-slate-500 block">Status Kepegawaian</span>
                 <span className="font-medium">
-                  {f.statusKepegawaian || 'Non-ASN'} 
+                  {f.statusKepegawaian || 'Non-ASN'}
                   {f.statusKepegawaian === 'ASN' && f.pangkatGolongan && ` (${f.pangkatGolongan})`}
                 </span>
               </div>
@@ -66,7 +91,7 @@ export default async function FasilitatorDetailPage(props: { params: Promise<{ i
                 <span className="font-medium">{f.pendidikan || '-'}</span>
               </div>
               <div>
-                <span className="text-slate-500 block">Kontak / HP</span>
+                <span className="text-slate-500 block">No. WhatsApp / Kontak</span>
                 <span className="font-medium">{f.kontak || '-'}</span>
               </div>
               <div>
@@ -85,7 +110,26 @@ export default async function FasilitatorDetailPage(props: { params: Promise<{ i
                 <span className="text-slate-500 block">Lokasi SNT</span>
                 <span className="font-medium">{f.lokasiSNT || '-'}</span>
               </div>
-              
+              <div>
+                <span className="text-slate-500 block">Berkas Identitas</span>
+                <div className="flex flex-wrap gap-3 mt-1">
+                  {f.ktpUrl ? (
+                    <a href={f.ktpUrl} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline font-medium">
+                      Lihat KTP
+                    </a>
+                  ) : (
+                    <span className="text-slate-400">KTP belum ada</span>
+                  )}
+                  {f.pasFotoUrl ? (
+                    <a href={f.pasFotoUrl} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline font-medium">
+                      Lihat Pas Foto
+                    </a>
+                  ) : (
+                    <span className="text-slate-400">Pas foto belum ada</span>
+                  )}
+                </div>
+              </div>
+
               <div className="col-span-2 border-t pt-4 mt-2">
                 <span className="text-slate-500 block">Alamat / Wilayah</span>
                 <p className="font-medium mt-1">{f.alamat || '-'}</p>
@@ -93,11 +137,11 @@ export default async function FasilitatorDetailPage(props: { params: Promise<{ i
                   {f.kabKota || ''} {f.propinsi ? `- ${f.propinsi}` : ''}
                 </p>
               </div>
-              
+
               <div className="col-span-2 border-t pt-4">
                 <span className="text-slate-500 block">Bidang Keahlian / Kompetensi</span>
-                <p className="font-medium mt-1">{f.klusterKeahlian}</p>
-                <p className="text-slate-600 text-sm mt-1">{f.kompetensi}</p>
+                <p className="font-medium mt-1">{f.klusterKeahlian || '-'}</p>
+                <p className="text-slate-600 text-sm mt-1">{f.kompetensi || '-'}</p>
               </div>
             </CardContent>
           </Card>
@@ -226,5 +270,3 @@ export default async function FasilitatorDetailPage(props: { params: Promise<{ i
     </div>
   )
 }
-
-

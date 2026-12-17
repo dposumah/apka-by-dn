@@ -26,6 +26,8 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
   const [nip, setNip] = useState(initialData?.nipNuptk || '')
   const [ktpUrl, setKtpUrl] = useState(initialData?.ktpUrl || '')
   const [uploadingKtp, setUploadingKtp] = useState(false)
+  const [pasFotoUrl, setPasFotoUrl] = useState(initialData?.pasFotoUrl || '')
+  const [uploadingPasFoto, setUploadingPasFoto] = useState(false)
   const [ttdUrl, setTtdUrl] = useState(initialData?.ttdUrl || '')
   const [uploadingTtd, setUploadingTtd] = useState(false)
 
@@ -55,6 +57,24 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
       await alert(err.message || 'Terjadi kesalahan saat unggah KTP')
     } finally {
       setUploadingKtp(false)
+    }
+  }
+
+  const handlePasFotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Ukuran pas foto maksimal 5 MB')
+      return
+    }
+    setUploadingPasFoto(true)
+    try {
+      const url = await uploadFileClient(file, 'pas-foto')
+      setPasFotoUrl(url)
+    } catch (err: any) {
+      await alert(err.message || 'Terjadi kesalahan saat unggah pas foto')
+    } finally {
+      setUploadingPasFoto(false)
     }
   }
 
@@ -100,7 +120,10 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
       email: fd.get('email'),
       bankName: fd.get('bankName'),
       bankAccount: fd.get('bankAccount'),
-      npwpNik: fd.get('npwpNik'),
+      namaRekening: fd.get('namaRekening'),
+      nik: fd.get('nik'),
+      npwp: fd.get('npwp'),
+      npwpNik: fd.get('npwp') || fd.get('npwpNik') || fd.get('nik'),
       statusKepegawaian: fd.get('statusKepegawaian'),
       pangkatGolongan: fd.get('pangkatGolongan'),
       lokasiSNT: fd.get('lokasiSNT'),
@@ -110,6 +133,7 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
       defaultJPEkstra: fd.get('defaultJPEkstra') ? parseInt(fd.get('defaultJPEkstra') as string) : 4,
       jenisTugas: fd.get('jenisTugas') as string || 'INTRAKURIKULER',
       ktpUrl: ktpUrl,
+      pasFotoUrl: pasFotoUrl || null,
       ttdUrl: ttdUrl || null,
     }
 
@@ -286,7 +310,7 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
           </div>
           
           <div className="bg-slate-50 p-4 rounded-md border space-y-4">
-            <h3 className="font-semibold text-sm">Data Keuangan (Opsional)</h3>
+            <h3 className="font-semibold text-sm">Data Keuangan &amp; Identitas Pajak</h3>
             <div className="space-y-2">
               <Label>Bank</Label>
               <Input name="bankName" defaultValue={initialData?.bankName || ''} placeholder="BCA / Mandiri / BNI" />
@@ -296,8 +320,18 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
               <Input name="bankAccount" defaultValue={initialData?.bankAccount || ''} />
             </div>
             <div className="space-y-2">
-              <Label>NPWP / NIK</Label>
-              <Input name="npwpNik" defaultValue={initialData?.npwpNik || ''} />
+              <Label>Nama Sesuai Rekening</Label>
+              <Input name="namaRekening" defaultValue={initialData?.namaRekening || ''} placeholder="Nama pemilik rekening bank" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label>NIK (16 Digit KTP)</Label>
+                <Input name="nik" defaultValue={initialData?.nik || ''} placeholder="16 digit NIK" />
+              </div>
+              <div className="space-y-2">
+                <Label>NPWP</Label>
+                <Input name="npwp" defaultValue={initialData?.npwp || initialData?.npwpNik || ''} placeholder="15 atau 16 digit NPWP" />
+              </div>
             </div>
           </div>
         </div>
@@ -306,7 +340,7 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
       
           <div className="space-y-2 md:col-span-2 border p-4 rounded-md bg-slate-50 mt-4">
             <Label>Dokumen KTP</Label>
-            <p className="text-xs text-slate-500 mb-2">Unggah file foto KTP (Maks 2MB)</p>
+            <p className="text-xs text-slate-500 mb-2">Unggah file foto KTP (Maks 10MB)</p>
             {ktpUrl ? (
               <div className="flex flex-col gap-2">
                 <a href={ktpUrl} target="_blank" rel="noreferrer" data-preview-title="Dokumen KTP Fasilitator" className="text-blue-600 hover:underline text-sm font-medium">
@@ -324,8 +358,44 @@ export function FasilitatorForm({ initialData }: { initialData?: any }) {
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <Input type="file" accept="image/*" disabled={uploadingKtp} onChange={handleKtpUpload} className="max-w-xs" />
+                <Input type="file" accept="image/*,application/pdf" disabled={uploadingKtp} onChange={handleKtpUpload} className="max-w-xs" />
                 {uploadingKtp && <span className="text-sm text-slate-500">Mengunggah...</span>}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 md:col-span-2 border p-4 rounded-md bg-slate-50 mt-4">
+            <Label>Pas Foto Formal</Label>
+            <p className="text-xs text-slate-500 mb-2">Unggah pas foto terbaru (JPG/PNG/WEBP, Maks 5MB)</p>
+            {pasFotoUrl ? (
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="h-24 w-18 overflow-hidden rounded border border-slate-200 bg-white">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={pasFotoUrl}
+                    alt="Pas Foto Fasilitator"
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <a href={pasFotoUrl} target="_blank" rel="noreferrer" data-preview-title="Pas Foto Fasilitator" className="text-blue-600 hover:underline text-sm font-medium">
+                    Lihat Pas Foto Tersimpan
+                  </a>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-max"
+                    onClick={() => setPasFotoUrl('')}
+                  >
+                    Ganti Pas Foto
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingPasFoto} onChange={handlePasFotoUpload} className="max-w-xs" />
+                {uploadingPasFoto && <span className="text-sm text-slate-500">Mengunggah pas foto...</span>}
               </div>
             )}
           </div>

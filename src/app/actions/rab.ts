@@ -417,7 +417,17 @@ export async function getFasilitatorDetail(id: string) {
   return fasil;
 }
 
-export async function updateFasilitatorBank(id: string, bankName: string, bankAccount: string, npwpNik: string) {
+export async function updateFasilitatorBank(
+  id: string,
+  bankName: string,
+  bankAccount: string,
+  npwpNik: string,
+  extra?: {
+    namaRekening?: string;
+    nik?: string;
+    npwp?: string;
+  }
+) {
   const { error: authError, session } = await checkAuth();
   if (authError || !session) throw new Error(authError || 'Unauthorized');
   /* updateFasilitatorBank_auth */
@@ -428,10 +438,18 @@ export async function updateFasilitatorBank(id: string, bankName: string, bankAc
   }
   await prisma.fasilitator.update({
     where: { id },
-    data: { bankName, bankAccount, npwpNik }
+    data: {
+      bankName,
+      bankAccount,
+      npwpNik: extra?.npwp || npwpNik || extra?.nik || '',
+      ...(extra?.namaRekening !== undefined ? { namaRekening: extra.namaRekening || null } : {}),
+      ...(extra?.nik !== undefined ? { nik: extra.nik || null } : {}),
+      ...(extra?.npwp !== undefined ? { npwp: extra.npwp || null } : {}),
+    }
   })
   revalidatePath('/', 'layout')
   revalidatePath('/fasilitator/' + id)
+  revalidatePath('/fasilitator/' + id + '/dokumen')
   revalidatePath('/portal')
 }
 import * as bcrypt from 'bcryptjs'
@@ -479,11 +497,15 @@ export async function createFasilitator(data: any) {
       email: data.email || null,
       bankName: data.bankName || null,
       bankAccount: data.bankAccount || null,
-      npwpNik: data.npwpNik || null,
+      namaRekening: data.namaRekening || null,
+      nik: data.nik || null,
+      npwp: data.npwp || null,
+      npwpNik: data.npwpNik || data.npwp || data.nik || null,
         statusKepegawaian: data.statusKepegawaian || null,
         pangkatGolongan: data.pangkatGolongan || null,
         lokasiSNT: data.lokasiSNT || null,
       ktpUrl: data.ktpUrl || null,
+      pasFotoUrl: data.pasFotoUrl || null,
       ttdUrl: data.ttdUrl || null,
         besaranTransport: data.besaranTransport !== undefined ? parseFloat(data.besaranTransport) : 120000,
       jarakPPKm: data.jarakPPKm !== undefined ? parseFloat(data.jarakPPKm) : 0,
@@ -562,11 +584,15 @@ export async function createFasilitator(data: any) {
       email: data.email || null,
       bankName: data.bankName || null,
       bankAccount: data.bankAccount || null,
-      npwpNik: data.npwpNik || null,
+      namaRekening: data.namaRekening !== undefined ? (data.namaRekening || null) : undefined,
+      nik: data.nik !== undefined ? (data.nik || null) : undefined,
+      npwp: data.npwp !== undefined ? (data.npwp || null) : undefined,
+      npwpNik: data.npwpNik || data.npwp || data.nik || null,
       statusKepegawaian: data.statusKepegawaian || null,
       pangkatGolongan: data.pangkatGolongan || null,
         lokasiSNT: data.lokasiSNT || null,
       ktpUrl: data.ktpUrl !== undefined ? data.ktpUrl : undefined,
+      pasFotoUrl: data.pasFotoUrl !== undefined ? data.pasFotoUrl : undefined,
       ttdUrl: data.ttdUrl !== undefined ? data.ttdUrl : undefined,
       jenisTugas: data.jenisTugas || currentFasil?.jenisTugas || 'INTRAKURIKULER',
         besaranTransport: data.besaranTransport !== undefined ? parseFloat(data.besaranTransport) : currentFasil?.besaranTransport ?? 120000,

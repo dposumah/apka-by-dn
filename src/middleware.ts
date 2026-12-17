@@ -60,6 +60,6 @@ export const config = {
      * - login (login page)
      * - icon.png
      */
-    "/((?!api/auth|api/runtime-mode|vendor/|b/|_next/static|_next/image|favicon.ico|login|icon.png|$).*)",
+    "/((?!api/auth|api/runtime-mode|api/public/pendataan-fasilitator|pendataan-fasilitator|vendor/|b/|_next/static|_next/image|favicon.ico|login|icon.png|login-logo.png|kop-maleo.png|logo-lpd.png|logo-robotic-explorer.png|$).*)",
   ],
 };
