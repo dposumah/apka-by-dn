@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  applySignaturePresetMode,
   buildDefaultFacilitatorDokumenConfig,
   normalizeWhatsappInput,
   renderPaktaIntegritasHtml,
   renderSpkDocumentHtml,
+  resolveSignaturePresetMode,
   validatePublicFacilitatorInput,
   type FacilitatorProfileForDoc,
 } from "../lib/snt-fasilitator-dokumen";
@@ -138,5 +140,46 @@ describe("Pendataan Fasilitator validation and SPK/Pakta documents", () => {
     );
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("supports Dengan TTD and Tanpa TTD modes for both SPK and Pakta Integritas", () => {
+    const base = buildDefaultFacilitatorDokumenConfig(SAMPLE_FASILITATOR);
+
+    const denganTtd = applySignaturePresetMode(base, "DENGAN_TTD");
+    expect(resolveSignaturePresetMode(denganTtd, "SPK")).toBe("DENGAN_TTD");
+    expect(resolveSignaturePresetMode(denganTtd, "PAKTA")).toBe("DENGAN_TTD");
+
+    const spkDengan = renderSpkDocumentHtml(SAMPLE_FASILITATOR, denganTtd);
+    expect(spkDengan).toContain('alt="TTD Pihak Pertama"');
+    expect(spkDengan).toContain('alt="TTD Fasilitator"');
+    expect(spkDengan).toContain("/signatures/ttd-fasil.png");
+
+    const paktaDengan = renderPaktaIntegritasHtml(SAMPLE_FASILITATOR, denganTtd);
+    expect(paktaDengan).toContain('alt="TTD Fasilitator"');
+    expect(paktaDengan).toContain("/signatures/ttd-fasil.png");
+
+    const tanpaTtd = applySignaturePresetMode(base, "TANPA_TTD");
+    expect(resolveSignaturePresetMode(tanpaTtd, "SPK")).toBe("TANPA_TTD");
+    expect(resolveSignaturePresetMode(tanpaTtd, "PAKTA")).toBe("TANPA_TTD");
+
+    const spkTanpa = renderSpkDocumentHtml(SAMPLE_FASILITATOR, tanpaTtd);
+    expect(spkTanpa).not.toContain('alt="TTD Pihak Pertama"');
+    expect(spkTanpa).not.toContain('alt="TTD Fasilitator"');
+    expect(spkTanpa).not.toContain("/signatures/ttd-fasil.png");
+    expect(spkTanpa).toContain("Rocky Smart Lumowa, S.Pd., M.Pd.");
+    expect(spkTanpa).toContain("JULLY TJINDRAWAN");
+
+    const paktaTanpa = renderPaktaIntegritasHtml(SAMPLE_FASILITATOR, tanpaTtd);
+    expect(paktaTanpa).not.toContain('alt="TTD Fasilitator"');
+    expect(paktaTanpa).not.toContain("/signatures/ttd-fasil.png");
+    expect(paktaTanpa).toContain("Rocky Smart Lumowa, S.Pd., M.Pd.");
+
+    const spkKustom = {
+      ...base,
+      sertakanTtdPihakPertama: true,
+      sertakanTtdFasilitator: false,
+    };
+    expect(resolveSignaturePresetMode(spkKustom, "SPK")).toBe("KUSTOM");
+    expect(resolveSignaturePresetMode(spkKustom, "PAKTA")).toBe("TANPA_TTD");
   });
 });

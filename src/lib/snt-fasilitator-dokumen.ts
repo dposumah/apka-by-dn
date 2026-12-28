@@ -35,6 +35,41 @@ export const COMMON_INDONESIAN_BANKS = [
 
 export type FacilitatorDokumenKind = "SPK" | "PAKTA";
 
+export type SignaturePresetMode = "DENGAN_TTD" | "TANPA_TTD" | "KUSTOM";
+
+/** Determines whether the current config uses Dengan TTD, Tanpa TTD, or custom per-party signatures. */
+export function resolveSignaturePresetMode(
+  config: Pick<
+    FacilitatorDokumenConfig,
+    "sertakanTtdPihakPertama" | "sertakanTtdFasilitator"
+  >,
+  activeDoc: FacilitatorDokumenKind
+): SignaturePresetMode {
+  if (activeDoc === "PAKTA") {
+    return config.sertakanTtdFasilitator ? "DENGAN_TTD" : "TANPA_TTD";
+  }
+  if (config.sertakanTtdPihakPertama && config.sertakanTtdFasilitator) {
+    return "DENGAN_TTD";
+  }
+  if (!config.sertakanTtdPihakPertama && !config.sertakanTtdFasilitator) {
+    return "TANPA_TTD";
+  }
+  return "KUSTOM";
+}
+
+/** Returns a copy of config with both signatory signatures enabled or both cleared. */
+export function applySignaturePresetMode(
+  config: FacilitatorDokumenConfig,
+  mode: "DENGAN_TTD" | "TANPA_TTD"
+): FacilitatorDokumenConfig {
+  const enabled = mode === "DENGAN_TTD";
+  return {
+    ...config,
+    sertakanTtdPihakPertama: enabled,
+    sertakanTtdFasilitator: enabled,
+  };
+}
+
 export interface FacilitatorDokumenConfig {
   kopSurat: KopSuratOption;
   kotaPengesahan: string;

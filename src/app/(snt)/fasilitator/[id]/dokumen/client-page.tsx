@@ -14,11 +14,13 @@ import { saveFasilitatorDokumenConfig } from "@/app/actions/fasilitator-dokumen"
 import { useModal } from "@/components/modal-provider";
 import { KOP_OPTIONS_LIST } from "@/lib/snt-brand-kop";
 import {
+  applySignaturePresetMode,
   buildDefaultFacilitatorDokumenConfig,
   composePaktaLokasiPenempatan,
   composeSpkLokasiTugas,
   renderPaktaIntegritasHtml,
   renderSpkDocumentHtml,
+  resolveSignaturePresetMode,
   type FacilitatorDokumenConfig,
   type FacilitatorDokumenKind,
   type FacilitatorProfileForDoc,
@@ -103,6 +105,12 @@ export function FasilitatorDokumenClient({
     } finally {
       setSaving(false);
     }
+  };
+
+  const signatureMode = resolveSignaturePresetMode(config, activeDoc);
+
+  const handleSignaturePreset = (mode: "DENGAN_TTD" | "TANPA_TTD") => {
+    setConfig((prev) => applySignaturePresetMode(prev, mode));
   };
 
   const handlePrint = () => {
@@ -576,8 +584,152 @@ export function FasilitatorDokumenClient({
               </div>
             </div>
 
-            <div className="border-t border-slate-100 pt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-slate-700">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
+            <div className="border-t border-slate-100 pt-3 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800">
+                  Mode Tanda Tangan &amp; Lampiran
+                </span>
+                <span className="text-[11px] font-medium text-slate-500">
+                  {signatureMode === "DENGAN_TTD"
+                    ? "Dengan TTD"
+                    : signatureMode === "TANPA_TTD"
+                    ? "Tanpa TTD"
+                    : "Kustom"}
+                </span>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Pilih mode tanda tangan"
+                className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSignaturePreset("DENGAN_TTD")}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    signatureMode === "DENGAN_TTD"
+                      ? "bg-white text-[#0F2942] shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Dengan TTD
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSignaturePreset("TANPA_TTD")}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    signatureMode === "TANPA_TTD"
+                      ? "bg-white text-[#0F2942] shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Tanpa TTD
+                </button>
+              </div>
+
+              {signatureMode === "DENGAN_TTD" && !fasilitator.ttdUrl && (
+                <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                  TTD digital fasilitator belum tersedia di profil ini. Pada SPK hanya TTD &amp; Stempel PT JTR yang tampil, atau pilih Tanpa TTD untuk tanda tangan basah.
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-slate-700">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.sertakanMateraiBox}
+                    onChange={(e) =>
+                      updateField("sertakanMateraiBox", e.target.checked)
+                    }
+                  />
+                  <span>Kotak Materai Rp10.000</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.sertakanTtdPihakPertama}
+                    onChange={(e) =>
+                      updateField("sertakanTtdPihakPertama", e.target.checked)
+                    }
+                  />
+                  <span>TTD &amp; Stempel PT JTR</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.sertakanTtdFasilitator}
+                    onChange={(e) =>
+                      updateField("sertakanTtdFasilitator", e.target.checked)
+                    }
+                  />
+                  <span>Sertakan TTD Fasilitator</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.sertakanPasFoto}
+                    onChange={(e) => updateField("sertakanPasFoto", e.target.checked)}
+                  />
+                  <span>Sertakan Pas Foto</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.sertakanRekening}
+                    onChange={(e) =>
+                      updateField("sertakanRekening", e.target.checked)
+                    }
+                  />
+                  <span>Sertakan Rekening di SPK</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Panel Kanan: Pratinjau Dokumen A4 */}
+        <div className="lg:col-span-7 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5">
+            <div className="text-xs font-semibold text-slate-700">
+              Pratinjau {activeDoc === "SPK" ? "SPK" : "Pakta Integritas"}
+              <span className="ml-2 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                {signatureMode === "DENGAN_TTD"
+                  ? "Dengan TTD"
+                  : signatureMode === "TANPA_TTD"
+                  ? "Tanpa TTD"
+                  : "TTD Kustom"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <div
+                role="group"
+                aria-label="Mode tanda tangan pratinjau"
+                className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSignaturePreset("DENGAN_TTD")}
+                  className={`rounded px-2.5 py-1 font-semibold transition-colors cursor-pointer ${
+                    signatureMode === "DENGAN_TTD"
+                      ? "bg-[#0F2942] text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Dengan TTD
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSignaturePreset("TANPA_TTD")}
+                  className={`rounded px-2.5 py-1 font-semibold transition-colors cursor-pointer ${
+                    signatureMode === "TANPA_TTD"
+                      ? "bg-[#0F2942] text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Tanpa TTD
+                </button>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={config.sertakanMateraiBox}
@@ -585,52 +737,10 @@ export function FasilitatorDokumenClient({
                     updateField("sertakanMateraiBox", e.target.checked)
                   }
                 />
-                <span>Kotak Materai Rp10.000</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.sertakanTtdPihakPertama}
-                  onChange={(e) =>
-                    updateField("sertakanTtdPihakPertama", e.target.checked)
-                  }
-                />
-                <span>TTD &amp; Stempel PT JTR</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.sertakanTtdFasilitator}
-                  onChange={(e) =>
-                    updateField("sertakanTtdFasilitator", e.target.checked)
-                  }
-                />
-                <span>Sertakan TTD Fasilitator</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.sertakanPasFoto}
-                  onChange={(e) => updateField("sertakanPasFoto", e.target.checked)}
-                />
-                <span>Sertakan Pas Foto</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.sertakanRekening}
-                  onChange={(e) =>
-                    updateField("sertakanRekening", e.target.checked)
-                  }
-                />
-                <span>Sertakan Rekening di SPK</span>
+                <span>Materai</span>
               </label>
             </div>
           </div>
-        </div>
-
-        {/* Panel Kanan: Pratinjau Dokumen A4 */}
-        <div className="lg:col-span-7">
           <div className="rounded-xl border border-slate-300 bg-slate-200/80 p-3 sm:p-5">
             <iframe
               ref={iframeRef}
