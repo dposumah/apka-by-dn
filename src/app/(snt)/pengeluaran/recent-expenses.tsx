@@ -80,7 +80,7 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
   const [filterFasilitator, setFilterFasilitator] = useState('ALL')
   const [filterKwitansi, setFilterKwitansi] = useState('ALL') // 'ALL' | 'HAS_KWITANSI' | 'NO_KWITANSI'
   const [filterStatus, setFilterStatus] = useState('ALL') // 'ALL' | 'APPROVED' | 'PENDING' | 'REJECTED'
-  const [filterRealizationType, setFilterRealizationType] = useState<'ALL' | 'REAL' | 'PELAPORAN'>('ALL')
+  const [filterRealizationType, setFilterRealizationType] = useState<'ALL' | 'REAL' | 'PELAPORAN'>('REAL')
   const [filterLokasiSnt, setFilterLokasiSnt] = useState('ALL')
   const [filterMonth, setFilterMonth] = useState('ALL')
   const [showIotExpenses, setShowIotExpenses] = useState(false)
@@ -273,12 +273,26 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
 
       return true
     })
-  }, [scopedExpenses, filterCategory, filterFasilitator, filterLokasiSnt, filterKwitansi, filterStatus, filterRealizationType, searchQuery])
+  }, [scopedExpenses, filterCategory, filterFasilitator, filterLokasiSnt, filterMonth, filterKwitansi, filterStatus, filterRealizationType, searchQuery])
 
-  // Summary statistics
-  const totalFilteredAmount = useMemo(() => {
-    return filteredExpenses.reduce((sum: number, exp: any) => sum + (exp.amount || 0), 0)
+  // Summary statistics (pisahkan REAL vs PELAPORAN agar tidak pernah tercampur)
+  const totalFilteredRealAmount = useMemo(() => {
+    return filteredExpenses
+      .filter((exp: any) => exp.realizationType !== 'PELAPORAN')
+      .reduce((sum: number, exp: any) => sum + (exp.amount || 0), 0)
   }, [filteredExpenses])
+
+  const totalFilteredPelaporanAmount = useMemo(() => {
+    return filteredExpenses
+      .filter((exp: any) => exp.realizationType === 'PELAPORAN')
+      .reduce((sum: number, exp: any) => sum + (exp.amount || 0), 0)
+  }, [filteredExpenses])
+
+  const totalFilteredAmount = useMemo(() => {
+    if (filterRealizationType === 'REAL') return totalFilteredRealAmount
+    if (filterRealizationType === 'PELAPORAN') return totalFilteredPelaporanAmount
+    return totalFilteredRealAmount
+  }, [filterRealizationType, totalFilteredRealAmount, totalFilteredPelaporanAmount])
 
   // Pagination calculations
   const totalItems = filteredExpenses.length
@@ -664,14 +678,30 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
               </CardDescription>
             </div>
 
-            {/* Quick summary stats */}
-            <div className="flex items-center gap-3 bg-white px-4 py-2 rounded-lg border border-slate-200 shadow-xs">
-              <div className="text-right">
-                <span className="text-[11px] text-slate-500 block">Total Ditampilkan ({filteredExpenses.length})</span>
-                <span className="text-base font-bold text-slate-900">
-                  {formatCurrency(totalFilteredAmount)}
-                </span>
-              </div>
+            {/* Quick summary stats (terpisah REAL vs PELAPORAN) */}
+            <div className="flex flex-wrap items-center gap-3 bg-white px-4 py-2 rounded-lg border border-slate-200 shadow-xs">
+              {filterRealizationType === 'ALL' ? (
+                <>
+                  <div className="text-right">
+                    <span className="text-[11px] text-emerald-700 font-semibold block">Total REAL ({filteredExpenses.filter((e: any) => e.realizationType !== 'PELAPORAN').length})</span>
+                    <span className="text-sm font-bold text-emerald-700">{formatCurrency(totalFilteredRealAmount)}</span>
+                  </div>
+                  <div className="h-7 w-px bg-slate-200" />
+                  <div className="text-right">
+                    <span className="text-[11px] text-blue-700 font-semibold block">Total PELAPORAN ({filteredExpenses.filter((e: any) => e.realizationType === 'PELAPORAN').length})</span>
+                    <span className="text-sm font-bold text-blue-700">{formatCurrency(totalFilteredPelaporanAmount)}</span>
+                  </div>
+                </>
+              ) : (
+                <div className="text-right">
+                  <span className="text-[11px] text-slate-500 block">
+                    Total {filterRealizationType} ({filteredExpenses.length})
+                  </span>
+                  <span className="text-base font-bold text-slate-900">
+                    {formatCurrency(totalFilteredAmount)}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 

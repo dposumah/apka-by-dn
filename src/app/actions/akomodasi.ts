@@ -20,9 +20,13 @@ export async function createSewaRumah(data: any) {
   const userId = session.user.id
 
   const akomodasi = await prisma.$transaction(async (tx) => {
-    const rabItem = await tx.rabItem.findFirst({
-      where: { name: { contains: 'Akomodasi', mode: 'insensitive' } }
-    })
+    const rabItem =
+      (await tx.rabItem.findFirst({
+        where: { code: '3b', category: { name: { startsWith: 'B.' } } }
+      })) ||
+      (await tx.rabItem.findFirst({
+        where: { name: { contains: 'Bantuan Sewa Rumah', mode: 'insensitive' } }
+      }))
 
     let expenseId: string | null = null
     if (rabItem) {
@@ -32,6 +36,7 @@ export async function createSewaRumah(data: any) {
           amount: data.totalNominal,
           description: `Sewa Rumah - ${data.namaPemilik} (${data.periodeSewa})`,
           status: 'PENDING',
+          realizationType: 'REAL',
           createdById: userId,
           fasilitatorId: data.fasilitatorId,
         }
@@ -63,9 +68,13 @@ export async function createAkomodasiToT(data: any) {
   const userId = session.user.id
 
   const akomodasi = await prisma.$transaction(async (tx) => {
-    const rabItem = await tx.rabItem.findFirst({
-      where: { name: { contains: 'Akomodasi', mode: 'insensitive' } }
-    })
+    const rabItem =
+      (await tx.rabItem.findFirst({
+        where: { code: '4c', category: { name: { startsWith: 'B.' } } }
+      })) ||
+      (await tx.rabItem.findFirst({
+        where: { name: { contains: 'Akomodasi', mode: 'insensitive' } }
+      }))
 
     let expenseId: string | null = null
     if (rabItem) {
@@ -75,6 +84,7 @@ export async function createAkomodasiToT(data: any) {
           amount: data.totalNominal,
           description: `Akomodasi ToT - ${data.namaKegiatan} (${data.namaPenginapan})`,
           status: 'PENDING',
+          realizationType: 'REAL',
           createdById: userId,
           fasilitatorId: data.fasilitatorId,
         }

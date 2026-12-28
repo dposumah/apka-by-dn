@@ -132,14 +132,7 @@ export function PelaporanSwakelolaClientPage({
   } | null>(null);
 
   // Tab 1 (BKU) states
-  const activeMonths = useMemo(
-    () => getActiveSwakelolaMonths(config.includeAugust),
-    [config.includeAugust]
-  );
   const [selectedBkuMonth, setSelectedBkuMonth] = useState<string>("2026-09");
-  const effectiveBkuMonth = activeMonths.some((m) => m.key === selectedBkuMonth)
-    ? selectedBkuMonth
-    : activeMonths[0]?.key || "2026-09";
 
   const [newBkuKind, setNewBkuKind] = useState<SwakelolaManualBkuKind>("TRANSFER_PUSAT");
   const [newBkuDate, setNewBkuDate] = useState<string>("2026-09-01");
@@ -215,6 +208,21 @@ export function PelaporanSwakelolaClientPage({
     () => buildSwakelolaBkuMonths(extracted.expenses, config),
     [extracted.expenses, config]
   );
+
+  const activeMonths = useMemo(() => {
+    const base = getActiveSwakelolaMonths(config.includeAugust);
+    const byKey = new Map(base.map((m) => [m.key, m]));
+    for (const sheet of bkuMonths) {
+      if (!byKey.has(sheet.month.key)) {
+        byKey.set(sheet.month.key, sheet.month);
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.key.localeCompare(b.key));
+  }, [config.includeAugust, bkuMonths]);
+
+  const effectiveBkuMonth = activeMonths.some((m) => m.key === selectedBkuMonth)
+    ? selectedBkuMonth
+    : activeMonths[0]?.key || "2026-09";
 
   const currentBkuSheet =
     bkuMonths.find((s) => s.month.key === effectiveBkuMonth) || bkuMonths[0];
@@ -755,9 +763,9 @@ export function PelaporanSwakelolaClientPage({
             <span className="font-bold text-slate-700">Basis Data Transaksi RAB:</span>
             {(
               [
-                { id: "PELAPORAN_ONLY" as const, label: "Pelaporan SPJ (Default)" },
+                { id: "REAL" as const, label: "Real Kas (Transaksi Nyata)" },
+                { id: "PELAPORAN_ONLY" as const, label: "Pelaporan SPJ" },
                 { id: "PELAPORAN_SMART" as const, label: "Pelaporan Smart (Gabung Real)" },
-                { id: "REAL" as const, label: "Real Kas" },
               ]
             ).map((opt) => (
               <button
@@ -1895,7 +1903,7 @@ export function PelaporanSwakelolaClientPage({
             <Card className="border-amber-200 bg-amber-50/40">
               <CardContent className="p-3.5">
                 <div className="text-[11px] text-amber-800 font-medium">
-                  {currentRealisasiSheet.tidakTerserapLabel}
+                  {basis === "REAL" ? "Sisa Dana Transfer (Surplus Kas)" : currentRealisasiSheet.tidakTerserapLabel}
                 </div>
                 <div className="text-lg font-bold text-amber-950 mt-0.5">
                   {formatCurrency(currentRealisasiSheet.tidakTerserap)}
@@ -1903,6 +1911,17 @@ export function PelaporanSwakelolaClientPage({
               </CardContent>
             </Card>
           </div>
+
+          {basis === "REAL" && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+              <div>
+                <strong>Mode Laporan REAL (Kas Nyata):</strong> Sisa Pagu yang tidak terpakai dianggap sebagai keuntungan proyek.
+              </div>
+              <div className="font-bold text-sm text-emerald-800">
+                Sisa Pagu / Keuntungan (Pagu - Realisasi REAL): {formatCurrency(currentRealisasiSheet.totalSisaPagu)}
+              </div>
+            </div>
+          )}
 
           {/* Override Nominal Transfer Termin I & II (Opsional) */}
           {canManage && (
@@ -1972,7 +1991,9 @@ export function PelaporanSwakelolaClientPage({
                     <th rowSpan={2} className="py-2 px-2 text-right border-r border-slate-700 whitespace-nowrap">Jumlah Realisasi</th>
                     <th rowSpan={2} className="py-2 px-2 text-right border-r border-slate-700 whitespace-nowrap">Pagu</th>
                     <th rowSpan={2} className="py-2 px-2 text-right border-r border-slate-700 whitespace-nowrap">Saldo Dana Transfer</th>
-                    <th rowSpan={2} className="py-2 px-2 text-right whitespace-nowrap">Sisa Pagu</th>
+                    <th rowSpan={2} className="py-2 px-2 text-right whitespace-nowrap">
+                      {basis === "REAL" ? "Sisa / Keuntungan (Pagu - Real)" : "Sisa Pagu"}
+                    </th>
                   </tr>
                   <tr className="bg-slate-700 text-[10px]">
                     {currentRealisasiSheet.months.map((m) => (
@@ -2319,6 +2340,20 @@ export function PelaporanSwakelolaClientPage({
                               )}
                               {canManage && (
                                 <>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateExpenseTax(exp.id, { pph21: Math.round(exp.amount * 0.005) })}
+                                    className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-[9px] font-semibold text-emerald-800 border border-emerald-200"
+                                  >
+                                    +PPh 21 (0,5% TER)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateExpenseTax(exp.id, { pph21: Math.round(exp.amount * 0.025) })}
+                                    className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-[9px] font-semibold text-emerald-800 border border-emerald-200"
+                                  >
+                                    +PPh 21 (2,5%)
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => updateExpenseTax(exp.id, { pph21: Math.round(exp.amount * 0.05) })}

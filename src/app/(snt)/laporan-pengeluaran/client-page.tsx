@@ -34,7 +34,7 @@ export function LaporanClientPage({
     return initCat ? incoming : incoming.filter((e: any) => isPrimaryRabCategory(e.rabItem?.category?.name))
   })
   const [searchQuery, setSearchQuery] = useState('')
-  const [realizationView, setRealizationView] = useState<'COMPARE' | 'REAL' | 'PELAPORAN'>('COMPARE')
+  const [realizationView, setRealizationView] = useState<'COMPARE' | 'REAL' | 'PELAPORAN'>('REAL')
   const [startDate, setStartDate] = useState(searchParams.get('startDate') || '')
   const [endDate, setEndDate] = useState(searchParams.get('endDate') || '')
   const [selectedCategory, setSelectedCategory] = useState(initCat)
@@ -112,17 +112,21 @@ export function LaporanClientPage({
 
   const activeCategoryObj = primaryCategories.find((c: any) => c.id === selectedCategory)
 
-  // Real-time filtering based on search query & realizationView
-  const filteredExpenses = useMemo(() => {
-    const byType = expensesList.filter((exp) => {
+  const activeExpensesForView = useMemo(() => {
+    return expensesList.filter((exp) => {
+      if (deletedExpenseIds[exp.id]) return false;
       const t = exp.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL';
       if (realizationView === 'REAL') return t === 'REAL';
       if (realizationView === 'PELAPORAN') return t === 'PELAPORAN';
       return true;
     });
-    if (!searchQuery.trim()) return byType;
+  }, [expensesList, deletedExpenseIds, realizationView]);
+
+  // Real-time filtering based on search query & realizationView
+  const filteredExpenses = useMemo(() => {
+    if (!searchQuery.trim()) return activeExpensesForView;
     const q = searchQuery.toLowerCase().trim();
-    return byType.filter((exp) => {
+    return activeExpensesForView.filter((exp) => {
       const catName = exp.rabItem?.category?.name?.toLowerCase() || '';
       const itemName = exp.rabItem?.name?.toLowerCase() || '';
       const itemCode = exp.rabItem?.code?.toLowerCase() || '';
@@ -141,7 +145,7 @@ export function LaporanClientPage({
         dateStr.includes(q)
       );
     });
-  }, [expensesList, searchQuery, realizationView]);
+  }, [activeExpensesForView, searchQuery]);
 
   const openEditModal = (expense: any) => {
     setEditData({
@@ -205,22 +209,23 @@ export function LaporanClientPage({
   }
 
   const exportCSV = () => {
-    const dataToExport = searchQuery ? filteredExpenses : expensesList;
+    const dataToExport = filteredExpenses;
     if (!dataToExport.length) return notify('Tidak ada data untuk diexport');
     
-    const headers = ['Tanggal', 'Kategori RAB', 'Item RAB', 'Deskripsi', 'Nominal', 'Penerima', 'Status', 'Bukti Transfer'];
+    const headers = ['Tanggal', 'Jenis Realisasi', 'Kategori RAB', 'Item RAB', 'Deskripsi', 'Nominal', 'Penerima', 'Status', 'Bukti Transfer'];
     
     const rows = dataToExport.map(exp => {
       const date = new Date(exp.date).toLocaleDateString('id-ID');
-      const cat = exp.rabItem?.category?.name || '-';
-      const item = exp.rabItem?.name || '-';
+      const jenis = exp.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL';
+      const cat = (exp.rabItem?.category?.name || '-').replace(/,/g, ' ');
+      const item = (exp.rabItem?.name || '-').replace(/,/g, ' ');
       const desc = (exp.description || '').replace(/,/g, ' ');
       const amount = exp.amount;
-      const penerima = exp.fasilitator ? exp.fasilitator.namaLengkap : (exp.createdBy?.name || 'Lainnya');
+      const penerima = (exp.fasilitator ? exp.fasilitator.namaLengkap : (exp.createdBy?.name || 'Lainnya')).replace(/,/g, ' ');
       const status = exp.status;
       const bukti = getExpenseReceiptUrls(exp).join(' | ');
       
-      return [date, cat, item, desc, amount, penerima, status, bukti].join(',');
+      return [date, jenis, cat, item, desc, amount, penerima, status, bukti].join(',');
     });
     
     const csvContent = "data:text/csv;charset=utf-8," + [headers.join(','), ...rows].join("\n");
@@ -228,7 +233,7 @@ export function LaporanClientPage({
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
     const catLabel = activeCategoryObj ? activeCategoryObj.name.replace(/[^a-zA-Z0-9]/g, '_') : 'Semua';
-    link.setAttribute("download", `Laporan_Pengeluaran_${catLabel}_${startDate || 'All'}_${endDate || 'All'}.csv`);
+    link.setAttribute("download", `Laporan_Pengeluaran_${realizationView}_${catLabel}_${startDate || 'All'}_${endDate || 'All'}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -238,16 +243,105 @@ export function LaporanClientPage({
     window.print();
   }
 
-  const totalAmount = expensesList.reduce((acc, curr) => acc + curr.amount, 0);
-  const filteredTotalAmount = filteredExpenses.reduce((acc, curr) => acc + curr.amount, 0);
+  const hasDateFilter = Boolean(startDate || endDate);
 
-  const generateAutoNarasi = () => {
-    if (expensesList.length === 0) return "Belum ada pengeluaran pada periode ini.";
-    const highestItem = expensesList.reduce((acc, curr) => {
-      return curr.amount > acc.amount ? curr : acc;
-    }, expensesList[0]);
+  const realExpensesOnly = useMemo(
+    () => expensesList.filter((e) => !deletedExpenseIds[e.id] && e.realizationType !== 'PELAPORAN'),
+    [expensesList, deletedExpenseIds]
+  );
+  const pelaporanExpensesOnly = useMemo(
+    () => expensesList.filter((e) => !deletedExpenseIds[e.id] && e.realizationType === 'PELAPORAN'),
+    [expensesList, deletedExpenseIds]
+  );
+
+  const totalRealOnlyAmount = realExpensesOnly.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+  const totalPelaporanOnlyAmount = pelaporanExpensesOnly.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+
+  const filteredRealAmount = filteredExpenses
+    .filter((e) => e.realizationType !== 'PELAPORAN')
+    .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+  const filteredPelaporanAmount = filteredExpenses
+    .filter((e) => e.realizationType === 'PELAPORAN')
+    .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+
+  // Filtered categories for Section 1 Ringkasan Realisasi (strictly RAB Utama A & B)
+  const displayCategories = selectedCategory
+    ? primaryCategories.filter((c: any) => c.id === selectedCategory)
+    : primaryCategories;
+
+  const totalDisplayBudget = displayCategories?.reduce((acc: number, c: any) => {
+    return acc + (c.items || []).reduce((sum: number, it: any) => sum + (it.totalBudget || 0), 0);
+  }, 0) || 0;
+
+  // Map date-filtered expenses by rabItemId so Section A matches Section B when startDate/endDate is set
+  const dateFilteredByItemId = useMemo(() => {
+    const map = new Map<string, { realSum: number; realCount: number; pelSum: number; pelCount: number }>();
+    for (const exp of expensesList) {
+      if (deletedExpenseIds[exp.id]) continue;
+      const itemId = exp.rabItemId || exp.rabItem?.id;
+      if (!itemId) continue;
+      const entry = map.get(itemId) || { realSum: 0, realCount: 0, pelSum: 0, pelCount: 0 };
+      const amt = Number(exp.amount) || 0;
+      if (exp.realizationType === 'PELAPORAN') {
+        entry.pelSum += amt;
+        entry.pelCount += 1;
+      } else {
+        entry.realSum += amt;
+        entry.realCount += 1;
+      }
+      map.set(itemId, entry);
+    }
+    return map;
+  }, [expensesList, deletedExpenseIds]);
+
+  const hasOptimisticDeletes = Object.keys(deletedExpenseIds).length > 0;
+  const totalDisplayRealized = hasDateFilter
+    ? totalRealOnlyAmount
+    : displayCategories?.reduce((acc: number, c: any) => {
+        return acc + (c.items || []).reduce((sum: number, it: any) => {
+          if (!hasOptimisticDeletes) return sum + (it.realized || 0);
+          const liveReal = (Array.isArray(it.expenses) ? it.expenses : [])
+            .filter((e: any) => !deletedExpenseIds[e.id] && (e.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL') === 'REAL')
+            .reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
+          return sum + liveReal;
+        }, 0);
+      }, 0) || 0;
+
+  const totalDisplayRealizedTemplate = hasDateFilter
+    ? totalPelaporanOnlyAmount
+    : displayCategories?.reduce((acc: number, c: any) => {
+        return acc + (c.items || []).reduce((sum: number, it: any) => {
+          if (!hasOptimisticDeletes) return sum + (it.realizedTemplate ?? it.realized ?? 0);
+          const liveExps = (Array.isArray(it.expenses) ? it.expenses : []).filter((e: any) => !deletedExpenseIds[e.id]);
+          const pelExps = liveExps.filter((e: any) => e.realizationType === 'PELAPORAN');
+          const livePel = pelExps.reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
+          const liveReal = liveExps
+            .filter((e: any) => e.realizationType !== 'PELAPORAN')
+            .reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
+          if (isPelaporanOnlyReportRabCode(it.code)) return sum + livePel;
+          return sum + (pelExps.length > 0 ? livePel : liveReal);
+        }, 0);
+      }, 0) || 0;
+
+  const profitFromReal = totalDisplayBudget - totalDisplayRealized;
+
+  const generateAutoNarasi = (viewOverride?: 'COMPARE' | 'REAL' | 'PELAPORAN') => {
+    const mode = viewOverride || realizationView;
     const catPrefix = activeCategoryObj ? `untuk kategori "${activeCategoryObj.name}" ` : "";
-    return `Pada periode laporan ini, terdapat total pengeluaran ${catPrefix}sebesar ${formatCurrency(totalAmount)} yang berasal dari ${expensesList.length} transaksi. Pengeluaran tertinggi dialokasikan untuk item RAB "${highestItem?.rabItem?.name || '-'}" sebesar ${formatCurrency(highestItem.amount)}. Realisasi penggunaan dana sejauh ini telah dicatat dan dilampirkan sesuai dengan bukti transaksi yang sah.`;
+    if (mode === 'REAL') {
+      if (realExpensesOnly.length === 0) return "Belum ada transaksi REAL (kas aktual) pada periode ini.";
+      const highestItem = realExpensesOnly.reduce((acc, curr) => curr.amount > acc.amount ? curr : acc, realExpensesOnly[0]);
+      const profitLabel = profitFromReal >= 0
+        ? `Sisa anggaran (keuntungan proyek dari transaksi REAL) tercatat sebesar ${formatCurrency(profitFromReal)}.`
+        : `Terdapat selisih lebih pengeluaran REAL terhadap pagu sebesar ${formatCurrency(Math.abs(profitFromReal))}.`;
+      return `Berdasarkan data transaksi REAL (kas aktual) ${catPrefix}pada periode laporan ini, total pengeluaran riil adalah ${formatCurrency(totalRealOnlyAmount)} dari ${realExpensesOnly.length} transaksi terhadap pagu ${formatCurrency(totalDisplayBudget)}. Pengeluaran terbesar terdapat pada item RAB "${highestItem?.rabItem?.name || '-'}" sebesar ${formatCurrency(highestItem.amount)}. ${profitLabel}`;
+    }
+    if (mode === 'PELAPORAN') {
+      if (pelaporanExpensesOnly.length === 0) return "Belum ada entri PELAPORAN (SPJ) pada periode ini.";
+      const highestItem = pelaporanExpensesOnly.reduce((acc, curr) => curr.amount > acc.amount ? curr : acc, pelaporanExpensesOnly[0]);
+      return `Berdasarkan data entri PELAPORAN (SPJ) ${catPrefix}pada periode laporan ini, total pelaporan adalah ${formatCurrency(totalPelaporanOnlyAmount)} dari ${pelaporanExpensesOnly.length} transaksi. Alokasi terbesar pada item RAB "${highestItem?.rabItem?.name || '-'}" sebesar ${formatCurrency(highestItem.amount)}.`;
+    }
+    return `Pada periode laporan ini ${catPrefix}tercatat dua basis data terpisah: total pengeluaran REAL (kas aktual) sebesar ${formatCurrency(totalRealOnlyAmount)} (${realExpensesOnly.length} transaksi, sisa/keuntungan pagu ${formatCurrency(profitFromReal)}) dan total entri PELAPORAN (SPJ) sebesar ${formatCurrency(totalPelaporanOnlyAmount)} (${pelaporanExpensesOnly.length} transaksi).`;
   };
 
   const generateAutoUpcoming = () => {
@@ -271,48 +365,19 @@ export function LaporanClientPage({
       });
     }
     
-    return `Perkiraan Pengeluaran Mendatang:
-- Honorarium Fasilitator (Estimasi Maksimal Sisa Anggaran): ${formatCurrency(estHonor)}
-- Bantuan Transport / Sewa Rumah Fasilitator (Estimasi Maksimal Sisa Anggaran): ${formatCurrency(estTransport)}
-- Lain-lain: Rp 0`;
+    return `Ringkasan Sisa Pagu / Keuntungan Basis REAL:
+- Sisa Pagu / Keuntungan Total (Pagu - REAL): ${formatCurrency(profitFromReal)}
+- Sisa Pagu Honorarium (Basis REAL): ${formatCurrency(estHonor)}
+- Sisa Pagu Transport / Sewa Rumah (Basis REAL): ${formatCurrency(estTransport)}`;
   };
 
-  const [narasi, setNarasi] = useState(generateAutoNarasi());
-  const [upcoming, setUpcoming] = useState(generateAutoUpcoming());
+  const [narasi, setNarasi] = useState(() => generateAutoNarasi('REAL'));
+  const [upcoming, setUpcoming] = useState(() => generateAutoUpcoming());
 
-  // Filtered categories for Section 1 Ringkasan Realisasi (strictly RAB Utama A & B)
-  const displayCategories = selectedCategory
-    ? primaryCategories.filter((c: any) => c.id === selectedCategory)
-    : primaryCategories;
-
-  const totalDisplayBudget = displayCategories?.reduce((acc: number, c: any) => {
-    return acc + (c.items || []).reduce((sum: number, it: any) => sum + (it.totalBudget || 0), 0);
-  }, 0) || 0;
-
-  const hasOptimisticDeletes = Object.keys(deletedExpenseIds).length > 0;
-  const totalDisplayRealized = displayCategories?.reduce((acc: number, c: any) => {
-    return acc + (c.items || []).reduce((sum: number, it: any) => {
-      if (!hasOptimisticDeletes) return sum + (it.realized || 0);
-      const liveReal = (Array.isArray(it.expenses) ? it.expenses : [])
-        .filter((e: any) => !deletedExpenseIds[e.id] && (e.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL') === 'REAL')
-        .reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
-      return sum + liveReal;
-    }, 0);
-  }, 0) || 0;
-
-  const totalDisplayRealizedTemplate = displayCategories?.reduce((acc: number, c: any) => {
-    return acc + (c.items || []).reduce((sum: number, it: any) => {
-      if (!hasOptimisticDeletes) return sum + (it.realizedTemplate ?? it.realized ?? 0);
-      const liveExps = (Array.isArray(it.expenses) ? it.expenses : []).filter((e: any) => !deletedExpenseIds[e.id]);
-      const pelExps = liveExps.filter((e: any) => e.realizationType === 'PELAPORAN');
-      const livePel = pelExps.reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
-      const liveReal = liveExps
-        .filter((e: any) => e.realizationType !== 'PELAPORAN')
-        .reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
-      if (isPelaporanOnlyReportRabCode(it.code)) return sum + livePel;
-      return sum + (pelExps.length > 0 ? livePel : liveReal);
-    }, 0);
-  }, 0) || 0;
+  const handleChangeRealizationView = (nextView: 'COMPARE' | 'REAL' | 'PELAPORAN') => {
+    setRealizationView(nextView);
+    setNarasi(generateAutoNarasi(nextView));
+  };
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-6">
@@ -327,6 +392,12 @@ export function LaporanClientPage({
         </div>
         <div className="flex gap-2 flex-wrap">
           <Link
+            href="/pengeluaran"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors"
+          >
+            <span>+ Tambah / Cek Transaksi REAL</span>
+          </Link>
+          <Link
             href="/alat-bahan-iot?tab=rab-iot"
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md transition-colors"
           >
@@ -334,10 +405,10 @@ export function LaporanClientPage({
             <span>Kelola RAB IoT</span>
           </Link>
           <Button onClick={exportCSV} variant="outline" className="bg-white">
-            Export CSV Transaksi
+            Export CSV ({realizationView})
           </Button>
           <Button onClick={exportPDF} className="bg-slate-900 hover:bg-slate-800 text-white">
-            Print Laporan Lengkap (PDF)
+            Print Laporan ({realizationView})
           </Button>
         </div>
       </div>
@@ -350,14 +421,14 @@ export function LaporanClientPage({
             </div>
             <div className="flex flex-wrap gap-1.5">
               {[
-                { key: 'COMPARE' as const, label: 'Perbandingan (Real vs Pelaporan)' },
-                { key: 'REAL' as const, label: 'Khusus Real (Kas Aktual)' },
-                { key: 'PELAPORAN' as const, label: 'Khusus Pelaporan (Template)' },
+                { key: 'REAL' as const, label: `Khusus REAL / Kas Nyata (${realExpensesOnly.length} tx)` },
+                { key: 'PELAPORAN' as const, label: `Khusus PELAPORAN / SPJ (${pelaporanExpensesOnly.length} tx)` },
+                { key: 'COMPARE' as const, label: 'Perbandingan (Terpisah)' },
               ].map((opt) => (
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => setRealizationView(opt.key)}
+                  onClick={() => handleChangeRealizationView(opt.key)}
                   className={`px-3 py-1 rounded-md text-xs font-semibold border transition-colors ${
                     realizationView === opt.key
                       ? opt.key === 'REAL'
@@ -457,13 +528,52 @@ export function LaporanClientPage({
               Kategori: {activeCategoryObj.name}
             </h3>
           )}
-          <p className="text-center text-sm mt-1">{rabData?.project?.name === 'Proyek SNT' || !rabData?.project?.name ? 'Program KKA Sekolah Nasional Terintegrasi (SNT) Tahun 2026' : rabData.project.name}</p>
+          <p className="text-center text-sm mt-1">
+            {rabData?.name === 'Proyek SNT' || !rabData?.name
+              ? 'Program KKA Sekolah Nasional Terintegrasi (SNT) Tahun 2026'
+              : rabData.name}
+            {' · '}
+            Basis: {realizationView === 'REAL' ? 'Transaksi REAL (Kas Nyata)' : realizationView === 'PELAPORAN' ? 'Entri PELAPORAN (SPJ)' : 'Perbandingan REAL vs PELAPORAN'}
+          </p>
           {(startDate || endDate) ? <p className="text-center text-sm mt-1">Periode: {startDate || 'Awal'} s/d {endDate || 'Akhir'}</p> : <p className="text-center text-sm mt-1">Periode: Keseluruhan</p>}
           
           <div className="mt-6 mb-4 text-justify text-sm leading-relaxed">
             <p className="whitespace-pre-wrap">{narasi}</p>
           </div>
         </div>
+
+        {/* Ringkasan Keuntungan & Realisasi */}
+        {realizationView === 'REAL' && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <Card className="border-slate-200 bg-white">
+              <CardContent className="p-4">
+                <div className="text-xs font-semibold uppercase text-slate-500">Pagu RAB Utama</div>
+                <div className="text-xl font-bold text-slate-900 mt-1">{formatCurrency(totalDisplayBudget)}</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Kategori A &amp; B</div>
+              </CardContent>
+            </Card>
+            <Card className="border-rose-200 bg-rose-50/40">
+              <CardContent className="p-4">
+                <div className="text-xs font-semibold uppercase text-rose-700">Total Pengeluaran REAL</div>
+                <div className="text-xl font-bold text-rose-700 mt-1">{formatCurrency(totalDisplayRealized)}</div>
+                <div className="text-[11px] text-rose-600 mt-0.5">
+                  {realExpensesOnly.length} transaksi REAL · {totalDisplayBudget > 0 ? ((totalDisplayRealized / totalDisplayBudget) * 100).toFixed(1) : '0.0'}% pagu
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="border-emerald-200 bg-emerald-50/40">
+              <CardContent className="p-4">
+                <div className="text-xs font-semibold uppercase text-emerald-800">Sisa / Keuntungan Proyek (REAL)</div>
+                <div className={`text-xl font-bold mt-1 ${profitFromReal >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {formatCurrency(profitFromReal)}
+                </div>
+                <div className="text-[11px] text-emerald-700 mt-0.5">
+                  Pagu dikurangi total transaksi REAL
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        )}
 
         {/* SECTION 1: RAB Realisasi */}
         <Card className="shadow-sm print:shadow-none print:border-none">
@@ -488,10 +598,12 @@ export function LaporanClientPage({
                     ) : (
                       <>
                         <th className="py-2 px-4 text-right w-32">
-                          {realizationView === 'PELAPORAN' ? 'Pelaporan (Rp)' : 'Realisasi (Rp)'}
+                          {realizationView === 'PELAPORAN' ? 'Pelaporan (Rp)' : 'Realisasi REAL (Rp)'}
                         </th>
                         <th className="py-2 px-4 text-center w-24">% Pakai</th>
-                        <th className="py-2 px-4 text-right w-32">Sisa (Rp)</th>
+                        <th className="py-2 px-4 text-right w-36">
+                          {realizationView === 'REAL' ? 'Sisa / Keuntungan (Rp)' : 'Sisa (Rp)'}
+                        </th>
                       </>
                     )}
                   </tr>
@@ -512,23 +624,32 @@ export function LaporanClientPage({
                         const pelItemExps = liveItemExps.filter(
                           (e: any) => e.realizationType === 'PELAPORAN'
                         );
-                        const realSum = liveItemExps.length === (item.expenses?.length || 0)
-                          ? (item.realized || 0)
-                          : realItemExps.reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
-                        const pelSum = pelItemExps.reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
+                        const dateBucket = hasDateFilter ? dateFilteredByItemId.get(item.id) : null;
+                        const realSum = hasDateFilter
+                          ? (dateBucket?.realSum || 0)
+                          : liveItemExps.length === (item.expenses?.length || 0)
+                            ? (item.realized || 0)
+                            : realItemExps.reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
+                        const pelSum = hasDateFilter
+                          ? (dateBucket?.pelSum || 0)
+                          : pelItemExps.reduce((s: number, e: any) => s + (Number(e.amount) || 0), 0);
+                        const realCountForItem = hasDateFilter ? (dateBucket?.realCount || 0) : realItemExps.length;
+                        const pelCountForItem = hasDateFilter ? (dateBucket?.pelCount || 0) : pelItemExps.length;
                         const isPelaporanOnlyPos = isPelaporanOnlyReportRabCode(item.code);
-                        const itTemplate = isPelaporanOnlyPos
+                        const itTemplate = hasDateFilter
                           ? pelSum
-                          : pelItemExps.length > 0
+                          : isPelaporanOnlyPos
                             ? pelSum
-                            : realSum;
+                            : pelItemExps.length > 0
+                              ? pelSum
+                              : realSum;
                         const itActive = realizationView === 'PELAPORAN' ? itTemplate : realSum;
                         const activeCount =
                           realizationView === 'REAL'
-                            ? realItemExps.length
-                            : isPelaporanOnlyPos || pelItemExps.length > 0
-                              ? pelItemExps.length
-                              : realItemExps.length;
+                            ? realCountForItem
+                            : hasDateFilter || isPelaporanOnlyPos || pelCountForItem > 0
+                              ? pelCountForItem
+                              : realCountForItem;
                         const sisa = item.totalBudget - itActive;
                         const persen = item.totalBudget > 0 ? (itActive / item.totalBudget) * 100 : 0;
                         const variance = itTemplate - realSum;
@@ -557,7 +678,7 @@ export function LaporanClientPage({
                             <td className="py-2 px-4 text-right">{formatCurrency(item.totalBudget)}</td>
                             {realizationView === 'COMPARE' ? (
                               <>
-                                <td className="py-2 px-4 text-right">
+                                  <td className="py-2 px-4 text-right">
                                   <button
                                     type="button"
                                     onClick={() => openDetailModal(item, cat.name, 'REAL')}
@@ -565,9 +686,9 @@ export function LaporanClientPage({
                                     title="Klik untuk melihat rincian transaksi Real (Kas)"
                                   >
                                     <span>{formatCurrency(realSum)}</span>
-                                    {realItemExps.length > 0 && (
+                                    {realCountForItem > 0 && (
                                       <span className="print:hidden text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded-full">
-                                        {realItemExps.length}
+                                        {realCountForItem}
                                       </span>
                                     )}
                                   </button>
@@ -580,9 +701,9 @@ export function LaporanClientPage({
                                     title="Klik untuk melihat rincian transaksi Pelaporan (SPJ)"
                                   >
                                     <span>{formatCurrency(itTemplate)}</span>
-                                    {pelItemExps.length > 0 && (
+                                    {pelCountForItem > 0 && (
                                       <span className="print:hidden text-[10px] font-semibold bg-blue-50 text-blue-600 border border-blue-200 px-1.5 py-0.5 rounded-full">
-                                        {pelItemExps.length}
+                                        {pelCountForItem}
                                       </span>
                                     )}
                                   </button>
@@ -677,8 +798,8 @@ export function LaporanClientPage({
                 </CardTitle>
                 <p className="text-xs text-slate-500 mt-1 print:hidden">
                   {searchQuery 
-                    ? `Menampilkan ${filteredExpenses.length} dari ${expensesList.length} transaksi` 
-                    : `Total ${expensesList.length} transaksi terdaftar`}
+                    ? `Menampilkan ${filteredExpenses.length} dari ${activeExpensesForView.length} transaksi (${realizationView})` 
+                    : `Menampilkan ${filteredExpenses.length} transaksi · Mode: ${realizationView === 'REAL' ? 'Khusus REAL (Kas Nyata)' : realizationView === 'PELAPORAN' ? 'Khusus PELAPORAN (SPJ)' : 'Perbandingan (REAL & PELAPORAN terpisah)'}`}
                 </p>
               </div>
               <div className="relative w-full sm:w-80 print:hidden">
@@ -797,14 +918,35 @@ export function LaporanClientPage({
                 </tbody>
                 {filteredExpenses.length > 0 && (
                   <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-bold print:bg-slate-100">
-                    <tr>
-                      <td colSpan={5} className="py-4 px-4 text-right text-base">
-                        {searchQuery ? `Total (${filteredExpenses.length} Transaksi Ditemukan):` : 'Total Rincian Transaksi:'}
-                      </td>
-                      <td className="py-4 px-4 text-right text-base text-red-600">{formatCurrency(filteredTotalAmount)}</td>
-                      <td className="print:hidden"></td>
-                      <td className="print:hidden"></td>
-                    </tr>
+                    {realizationView === 'COMPARE' ? (
+                      <>
+                        <tr>
+                          <td colSpan={5} className="py-2.5 px-4 text-right text-sm text-emerald-800">
+                            Total Transaksi REAL (Kas Aktual):
+                          </td>
+                          <td className="py-2.5 px-4 text-right text-sm text-emerald-700">{formatCurrency(filteredRealAmount)}</td>
+                          <td className="print:hidden" colSpan={2}></td>
+                        </tr>
+                        <tr>
+                          <td colSpan={5} className="py-2.5 px-4 text-right text-sm text-blue-800">
+                            Total Transaksi PELAPORAN (SPJ):
+                          </td>
+                          <td className="py-2.5 px-4 text-right text-sm text-blue-700">{formatCurrency(filteredPelaporanAmount)}</td>
+                          <td className="print:hidden" colSpan={2}></td>
+                        </tr>
+                      </>
+                    ) : (
+                      <tr>
+                        <td colSpan={5} className="py-4 px-4 text-right text-base">
+                          Total Transaksi {realizationView === 'REAL' ? 'REAL' : 'PELAPORAN'} ({filteredExpenses.length} tx):
+                        </td>
+                        <td className="py-4 px-4 text-right text-base text-red-600">
+                          {formatCurrency(realizationView === 'REAL' ? filteredRealAmount : filteredPelaporanAmount)}
+                        </td>
+                        <td className="print:hidden"></td>
+                        <td className="print:hidden"></td>
+                      </tr>
+                    )}
                   </tfoot>
                 )}
               </table>

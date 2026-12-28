@@ -10,12 +10,14 @@ import { id } from 'date-fns/locale';
 export default function LaporanKkaSntPage() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [basis, setBasis] = useState<'REAL' | 'PELAPORAN'>('REAL');
+  const [scope, setScope] = useState<'PRIMARY' | 'ALL'>('PRIMARY');
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
 
-  const fetchReport = async () => {
+  const fetchReport = async (nextBasis = basis, nextScope = scope) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/reports/kka-snt');
+      const res = await fetch(`/api/reports/kka-snt?basis=${nextBasis}&scope=${nextScope}`);
       if (res.ok) {
         const json = await res.json();
         setData(json);
@@ -28,8 +30,8 @@ export default function LaporanKkaSntPage() {
   };
 
   useEffect(() => {
-    fetchReport();
-  }, []);
+    fetchReport(basis, scope);
+  }, [basis, scope]);
 
   const toggleCategory = (catId: string) => {
     setExpandedCategories(prev => ({ ...prev, [catId]: !prev[catId] }));
@@ -44,8 +46,12 @@ export default function LaporanKkaSntPage() {
     }).format(val || 0);
   };
 
-  const absorptionPct = data?.totalRevenue > 0
-    ? Math.min(100, Math.round((data.totalExpense / data.totalRevenue) * 100))
+  const revenueBase = data?.effectiveRevenue || data?.totalRevenue || 0;
+  const absorptionPct = revenueBase > 0
+    ? Math.min(100, Math.round((data.totalExpense / revenueBase) * 100))
+    : 0;
+  const budgetAbsorptionPct = data?.totalBudget > 0
+    ? Math.round((data.totalExpense / data.totalBudget) * 1000) / 10
     : 0;
 
   return (
@@ -53,13 +59,13 @@ export default function LaporanKkaSntPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden">
         <div>
-          <h1 className="text-2xl font-bold">Laporan Realisasi & Profitabilitas KKA SNT 2026</h1>
+          <h1 className="text-2xl font-bold">Laporan Realisasi &amp; Keuntungan KKA SNT 2026</h1>
           <p className="text-sm text-muted-foreground">
-            Pemantauan alokasi pendapatan termin vs realisasi pengeluaran riil lapangan modul SNT.
+            Pemisahan ketat data {basis === 'REAL' ? 'Transaksi REAL (Kas Nyata)' : 'Entri PELAPORAN (SPJ)'} — sisa anggaran dari transaksi REAL dihitung sebagai keuntungan proyek.
           </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={fetchReport} disabled={loading}>
+          <Button variant="outline" size="sm" onClick={() => fetchReport()} disabled={loading}>
             <RefreshCw className={`w-4 h-4 mr-2 ${loading ? 'animate-spin' : ''}`} /> Muat Ulang
           </Button>
           <Button variant="default" size="sm" onClick={() => window.print()}>
@@ -68,16 +74,74 @@ export default function LaporanKkaSntPage() {
         </div>
       </div>
 
+      {/* Sakelar Basis & Ruang Lingkup */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-3 text-xs print:hidden">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-slate-700">Basis Data:</span>
+          <button
+            type="button"
+            onClick={() => setBasis('REAL')}
+            className={`px-3 py-1.5 rounded-md font-semibold border transition-colors ${
+              basis === 'REAL'
+                ? 'bg-emerald-700 text-white border-emerald-700'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Khusus Transaksi REAL (Kas Nyata)
+          </button>
+          <button
+            type="button"
+            onClick={() => setBasis('PELAPORAN')}
+            className={`px-3 py-1.5 rounded-md font-semibold border transition-colors ${
+              basis === 'PELAPORAN'
+                ? 'bg-blue-700 text-white border-blue-700'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Khusus PELAPORAN (SPJ)
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-slate-700">Ruang Lingkup:</span>
+          <button
+            type="button"
+            onClick={() => setScope('PRIMARY')}
+            className={`px-3 py-1.5 rounded-md font-semibold border transition-colors ${
+              scope === 'PRIMARY'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            RAB Utama (A &amp; B)
+          </button>
+          <button
+            type="button"
+            onClick={() => setScope('ALL')}
+            className={`px-3 py-1.5 rounded-md font-semibold border transition-colors ${
+              scope === 'ALL'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Semua Kategori (A–F)
+          </button>
+        </div>
+      </div>
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Pagu Anggaran RAB */}
         <Card className="border-slate-200">
           <CardHeader className="pb-2">
-            <CardTitle className="text-xs uppercase font-semibold text-muted-foreground">Pagu Anggaran RAB</CardTitle>
+            <CardTitle className="text-xs uppercase font-semibold text-muted-foreground">
+              {scope === 'PRIMARY' ? 'Pagu RAB Utama (A & B)' : 'Pagu Semua Kategori (A–F)'}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-xl font-bold text-slate-800">{formatIDR(data?.totalBudget || 0)}</div>
-            <p className="text-xs text-muted-foreground mt-1">Total alokasi pagu SNT 6 lokasi</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              Wilayah 2 (19 Pos): {formatIDR(data?.wilayah2Budget || 0)}
+            </p>
           </CardContent>
         </Card>
 
@@ -85,13 +149,15 @@ export default function LaporanKkaSntPage() {
         <Card className="border-emerald-200 bg-emerald-50/30">
           <CardHeader className="pb-2">
             <CardTitle className="text-xs uppercase font-semibold text-emerald-800 flex items-center justify-between">
-              Pendapatan Masuk (Termin)
+              Dana Termin Masuk
               <ArrowUpRight className="w-4 h-4 text-emerald-600" />
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold text-emerald-700">{formatIDR(data?.totalRevenue || 0)}</div>
-            <p className="text-xs text-emerald-600 mt-1">Akun 400.10.105 (Termin 1)</p>
+            <div className="text-xl font-bold text-emerald-700">{formatIDR(revenueBase)}</div>
+            <p className="text-xs text-emerald-600 mt-1">
+              Jurnal 400.10.105: {formatIDR(data?.totalRevenue || 0)}
+            </p>
           </CardContent>
         </Card>
 
@@ -99,37 +165,58 @@ export default function LaporanKkaSntPage() {
         <Card className="border-rose-200 bg-rose-50/30">
           <CardHeader className="pb-2">
             <CardTitle className="text-xs uppercase font-semibold text-rose-800 flex items-center justify-between">
-              Realisasi Pengeluaran
+              Pengeluaran ({basis})
               <ArrowDownRight className="w-4 h-4 text-rose-600" />
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-xl font-bold text-rose-700">{formatIDR(data?.totalExpense || 0)}</div>
-            <p className="text-xs text-rose-600 mt-1">{data?.expenses?.length || 0} transaksi disetujui</p>
+            <p className="text-xs text-rose-600 mt-1">
+              {data?.expenses?.length || 0} tx {basis} · {budgetAbsorptionPct}% pagu
+            </p>
           </CardContent>
         </Card>
 
-        {/* Sisa Kas Proyek */}
+        {/* Sisa / Keuntungan Proyek */}
         <Card className="border-blue-200 bg-blue-50/30">
           <CardHeader className="pb-2">
             <CardTitle className="text-xs uppercase font-semibold text-blue-800 flex items-center justify-between">
-              Sisa Kas Proyek (Surplus)
+              {basis === 'REAL' ? 'Keuntungan (Sisa Pagu Real)' : 'Sisa Pagu Pelaporan'}
               <Wallet className="w-4 h-4 text-blue-600" />
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold text-blue-700">{formatIDR(data?.netProfit || 0)}</div>
-            <p className="text-xs text-blue-600 mt-1">Sisa kas dana termin berjalan</p>
+            <div className="text-xl font-bold text-blue-700">{formatIDR(data?.remainingBudget || 0)}</div>
+            <p className="text-xs text-blue-600 mt-1">
+              Surplus Kas Termin: {formatIDR(data?.netProfit || 0)}
+            </p>
           </CardContent>
         </Card>
       </div>
+
+      {scope === 'PRIMARY' && ((data?.unbudgetedRealized || 0) > 0 || (data?.iotRealized || 0) > 0) && (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700 flex flex-wrap gap-4">
+          <span>
+            Catatan {basis} di luar RAB Utama (A &amp; B):
+          </span>
+          <span>
+            <strong>C. Unbudgeted:</strong> {formatIDR(data?.unbudgetedRealized || 0)} ({data?.unbudgetedCount || 0} tx)
+          </span>
+          <span>
+            <strong>D–F. IoT:</strong> {formatIDR(data?.iotRealized || 0)} ({data?.iotCount || 0} tx)
+          </span>
+          <span>
+            <strong>Total Semua (A–F):</strong> {formatIDR(data?.allRealized || 0)}
+          </span>
+        </div>
+      )}
 
       {/* Progress Bar Penyerapan */}
       <Card>
         <CardContent className="pt-6">
           <div className="flex justify-between items-center mb-2 text-sm font-medium">
-            <span>Persentase Penyerapan Dana Termin 1:</span>
-            <span className="font-bold text-slate-800">{absorptionPct}% ({formatIDR(data?.totalExpense || 0)} / {formatIDR(data?.totalRevenue || 0)})</span>
+            <span>Penyerapan {basis} terhadap Dana Termin Masuk:</span>
+            <span className="font-bold text-slate-800">{absorptionPct}% ({formatIDR(data?.totalExpense || 0)} / {formatIDR(revenueBase)})</span>
           </div>
           <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
             <div
@@ -197,6 +284,10 @@ export default function LaporanKkaSntPage() {
                               <strong className={pct > 100 ? 'text-rose-600' : 'text-slate-700'}>
                                 {pct}%
                               </strong>
+                              {' · '}Sisa:{' '}
+                              <strong className={cat.remaining < 0 ? 'text-rose-600' : 'text-emerald-700'}>
+                                {formatIDR(cat.remaining ?? (cat.budget - cat.realized))}
+                              </strong>
                             </span>
                           )}
                         </div>
@@ -263,12 +354,14 @@ export default function LaporanKkaSntPage() {
         </CardContent>
       </Card>
 
-      {/* Riwayat Pengeluaran Riil Lapangan (44 Transaksi) */}
+      {/* Riwayat Pengeluaran Modul SNT */}
       <Card>
         <CardHeader className="border-b bg-slate-50/60 pb-3 flex flex-row items-center justify-between">
-          <CardTitle className="text-base font-bold">Daftar Pengeluaran Riil Modul SNT ({data?.expenses?.length || 0} Transaksi)</CardTitle>
+          <CardTitle className="text-base font-bold">
+            Daftar Pengeluaran {basis === 'REAL' ? 'REAL (Kas Nyata)' : 'PELAPORAN (SPJ)'} ({data?.expenses?.length || 0} Transaksi)
+          </CardTitle>
           <span className="text-xs bg-emerald-100 text-emerald-800 font-medium px-2 py-0.5 rounded-full flex items-center gap-1">
-            <CheckCircle2 className="w-3 h-3" /> Terintegrasi ke Jurnal
+            <CheckCircle2 className="w-3 h-3" /> {basis === 'REAL' ? 'Terpisah dari SPJ' : 'Mode SPJ Pelaporan'}
           </span>
         </CardHeader>
         <CardContent className="p-0">

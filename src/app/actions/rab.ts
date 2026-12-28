@@ -15,6 +15,7 @@ import {
 import { sendEmail } from '@/lib/email'
 import { getAdminNotificationEmailHtml } from '@/lib/email-templates';
 import { normalizeReceiptUrlList } from '@/lib/expense-receipts';
+import { isWilayah2ExclusiveRabCode } from '@/lib/snt-rab-pos-catalog';
 import {
   classifyRabCategory,
   detectSntLocationLabel,
@@ -151,6 +152,14 @@ export async function getRabDashboardData() {
   const primaryCategories = categories.filter(c => c.rabScope === 'PRIMARY_RAB')
   const unbudgetedCategories = categories.filter(c => c.rabScope === 'UNBUDGETED')
   const iotCategories = categories.filter(c => c.rabScope === 'IOT')
+  const wilayah2Budget = primaryCategories.reduce(
+    (sum, cat) =>
+      sum +
+      cat.items
+        .filter(it => isWilayah2ExclusiveRabCode(it.code))
+        .reduce((s, it) => s + (it.totalBudget || 0), 0),
+    0
+  )
 
   return {
     ...project,
@@ -159,6 +168,8 @@ export async function getRabDashboardData() {
     unbudgetedCategories,
     iotCategories,
     totalBudget,
+    wilayah2Budget,
+    wilayah2Remaining: wilayah2Budget - totalRealized,
     totalRealized,
     totalRealizedPelaporan,
     totalRealizedTemplate,
@@ -1142,11 +1153,101 @@ export async function updateExpense(
       }
     });
 
+    // Sinkronkan Jurnal Akuntansi agar tetap konsisten dengan status REAL vs PELAPORAN
+    try {
+      const ref = `SNT-EXP-${id.slice(-8)}`;
+      const existingJournal = await prisma.journalEntry.findFirst({
+        where: { reference: ref },
+        include: { lines: true }
+      });
+
+      if (updated.realizationType === 'PELAPORAN') {
+        if (existingJournal) {
+          await prisma.journalEntryLine.deleteMany({
+            where: { journalEntryId: existingJournal.id }
+          });
+          await prisma.journalEntry.delete({
+            where: { id: existingJournal.id }
+          });
+        }
+      } else if (updated.status === 'APPROVED') {
+        if (existingJournal) {
+          await prisma.journalEntry.update({
+            where: { id: existingJournal.id },
+            data: {
+              date: updated.date,
+              description: `[KKA SNT] ${updated.description}`,
+              totalDebit: updated.amount,
+              totalCredit: updated.amount,
+            }
+          });
+          for (const line of existingJournal.lines) {
+            await prisma.journalEntryLine.update({
+              where: { id: line.id },
+              data: line.debit > 0
+                ? { debit: updated.amount, credit: 0, description: `[KKA SNT] ${updated.description}` }
+                : { debit: 0, credit: updated.amount, description: `Kas Keluar Proyek SNT: ${updated.description}` }
+            });
+          }
+        } else {
+          const kkaAccount = await prisma.account.findUnique({ where: { code: '600.10.034' } });
+          const kasAccount = await prisma.account.findUnique({ where: { code: '111.10.101' } });
+          const period = await prisma.fiscalPeriod.findFirst({ where: { name: '2026' } });
+          if (kkaAccount && kasAccount) {
+            const lastEntry = await prisma.journalEntry.findFirst({
+              where: { entryNumber: { startsWith: 'JU-2026-' } },
+              orderBy: { entryNumber: 'desc' }
+            });
+            let nextSeq = 850;
+            if (lastEntry) {
+              const num = parseInt(lastEntry.entryNumber.split('-')[2] || '0', 10);
+              if (!isNaN(num)) nextSeq = num + 1;
+            }
+            await prisma.journalEntry.create({
+              data: {
+                entryNumber: `JU-2026-${String(nextSeq).padStart(4, '0')}`,
+                date: updated.date,
+                description: `[KKA SNT] ${updated.description}`,
+                reference: ref,
+                status: 'POSTED',
+                totalDebit: updated.amount,
+                totalCredit: updated.amount,
+                fiscalPeriodId: period?.id || null,
+                createdById: session?.user?.id || expense.createdById,
+                lines: {
+                  create: [
+                    {
+                      accountId: kkaAccount.id,
+                      debit: updated.amount,
+                      credit: 0,
+                      description: `[KKA SNT] ${updated.description}`
+                    },
+                    {
+                      accountId: kasAccount.id,
+                      debit: 0,
+                      credit: updated.amount,
+                      description: `Kas Keluar Proyek SNT: ${updated.description}`
+                    }
+                  ]
+                }
+              }
+            });
+          }
+        }
+      }
+    } catch (jErr) {
+      console.error('Non-blocking journal update sync error:', jErr);
+    }
+
     revalidatePath('/dashboard-rab');
     revalidatePath('/laporan-pengeluaran');
     revalidatePath('/pengeluaran');
     revalidatePath('/laporan-paket');
+    revalidatePath('/pelaporan-swakelola');
+    revalidatePath('/buku-register');
     revalidatePath('/alat-bahan-iot');
+    revalidatePath('/laporan/kka-snt');
+    revalidatePath('/jurnal');
     return { success: true, expense: updated };
   } catch (error: any) {
     return { error: error.message };

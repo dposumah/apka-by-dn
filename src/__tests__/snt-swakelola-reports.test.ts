@@ -232,14 +232,41 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     expect(pajakHtml).toContain("REKAPITULASI PAJAK");
     expect(pajakHtml).toContain("TOTAL PAJAK");
 
-    // PELAPORAN_SMART menggabungkan PELAPORAN (SPJ) + REAL beserta daftar receiptUrls
-    const smart = extractSwakelolaExpenses(sampleCategories, "PELAPORAN_SMART");
-    expect(smart.expenses).toHaveLength(4);
+    // PELAPORAN_SMART memilih per Pos (PELAPORAN jika ada, fallback ke REAL hanya jika Pos belum punya PELAPORAN)
+    const categoriesWithFallbackPos: SntRabCategoryRecord[] = [
+      ...sampleCategories,
+      {
+        id: "cat-b-extra",
+        name: "B. BIAYA NONPERSONEL",
+        items: [
+          {
+            id: "item-b3a",
+            code: "3a",
+            name: "Biaya Perjalanan Pindah Fasilitator",
+            totalBudget: 45000000,
+            expenses: [
+              {
+                id: "exp-b3a-real",
+                rabItemId: "item-b3a",
+                amount: 3500000,
+                description: "Tiket Pindah Fasilitator",
+                date: "2026-10-08",
+                status: "APPROVED",
+                realizationType: "REAL",
+                receiptUrl: "https://example.com/tiket-real.jpg",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const smart = extractSwakelolaExpenses(categoriesWithFallbackPos, "PELAPORAN_SMART");
+    expect(smart.expenses).toHaveLength(4); // 3 PELAPORAN (A.3 + B.7a) + 1 REAL fallback (B.3a), B.7a tidak double-count
     expect(smart.expenses.filter((e) => e.realizationType === "PELAPORAN")).toHaveLength(3);
     expect(smart.expenses.filter((e) => e.realizationType === "REAL")).toHaveLength(1);
     const smartBku = buildSwakelolaBkuMonths(smart.expenses, config);
     const oktRows = smartBku[1].rows;
-    expect(oktRows.some((r) => r.realizationType === "REAL" && r.receiptUrls?.includes("https://example.com/real-atk.jpg"))).toBe(true);
+    expect(oktRows.some((r) => r.realizationType === "REAL" && r.receiptUrls?.includes("https://example.com/tiket-real.jpg"))).toBe(true);
     expect(oktRows.some((r) => r.realizationType === "PELAPORAN" && r.receiptUrls?.includes("https://example.com/spj-atk.pdf"))).toBe(true);
 
     // Format BKU Tanpa Pajak menyembunyikan PJK P, PJK S, dan Setor Pajak manual tanpa menghapus data pajak
@@ -750,5 +777,54 @@ describe("snt-swakelola-reports (BKU, Realisasi Anggaran, Rekap Pajak)", () => {
     const builtMap = buildMaleoBkuTaxMapForExpenses(expenses, {}, true);
     expect(Object.keys(builtMap).sort()).toEqual(["e-a3-nov", "e-a3-okt", "e-a4-okt", "e-b4b-sep"]);
     expect(builtMap["e-b2a-sep"]).toBeUndefined();
+  });
+
+  it("isolates REAL mode strictly from PELAPORAN and includes extra months dynamically", () => {
+    const extraCategories: SntRabCategoryRecord[] = [
+      ...sampleCategories,
+      {
+        id: "cat-b-jan",
+        name: "B. BIAYA NONPERSONEL",
+        items: [
+          {
+            id: "item-b3a-jan",
+            code: "3a",
+            name: "Biaya Perjalanan Pindah Fasilitator (Transport PP)",
+            totalBudget: 45000000,
+            expenses: [
+              {
+                id: "exp-b3a-jan",
+                rabItemId: "item-b3a-jan",
+                amount: 1200000,
+                description: "Transportasi Fasil Tambahan Jan 2027",
+                date: "2027-01-10",
+                status: "APPROVED",
+                realizationType: "REAL",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const { expenses, budgetByCode, officialPaguTotal } = extractSwakelolaExpenses(
+      extraCategories,
+      "REAL"
+    );
+    expect(expenses).toHaveLength(2);
+    expect(expenses.every((e) => e.realizationType === "REAL")).toBe(true);
+
+    const config = getDefaultSwakelolaConfig();
+    const bkuMonths = buildSwakelolaBkuMonths(expenses, config);
+    expect(bkuMonths.map((m) => m.month.key)).toContain("2027-01");
+
+    const realisasi = buildSwakelolaRealisasiBundle(
+      expenses,
+      budgetByCode,
+      officialPaguTotal,
+      config
+    );
+    expect(realisasi.total.totalRealisasi).toBe(2700000);
+    expect(realisasi.total.totalSisaPagu).toBe(realisasi.total.totalPagu - 2700000);
   });
 });

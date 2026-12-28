@@ -27,7 +27,7 @@ export const DEFAULT_KWITANSI_BOOKING_RANGE: KwitansiBookingRange = {
 
 export const DEFAULT_SLIP_HONORARIUM_RANGE: KwitansiBookingRange = {
   start: 47,
-  end: 71,
+  end: 78,
 };
 
 export const KWITANSI_BOOKING_START_KEY = "kwitansi_booking_start";

@@ -100,8 +100,8 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
   const [isSaving, setIsSaving] = useState(false)
 
   // Mode tampilan REAL vs PELAPORAN vs COMPARE
-  const [viewMode, setViewMode] = useState<'REAL' | 'PELAPORAN' | 'COMPARE'>('COMPARE')
-  const [recentTypeFilter, setRecentTypeFilter] = useState<'ALL' | 'REAL' | 'PELAPORAN'>('ALL')
+  const [viewMode, setViewMode] = useState<'REAL' | 'PELAPORAN' | 'COMPARE'>('REAL')
+  const [recentTypeFilter, setRecentTypeFilter] = useState<'ALL' | 'REAL' | 'PELAPORAN'>('REAL')
 
   // RAB Item Management State
   const [showItemModal, setShowItemModal] = useState(false)
@@ -504,13 +504,19 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
 
   const handlePrintCategoryReport = (cat: any) => {
     if (!cat) return;
+    const printBasis: 'REAL' | 'PELAPORAN' = viewMode === 'PELAPORAN' ? 'PELAPORAN' : 'REAL';
     const items = cat.items || [];
-    const allExpenses = items.flatMap((item: any) => 
-      (item.expenses || []).map((exp: any) => ({ ...exp, rabItem: item }))
+    const allExpenses = items.flatMap((item: any) =>
+      (item.expenses || [])
+        .filter((exp: any) => (exp.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL') === printBasis)
+        .map((exp: any) => ({ ...exp, rabItem: item }))
     ).sort((a: any, b: any) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime());
 
     const totalBudget = cat.budget || items.reduce((s: number, i: any) => s + (i.totalBudget || 0), 0);
-    const totalRealized = cat.realized || items.reduce((s: number, i: any) => s + (i.realized || 0), 0);
+    const totalRealized =
+      printBasis === 'PELAPORAN'
+        ? (cat.realizedTemplate ?? cat.realizedPelaporan ?? 0)
+        : (cat.realized ?? 0);
     const remaining = totalBudget - totalRealized;
     const persen = totalBudget > 0 ? ((totalRealized / totalBudget) * 100).toFixed(1) : '0';
     const tanggalStr = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -563,7 +569,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
         <div class="title-block">
           <h1>Laporan Realisasi Anggaran & Pengeluaran Kategori</h1>
           <h2>${cat.name}</h2>
-          <p>Program KKA Sekolah Nasional Terintegrasi (SNT) Tahun 2026</p>
+          <p>Program KKA Sekolah Nasional Terintegrasi (SNT) Tahun 2026 · Basis: ${printBasis === 'REAL' ? 'Transaksi REAL (Kas Nyata)' : 'Entri PELAPORAN (SPJ)'}</p>
         </div>
 
         <div class="metrics-grid">
@@ -603,7 +609,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
           <tbody>
             ${items.map((it: any) => {
               const itBudget = it.totalBudget || 0;
-              const itRealized = it.realized || 0;
+              const itRealized = printBasis === 'PELAPORAN' ? (it.realizedTemplate ?? it.realizedPelaporan ?? 0) : (it.realized || 0);
               const itRem = itBudget - itRealized;
               const itP = itBudget > 0 ? ((itRealized / itBudget) * 100).toFixed(1) : '0';
               return `
@@ -841,7 +847,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
             </CardContent>
           </Card>
           <Card className="bg-white">
-            <CardHeader className="pb-2"><CardTitle className="text-xs uppercase tracking-wider text-slate-500 font-semibold">Sisa Anggaran Tersedia</CardTitle></CardHeader>
+            <CardHeader className="pb-2"><CardTitle className="text-xs uppercase tracking-wider text-slate-500 font-semibold">{viewMode === 'REAL' ? 'Sisa Anggaran / Keuntungan (REAL)' : 'Sisa Anggaran Tersedia'}</CardTitle></CardHeader>
             <CardContent>
               <p className="text-2xl font-bold text-emerald-700 tabular-nums">
                 {formatCurrency(viewMode === 'PELAPORAN' ? (data.totalRemainingTemplate ?? data.totalRemaining) : data.totalRemaining)}
@@ -2042,13 +2048,18 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
             {/* Modal Scrollable Body */}
             <div className="p-6 overflow-y-auto space-y-6">
               {(() => {
+                const modalBasis: 'REAL' | 'PELAPORAN' = viewMode === 'PELAPORAN' ? 'PELAPORAN' : 'REAL';
                 const catItems = reportCategory.items || [];
-                const catExpenses = catItems.flatMap((item: any) => 
-                  (item.expenses || []).map((exp: any) => ({ ...exp, rabItem: item }))
+                const catExpenses = catItems.flatMap((item: any) =>
+                  (item.expenses || [])
+                    .filter((exp: any) => (exp.realizationType === 'PELAPORAN' ? 'PELAPORAN' : 'REAL') === modalBasis)
+                    .map((exp: any) => ({ ...exp, rabItem: item }))
                 ).sort((a: any, b: any) => new Date(b.date || b.createdAt).getTime() - new Date(a.date || a.createdAt).getTime());
 
                 const catBudget = reportCategory.budget || catItems.reduce((s: number, i: any) => s + (i.totalBudget || 0), 0);
-                const catRealized = reportCategory.realized || catItems.reduce((s: number, i: any) => s + (i.realized || 0), 0);
+                const catRealized = modalBasis === 'PELAPORAN'
+                  ? (reportCategory.realizedTemplate ?? reportCategory.realizedPelaporan ?? 0)
+                  : (reportCategory.realized ?? catItems.reduce((s: number, i: any) => s + (i.realized || 0), 0));
                 const catRemaining = catBudget - catRealized;
                 const catPersen = catBudget > 0 ? (catRealized / catBudget) * 100 : 0;
 
@@ -2099,8 +2110,9 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
                           </thead>
                           <tbody className="divide-y">
                             {catItems.map((item: any) => {
-                              const itRem = item.totalBudget - item.realized;
-                              const itP = item.totalBudget > 0 ? (item.realized / item.totalBudget) * 100 : 0;
+                              const itRealized = modalBasis === 'PELAPORAN' ? (item.realizedTemplate ?? item.realizedPelaporan ?? 0) : (item.realized || 0);
+                              const itRem = item.totalBudget - itRealized;
+                              const itP = item.totalBudget > 0 ? (itRealized / item.totalBudget) * 100 : 0;
                               return (
                                 <tr key={item.id} className="hover:bg-slate-50">
                                   <td className="px-3 py-2 font-mono font-medium text-slate-500 whitespace-nowrap">{item.code}</td>
@@ -2121,7 +2133,7 @@ export function RabDashboardClient({ data, expenses, pendingWeekly, pendingHonor
                                     </div>
                                   </td>
                                   <td className="px-3 py-2 text-right font-medium">{formatCurrency(item.totalBudget)}</td>
-                                  <td className="px-3 py-2 text-right text-red-600 font-medium">{formatCurrency(item.realized)}</td>
+                                  <td className="px-3 py-2 text-right text-red-600 font-medium">{formatCurrency(itRealized)}</td>
                                   <td className="px-3 py-2 text-center">
                                     <Badge variant={itP > 100 ? "destructive" : itP > 80 ? "default" : "secondary"} className="text-[10px]">
                                       {itP.toFixed(1)}%

@@ -179,6 +179,22 @@ export async function getAdminTransportRecap() {
   return laporanList;
 }
 
+async function findTransportPindahRabItem(
+  db: Pick<typeof prisma, 'rabItem'>
+) {
+  return (
+    (await db.rabItem.findFirst({
+      where: {
+        code: '3a',
+        category: { name: { startsWith: 'B.' } },
+      },
+    })) ||
+    (await db.rabItem.findFirst({
+      where: { name: { contains: 'Perjalanan Pindah Fasilitator', mode: 'insensitive' } },
+    }))
+  );
+}
+
 export async function markTransportPaid(laporanId: string, buktiUrl: string) {
   const { error: authError, session } = await checkAuth(SNT_MANAGE_ROLES);
   if (authError || !session) throw new Error(authError || 'Unauthorized');
@@ -193,9 +209,7 @@ export async function markTransportPaid(laporanId: string, buktiUrl: string) {
       }
     });
 
-    const rabItem = await tx.rabItem.findFirst({
-      where: { name: { contains: 'Bantuan Sewa Rumah Fasilitator', mode: 'insensitive' } }
-    });
+    const rabItem = await findTransportPindahRabItem(tx);
 
     if (rabItem) {
       await tx.expenseRequest.create({
@@ -204,7 +218,10 @@ export async function markTransportPaid(laporanId: string, buktiUrl: string) {
           amount: (lap.biayaTransport || 0) + (lap.biayaTransportLaut || 0),
           description: `Transport Mengajar Fasilitator - ${lap.topic}`,
           receiptUrl: buktiUrl,
+          paymentReceiptUrl: buktiUrl,
           status: 'APPROVED',
+          realizationType: 'REAL',
+          date: lap.date || new Date(),
           createdById: userId,
           fasilitatorId: lap.fasilitatorId,
         }
@@ -213,6 +230,10 @@ export async function markTransportPaid(laporanId: string, buktiUrl: string) {
   });
 
   revalidatePath('/fasilitator/transport');
+  revalidatePath('/dashboard-rab');
+  revalidatePath('/laporan-pengeluaran');
+  revalidatePath('/pelaporan-swakelola');
+  revalidatePath('/laporan/kka-snt');
 }
 
 export async function adminGenerateInvoiceHonor(rekapId: string) {
@@ -878,6 +899,7 @@ export async function uploadBuktiRekap(
               paymentReceiptUrl: urlHonor,
               receiptUrl: urlHonor,
               status: 'APPROVED',
+              realizationType: 'REAL',
               createdById: currentUser.id,
               approvedById: currentUser.id,
               fasilitatorId: rekap.fasilitatorId,
@@ -899,14 +921,12 @@ export async function uploadBuktiRekap(
       }
     }
 
-    // 2. Potong RAB Sewa Rumah untuk Transport
+    // 2. Potong RAB Transport Pindah Fasilitator (B.3a) untuk Transportasi Fasilitator
     if (urlTransport) {
       const totalTransport = hitungTotalTransportRekap(rekap);
       
       if (totalTransport > 0) {
-        const transportRabItem = await prisma.rabItem.findFirst({
-          where: { name: { contains: 'Bantuan Sewa Rumah Fasilitator', mode: 'insensitive' } }
-        });
+        const transportRabItem = await findTransportPindahRabItem(prisma);
         
         if (transportRabItem) {
           const descText = `Transportasi ${rekap.fasilitator.namaLengkap} - Bulan ${rekap.bulan} (RekapID: ${rekap.id})`;
@@ -923,6 +943,7 @@ export async function uploadBuktiRekap(
                 paymentReceiptUrl: urlTransport,
                 receiptUrl: urlTransport,
                 status: 'APPROVED',
+                realizationType: 'REAL',
                 createdById: currentUser.id,
                 approvedById: currentUser.id,
                 fasilitatorId: rekap.fasilitatorId,
@@ -933,10 +954,12 @@ export async function uploadBuktiRekap(
             await prisma.expenseRequest.update({
               where: { id: existingExpense.id },
               data: {
+                rabItemId: transportRabItem.id,
                 paymentReceiptUrl: urlTransport,
                 receiptUrl: urlTransport,
                 amount: totalTransport,
-                status: 'APPROVED'
+                status: 'APPROVED',
+                realizationType: 'REAL',
               }
             });
           }
@@ -1469,9 +1492,7 @@ export async function syncSingleRekapToRabExpenses(rekapId: string) {
       where: { name: { contains: 'Fasilitator Koding & KA', mode: 'insensitive' } }
     });
 
-    const transportRabItem = await prisma.rabItem.findFirst({
-      where: { name: { contains: 'Bantuan Sewa Rumah Fasilitator', mode: 'insensitive' } }
-    });
+    const transportRabItem = await findTransportPindahRabItem(prisma);
 
     if (!honorRabItem || !transportRabItem) return;
 

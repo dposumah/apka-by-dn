@@ -481,6 +481,59 @@ export function getActiveSwakelolaMonths(includeAugust: boolean): SwakelolaMonth
     : SWAKELOLA_ALL_MONTHS.filter((m) => m.key !== "2026-08");
 }
 
+function buildDynamicMonthDef(monthKey: string): SwakelolaMonthDef | null {
+  const m = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return null;
+  const shortMonths = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agt", "Sept", "Okt", "Nov", "Des"];
+  const fullMonths = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+  ];
+  const lastDay = new Date(year, monthIdx + 1, 0).getDate();
+  return {
+    key: monthKey,
+    label: fullMonths[monthIdx],
+    fullLabel: `${fullMonths[monthIdx]} ${year}`,
+    sheetName: `BKU ${shortMonths[monthIdx]}${year !== 2026 ? ` ${String(year).slice(-2)}` : ""}`,
+    tahap: year > 2026 || monthIdx >= 11 ? 2 : 1,
+    defaultEndDate: `${monthKey}-${String(lastDay).padStart(2, "0")}`,
+  };
+}
+
+function getEffectiveSwakelolaMonths(
+  includeAugust: boolean,
+  expenses: Array<{ monthKey?: string }>,
+  manualEntries: Array<{ monthKey?: string; tanggal?: string }> = []
+): SwakelolaMonthDef[] {
+  const base = getActiveSwakelolaMonths(includeAugust);
+  const byKey = new Map(base.map((m) => [m.key, m]));
+  const extraKeys = new Set<string>();
+
+  for (const e of expenses) {
+    if (e.monthKey && !byKey.has(e.monthKey)) {
+      if (e.monthKey === "2026-08" && !includeAugust) continue;
+      extraKeys.add(e.monthKey);
+    }
+  }
+  for (const m of manualEntries) {
+    const k = m.monthKey || (m.tanggal ? m.tanggal.slice(0, 7) : "");
+    if (k && !byKey.has(k)) {
+      if (k === "2026-08" && !includeAugust) continue;
+      extraKeys.add(k);
+    }
+  }
+
+  for (const k of Array.from(extraKeys).sort()) {
+    const def = buildDynamicMonthDef(k);
+    if (def) byKey.set(k, def);
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => a.key.localeCompare(b.key));
+}
+
 function toIsoDateOnly(input?: string | Date | null, fallback = "2026-09-30"): string {
   if (!input) return fallback;
   if (typeof input === "string") {
@@ -551,8 +604,12 @@ export function extractSwakelolaExpenses(
       } else if (basis === "PELAPORAN_ONLY") {
         chosen = pelaporanOnly;
       } else if (basis === "PELAPORAN_SMART") {
-        // Khusus B.3b (Bantuan Sewa Rumah): jangan gabungkan PELAPORAN dan REAL, gunakan data PELAPORAN saja
-        chosen = isPelaporanOnlyPos ? pelaporanOnly : [...pelaporanOnly, ...realOnly];
+        // Per Pos RAB: gunakan PELAPORAN bila ada, fallback ke REAL hanya jika Pos tersebut belum punya PELAPORAN (B.3b tetap khusus PELAPORAN)
+        chosen = isPelaporanOnlyPos
+          ? pelaporanOnly
+          : pelaporanOnly.length > 0
+            ? pelaporanOnly
+            : realOnly;
       } else {
         chosen = isPelaporanOnlyPos ? pelaporanOnly : approved;
       }
@@ -742,7 +799,11 @@ export function buildSwakelolaBkuMonths(
   const bkuTaxMode: SwakelolaBkuTaxMode =
     options?.bkuTaxMode || config.bkuTaxMode || "WITH_TAX";
   const includeTaxInBku = bkuTaxMode === "WITH_TAX";
-  const months = getActiveSwakelolaMonths(config.includeAugust);
+  const months = getEffectiveSwakelolaMonths(
+    config.includeAugust,
+    scopedExpenses,
+    config.manualBkuEntries || []
+  );
   const sheets: SwakelolaBkuMonthSheet[] = [];
   let runningCarryOver = 0;
   let cumulativeUnpaidTax = 0;
@@ -1084,7 +1145,11 @@ export function buildSwakelolaRealisasiBundle(
     : officialPaguTotal;
 
   const realisasiTaxMode: SwakelolaBkuTaxMode = config.realisasiTaxMode || "WITH_TAX";
-  const activeMonths = getActiveSwakelolaMonths(config.includeAugust);
+  const activeMonths = getEffectiveSwakelolaMonths(
+    config.includeAugust,
+    scopedExpenses,
+    config.manualBkuEntries || []
+  );
   // Tahap 1 mencakup September sampai Desember (opsional Agustus) agar kolom Desember langsung tampil
   const tahap1Months = activeMonths;
   const tahap2Months = activeMonths.filter((m) => m.tahap === 2);
