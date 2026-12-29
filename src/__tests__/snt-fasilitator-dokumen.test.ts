@@ -106,6 +106,8 @@ describe("Pendataan Fasilitator validation and SPK/Pakta documents", () => {
     expect(spkHtml).toContain("SNT 4 Kabupaten Minahasa Utara, Sulawesi Utara");
     expect(spkHtml).toContain("Rp5.825.000 (lima juta delapan ratus dua puluh lima ribu rupiah)");
     expect(spkHtml).toContain("Rp2.000.000 (dua juta rupiah)");
+    expect(spkHtml).toContain("biaya transportasi perpindahan (mobilisasi dan demobilisasi)");
+    expect(spkHtml).toContain("biaya pribadi Fasilitator");
     expect(spkHtml).toContain("PASAL 7");
 
     const spkWithBank = renderSpkDocumentHtml(SAMPLE_FASILITATOR, {
@@ -119,6 +121,7 @@ describe("Pendataan Fasilitator validation and SPK/Pakta documents", () => {
     const paktaHtml = renderPaktaIntegritasHtml(SAMPLE_FASILITATOR, config);
     expect(paktaHtml).toContain("PAKTA INTEGRITAS");
     expect(paktaHtml).toContain("Wilayah 2 – Robotic Explorer (PT Jully Tjindrawan Robotik)");
+    expect(paktaHtml).toContain("menyediakan dan memastikan telah tersedia fasilitator pengganti");
     expect(paktaHtml).toContain("7106051203880001");
     expect(paktaHtml).toContain("SNT 4, Desa Sukur, Kec. Airmadidi");
     expect(paktaHtml).toContain("Kabupaten Minahasa Utara");

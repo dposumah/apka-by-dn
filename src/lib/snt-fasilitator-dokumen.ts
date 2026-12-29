@@ -737,11 +737,12 @@ export function renderSpkDocumentHtml(
 
     <div class="pasal-head">
       <div>PASAL 4</div>
-      <div>HONORARIUM</div>
+      <div>HONORARIUM, TUNJANGAN, DAN TRANSPORTASI</div>
     </div>
     <ol class="clauses">
       <li>Atas pelaksanaan tugas berdasarkan SPK ini, Fasilitator berhak menerima honorarium sebesar Rp${esc(honorNum)} (${esc(honorTerbilang)} rupiah) per bulan.</li>
       <li>Selain honorarium sebagaimana dimaksud pada ayat (1), Fasilitator berhak menerima tunjangan akomodasi di lokasi penempatan paling banyak Rp${esc(akomNum)} (${esc(akomTerbilang)} rupiah) per bulan.</li>
+      <li>PT JTR hanya menanggung biaya transportasi perpindahan (mobilisasi dan demobilisasi) Fasilitator pada saat awal mulai bertugas ke lokasi penempatan dan pada saat selesainya masa penugasan sesuai jadwal yang ditetapkan PT JTR. Segala biaya transportasi kepulangan maupun perjalanan pribadi Fasilitator di luar kepentingan kedinasan selama masa penugasan berlangsung, termasuk namun tidak terbatas pada perjalanan mudik hari raya keagamaan (seperti Idulfitri/Lebaran, Natal, dan hari raya lainnya), cuti pribadi, atau keperluan keluarga, sepenuhnya menjadi tanggungan dan biaya pribadi Fasilitator.</li>
       <li>Pembayaran honorarium dan tunjangan dilakukan oleh PT JTR sesuai dengan mekanisme pembayaran yang ditetapkan oleh PT JTR.</li>
       <li>Honorarium merupakan imbalan atas pelaksanaan tugas Fasilitator dalam Program SNT selama masa penugasan.</li>
     </ol>
@@ -891,6 +892,7 @@ export function renderPaktaIntegritasHtml(
 
     <ol class="clauses">
       <li>Bersedia melaksanakan tugas sebagai Fasilitator Pembelajaran Koding, Kecerdasan Artifisial (KKA), dan Robotik pada Program Sekolah Nasional Terintegrasi (SNT) dengan penuh tanggung jawab, profesional, dan disiplin, termasuk kehadiran sesuai jadwal pembelajaran intrakurikuler dan ekstrakurikuler yang telah ditetapkan.</li>
+      <li>Berkomitmen penuh menyelesaikan masa penugasan hingga berakhir sesuai Surat Perintah Kerja (SPK), dan apabila karena keadaan mendesak yang tidak dapat dihindari bermaksud mengundurkan diri atau berhenti sebelum masa penugasan berakhir, wajib menyampaikan permohonan tertulis terlebih dahulu serta menyediakan dan memastikan telah tersedia fasilitator pengganti yang memenuhi kualifikasi, disetujui oleh PT Jully Tjindrawan Robotik, dan telah melaksanakan serah terima tugas sebelum meninggalkan lokasi penempatan maupun menghentikan pelaksanaan tugas.</li>
       <li>Tidak melakukan dan/atau terlibat dalam praktik Korupsi, Kolusi, dan Nepotisme (KKN), serta tidak meminta, menerima, menjanjikan, memberikan, atau menawarkan hadiah, uang, komisi, fasilitas, atau gratifikasi dalam bentuk apa pun yang berkaitan dengan pelaksanaan tugas dan/atau Program, baik secara langsung maupun tidak langsung.</li>
       <li>Menjaga keselamatan, kenyamanan, dan hak-hak peserta didik, serta tidak melakukan kekerasan fisik, verbal, maupun seksual, perundungan (bullying), diskriminasi, atau perlakuan tidak pantas lainnya terhadap peserta didik.</li>
       <li>Tidak mengambil, menyimpan, menggunakan, atau menyebarluaskan foto, video, rekaman suara, hasil karya, atau informasi mengenai peserta didik untuk kepentingan pribadi, media sosial, promosi, atau kepentingan lain di luar pelaksanaan Program, kecuali berdasarkan kewenangan dan/atau persetujuan yang diperlukan.</li>
@@ -924,6 +926,6 @@ export function renderPaktaIntegritasHtml(
     `Pakta Integritas - ${fasilitator.namaLengkap}`,
     bodyHtml,
     kopHtml,
-    { marginCss: "16mm 18mm", fontSizePt: 10, lineHeight: 1.36 }
+    { marginCss: "14mm 18mm", fontSizePt: 9.5, lineHeight: 1.34 }
   );
 }
