@@ -1,5 +1,9 @@
 import { formatCurrency, terbilangRupiah } from "./format";
-import { normalizeReceiptUrlList } from "./expense-receipts";
+import {
+  isPdfReceiptUrl,
+  normalizeReceiptUrlList,
+  resolvePrintableReceiptUrls,
+} from "./expense-receipts";
 import {
   formatBkuAlignedUraian,
   formatBkuMonthlyPdfTitle,
@@ -100,7 +104,61 @@ function stripSignerTitles(normalizedName: string): string {
   return normalizedName
     .split(",")[0]
     .replace(/\b(dr|ir|h|hj|prof|drs|dra)\.?\s+/gi, "")
+    .replace(/\./g, " ")
+    .replace(/\s+/g, " ")
     .trim();
+}
+
+const COMMON_NAME_PREFIXES = new Set([
+  "m",
+  "muh",
+  "moh",
+  "muhammad",
+  "mohammad",
+  "mohamad",
+  "muhamad",
+  "bin",
+  "binti",
+  "h",
+  "hj",
+]);
+
+function extractSignificantNameTokens(strippedName: string): string[] {
+  return strippedName
+    .split(/\s+/)
+    .map((t) => t.replace(/[^a-z0-9]/g, ""))
+    .filter((t) => t.length >= 3 && !COMMON_NAME_PREFIXES.has(t));
+}
+
+function isWithinEditDistanceOne(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+    } else {
+      edits++;
+      if (edits > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else {
+        i++;
+        j++;
+      }
+    }
+  }
+  if (i < a.length || j < b.length) edits++;
+  return edits <= 1;
+}
+
+function tokensFuzzyEqual(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) >= 5 && isWithinEditDistanceOne(a, b)) return true;
+  return false;
 }
 
 export function resolveDigitalSignatureUrl(
@@ -140,6 +198,30 @@ export function resolveDigitalSignatureUrl(
     });
     if (partialMatches.length === 1 && partialMatches[0].ttdUrl) {
       return partialMatches[0].ttdUrl;
+    }
+
+    // 2b. Unambiguous token / 1-char spelling variant match (e.g. "Muh. Hanifudin H" <-> "M Hanifudin Hammam", "Almido" <-> "Almindo")
+    const targetTokens = extractSignificantNameTokens(strippedTarget);
+    if (targetTokens.length > 0) {
+      const fuzzyMatches = fasils.filter((f) => {
+        if (!f.ttdUrl) return false;
+        const fTokens = extractSignificantNameTokens(
+          stripSignerTitles(normalizeSignerName(f.namaLengkap))
+        );
+        if (fTokens.length === 0) return false;
+        const matchedCount = targetTokens.filter((tt) =>
+          fTokens.some((ft) => tokensFuzzyEqual(tt, ft))
+        ).length;
+        if (matchedCount === 0) return false;
+        // All significant target tokens matched (handles "Muh. Hanifudin H" -> ["hanifudin"] and "Dr. Ir. Almido H. Ginting" -> ["almido", "ginting"])
+        if (matchedCount === targetTokens.length) {
+          return matchedCount >= 2 || targetTokens[0].length >= 6;
+        }
+        return matchedCount >= 2;
+      });
+      if (fuzzyMatches.length === 1 && fuzzyMatches[0].ttdUrl) {
+        return fuzzyMatches[0].ttdUrl;
+      }
     }
   }
 
@@ -727,13 +809,20 @@ export function buildBastHddPagesHtml(
     mengetahuiNama: string;
     mengetahuiJabatan: string;
     mengetahuiInstansi: string;
+    mengetahuiNip?: string;
+    mengetahuiTtdUrl?: string;
     pageItems: BastBarangDraft["items"];
     closingScope: string;
   }): string => {
     const totalUnit = params.pageItems.reduce((s, it) => s + (Number(it.volume) || 0), 0);
     const p1Sig = resolveDigitalSignatureUrl(params.pihak1Nama, sigOpts);
     const p2Sig = resolveDigitalSignatureUrl(params.pihak2Nama, sigOpts);
-    const menSig = resolveDigitalSignatureUrl(params.mengetahuiNama, sigOpts);
+    const rawExplicitMenSig = params.mengetahuiTtdUrl?.trim() || "";
+    const explicitMenSig =
+      sigOpts.includeSignatures && /^(https?:\/\/|\/|data:image\/)/i.test(rawExplicitMenSig)
+        ? rawExplicitMenSig
+        : null;
+    const menSig = explicitMenSig || resolveDigitalSignatureUrl(params.mengetahuiNama, sigOpts);
     const hasMengetahui = Boolean(params.mengetahuiJabatan?.trim() || params.mengetahuiNama?.trim());
 
     const rowsHtml = params.pageItems
@@ -856,6 +945,7 @@ export function buildBastHddPagesHtml(
                   <div class="sign-role">Mengetahui,<br/>${esc(params.mengetahuiJabatan || "Ketua Tim Pelaksana")}</div>
                   ${menSig ? renderSignatureBoxHtml(menSig, 54) : `<div class="sign-space"></div>`}
                   <div class="sign-name">${esc(params.mengetahuiNama || "................................................")}</div>
+                  ${params.mengetahuiNip?.trim() ? `<div style="font-size:9.5px; color:#334155; margin-top:2px;">NIP. ${esc(params.mengetahuiNip.trim())}</div>` : ""}
                   ${params.mengetahuiInstansi ? `<div style="font-size:9.5px; color:#64748b; margin-top:2px;">${esc(params.mengetahuiInstansi)}</div>` : ""}
                 </td>
               </tr>
@@ -866,8 +956,10 @@ export function buildBastHddPagesHtml(
   };
 
   if (draft.bastMode === "PER_LOKASI_FASIL" && items.length > 0) {
-    return items.map((it, idx) =>
-      renderSinglePage({
+    return items.map((it, idx) => {
+      const namaSekolah = it.namaSekolah?.trim() || "";
+      const kepsekNip = it.kepalaSekolahNip?.trim() || "";
+      return renderSinglePage({
         nomor: formatBastNumberForIndex(draft.nomorBast, idx, items.length),
         subtitle: `Distribusi ${it.lokasi || `Lokasi ${idx + 1}`}`,
         tempat: it.lokasi || draft.tempatBast || profile.kotaPengesahan || "Jakarta",
@@ -876,14 +968,18 @@ export function buildBastHddPagesHtml(
         pihak1Instansi: draft.pihakKeduaInstansi || "Yayasan Maleo Talenta Cendekia",
         pihak2Nama: it.penerimaLokasi?.trim() || "................................................",
         pihak2Jabatan: "Fasilitator KKA & Robotika",
-        pihak2Instansi: `SNT ${it.lokasi || "Wilayah 2"}`,
-        mengetahuiNama: "",
-        mengetahuiJabatan: "Kepala Sekolah / Penanggung Jawab Satuan Pendidikan",
-        mengetahuiInstansi: it.lokasi || "",
+        pihak2Instansi: namaSekolah || `SNT ${it.lokasi || "Wilayah 2"}`,
+        mengetahuiNama: it.kepalaSekolahNama?.trim() || "",
+        mengetahuiJabatan: namaSekolah
+          ? `Kepala ${namaSekolah}`
+          : "Kepala Sekolah / Penanggung Jawab Satuan Pendidikan",
+        mengetahuiNip: kepsekNip,
+        mengetahuiInstansi: kepsekNip ? "" : it.lokasi || "",
+        mengetahuiTtdUrl: it.kepalaSekolahTtdUrl?.trim() || "",
         pageItems: [it],
-        closingScope: `lokasi SNT ${it.lokasi || "Wilayah 2"}`,
-      })
-    );
+        closingScope: `lokasi ${namaSekolah || `SNT ${it.lokasi || "Wilayah 2"}`}`,
+      });
+    });
   }
 
   return [
@@ -1230,9 +1326,9 @@ function buildGenericEvidencePages(
     meta: { lokasi: string; uraian: string }
   ): string[] => {
     const out: string[] = [];
-    const cleanUrls = normalizeReceiptUrlList(urls);
+    const cleanUrls = resolvePrintableReceiptUrls(urls);
     cleanUrls.forEach((cleanUrl, idx) => {
-      const isPdf = cleanUrl.toLowerCase().split("?")[0].endsWith(".pdf");
+      const isPdf = isPdfReceiptUrl(cleanUrl);
       if (isPdf) {
         out.push(`
           <div class="receipt-att-page receipt-att-standalone">
@@ -2150,7 +2246,7 @@ function buildGenericEvidencePages(
         ).flatMap((g) => g.items)
       : draft.items;
     for (const it of receiptSourceItems) {
-      const urls = normalizeReceiptUrlList(it.receiptUrls || []);
+      const urls = resolvePrintableReceiptUrls(it.receiptUrls || []);
       for (const u of urls) {
         if (seenUrls.has(u)) continue;
         seenUrls.add(u);
@@ -2166,7 +2262,7 @@ function buildGenericEvidencePages(
 
     attachmentEntries.forEach((att, idx) => {
       const cleanUrl = att.url;
-      const isPdf = cleanUrl.toLowerCase().split("?")[0].endsWith(".pdf");
+      const isPdf = isPdfReceiptUrl(cleanUrl);
       const headerHtml = `
         <div class="receipt-att-head">
           <div class="receipt-att-badge">LAMPIRAN BUKTI PENDUKUNG (${idx + 1} DARI ${attachmentEntries.length}) · POS RAB ${esc(rabLabel)}</div>
@@ -2910,21 +3006,22 @@ function wrapPrintableHtml(title: string, innerHtml: string): string {
       box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
     }
     .page-break { page-break-before: always; break-before: page; padding-top: 8px; }
-    .receipt-att-page { page-break-inside: avoid; }
+    .receipt-att-page { break-inside: auto; }
     .receipt-att-standalone { padding: 0; }
     .receipt-img-invoice { max-width: 100%; max-height: 266mm; object-fit: contain; border: none; border-radius: 0; }
     .receipt-att-head {
-      border: 1px solid #cbd5e1;
-      border-left: 4px solid #00ADB5;
-      background: #f8fafc;
+      border: 1px solid #99f6e4;
+      background: #f0fdfa;
       padding: 8px 12px;
       margin-bottom: 10px;
       border-radius: 4px;
+      page-break-inside: avoid;
+      break-inside: avoid;
     }
     .receipt-att-badge { font-size: 9px; font-weight: 800; color: #0f766e; letter-spacing: 0.5px; }
     .receipt-att-title { font-size: 12px; font-weight: 700; color: #0f172a; margin-top: 2px; }
     .receipt-att-meta { font-size: 10px; color: #475569; margin-top: 2px; }
-    .receipt-img-wrap { text-align: center; padding: 6px 0; }
+    .receipt-img-wrap { text-align: center; padding: 6px 0; page-break-inside: avoid; break-inside: avoid; }
     .receipt-img { max-width: 100%; max-height: 235mm; object-fit: contain; border: 1px solid #cbd5e1; border-radius: 4px; }
     .pdf-receipt-loading { padding: 18px; text-align: center; color: #475569; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; }
     .pdf-receipt-fallback, .pdf-receipt-error { margin-top: 8px; padding: 10px; text-align: center; font-size: 11px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; }
@@ -2981,7 +3078,7 @@ function wrapPrintableHtml(title: string, innerHtml: string): string {
       <strong>${esc(title)}</strong>
       ${hasPdfReceipts ? `<div id="pdf-att-status" class="toolbar-status">Menyiapkan lampiran PDF bukti pengeluaran...</div>` : ""}
     </div>
-    <button id="btn-print-doc" type="button" onclick="window.print()">Cetak / Simpan PDF (A4)</button>
+    <button id="btn-print-doc" type="button" onclick="window.print()"${hasPdfReceipts ? " disabled" : ""}>${hasPdfReceipts ? "Memuat Lampiran PDF..." : "Cetak / Simpan PDF (A4)"}</button>
   </div>
   <div class="sheet">${innerHtml}</div>
   ${pdfJsScript}

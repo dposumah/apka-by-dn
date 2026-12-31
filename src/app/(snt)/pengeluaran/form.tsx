@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label'
 import { formatCurrency, terbilangRupiah } from '@/lib/format'
 import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { uploadFileClient } from '@/lib/upload-client'
+import { uploadReceiptFileWithPdfPages } from '@/lib/upload-client'
 import { getExpenseReceiptUrls, renderReceiptAttachmentPagesHtml } from '@/lib/expense-receipts'
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
@@ -120,8 +120,8 @@ export function PengeluaranForm({ items, fasilitators }: { items: any[], fasilit
       const uploadedUrls: string[] = []
 
       for (const f of files) {
-        const url = await uploadFileClient(f, 'receipts')
-        if (url) uploadedUrls.push(url)
+        const urls = await uploadReceiptFileWithPdfPages(f, 'receipts')
+        if (urls.length > 0) uploadedUrls.push(...urls)
       }
 
       const res: any = await submitExpense({

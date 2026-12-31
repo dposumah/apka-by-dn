@@ -48,6 +48,9 @@ describe("google-drive-bridge helpers", () => {
     expect(code).toContain("detectCanonicalLocationKey");
     expect(code).toContain("bersihkanLinkSalahLokasi");
     expect(code).toContain("Log_Upload_APKA");
+    expect(code).toContain("appendLogUploadRow");
+    expect(code).toContain("Tersimpan di Tab Utama");
+    expect(code).toContain("Lokasi Tab & Sel");
   });
 
   it("merges Google Drive URLs into BKU Sendiri driveLinksByRowKey without duplicates or overwriting other links", () => {

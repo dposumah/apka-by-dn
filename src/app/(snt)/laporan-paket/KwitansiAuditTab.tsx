@@ -30,7 +30,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { formatCurrency } from "@/lib/format";
-import { uploadFileClient } from "@/lib/upload-client";
+import { uploadReceiptFileWithPdfPages } from "@/lib/upload-client";
 import {
   appendExpenseReceipts,
   bulkGenerateMissingInvoices,
@@ -978,8 +978,8 @@ export function KwitansiAuditTab({
     try {
       const uploadedUrls: string[] = [];
       for (const file of Array.from(fileList)) {
-        const url = await uploadFileClient(file, "receipts");
-        if (url) uploadedUrls.push(url);
+        const urls = await uploadReceiptFileWithPdfPages(file, "receipts");
+        if (urls.length > 0) uploadedUrls.push(...urls);
       }
       if (uploadedUrls.length === 0) {
         setStatusBanner({ type: "err", text: "Upload file gagal atau tidak menghasilkan URL." });

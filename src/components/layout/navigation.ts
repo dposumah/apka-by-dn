@@ -27,6 +27,7 @@ import {
   Building2,
   Presentation,
   Layers,
+  TrendingUp,
 } from "lucide-react"
 
 export type WorkspaceId = "apka" | "snt" | "cashflow"
@@ -182,6 +183,7 @@ export const NAV_GROUPS: Record<WorkspaceId, NavGroup[]> = {
       items: [
         { title: "Pajak", href: "/pajak", icon: FileCheck2 },
         { title: "Anggaran", href: "/anggaran", icon: Target },
+        { title: "Proyeksi & Target RE", href: "/proyeksi-re", icon: TrendingUp },
         {
           title: "Laporan Keuangan",
           href: "/laporan",

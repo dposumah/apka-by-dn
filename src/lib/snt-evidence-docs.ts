@@ -5,7 +5,7 @@ import {
   KwitansiTaxMode,
   SlipHonorariumInput,
 } from "./snt-brand-kop";
-import { normalizeReceiptUrlList } from "./expense-receipts";
+import { resolvePrintableReceiptUrls } from "./expense-receipts";
 import {
   DEFAULT_KWITANSI_BOOKING_RANGE,
   formatKwitansiNumber,
@@ -71,7 +71,7 @@ export const EVIDENCE_DOC_CATALOG: EvidenceDocMeta[] = [
     rabCode: "4",
     shortTitle: "Honor Fasilitator Bulanan (Daftar & Slip)",
     fullTitle: "Daftar Tanda Terima & Slip Honorarium Fasilitator KKA & Robotika (Pos A.4)",
-    template13Ref: "Pos A.4 · 6 Lokasi × 4 Bulan × Rp5.729.876 = Rp137.517.024 (Daftar Tanda Terima, Invoice & Slip Honorarium)",
+    template13Ref: "Pos A.4 · 6 Lokasi × 3,5 Bulan × Rp5.729.876 = Rp120.327.396 (Daftar Tanda Terima, Invoice & Slip Honorarium)",
     defaultRecipientMode: "MANUAL",
     description:
       "Cetak bulanan (1 bulan atau 4 bulan Sep–Des) Daftar Tanda Terima & Slip Honorarium Fasilitator (Standar RAB Rp5.729.876/lokasi atau Real/JP DB) auto profil fasil.",
@@ -365,7 +365,9 @@ export function groupPerjadinItemsByExecutionDate<
     const ymdMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})/);
     const itemDate = ymdMatch ? ymdMatch[1] : "";
     const visitPhase = detectPerjadinVisitPhase(itemDate, it.uraian);
-    const groupKey = `${resolved.id}::kunj-${visitPhase}`;
+    const groupKey = itemDate
+      ? `${resolved.id}::${itemDate}`
+      : `${resolved.id}::kunj-${visitPhase}`;
     const existing = map.get(groupKey);
     if (existing) {
       existing.items.push(it);
@@ -392,7 +394,7 @@ export function groupPerjadinItemsByExecutionDate<
       .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
       .sort();
     const executionDate = validDates.length > 0 ? validDates[validDates.length - 1] : "";
-    const receiptUrls = normalizeReceiptUrlList(
+    const receiptUrls = resolvePrintableReceiptUrls(
       entry.items.flatMap((it) => it.receiptUrls || [])
     );
     const seenRecipients = new Set<string>();
@@ -480,7 +482,7 @@ export function groupEvidenceItemsBySntLocation<
       .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
       .sort();
     const latestDate = validDates.length > 0 ? validDates[validDates.length - 1] : "";
-    const receiptUrls = normalizeReceiptUrlList(
+    const receiptUrls = resolvePrintableReceiptUrls(
       entry.items.flatMap((it) => it.receiptUrls || [])
     );
     const seenRecipients = new Set<string>();
@@ -800,10 +802,61 @@ export interface BastBarangItem {
   nomorSeri: string;
   lokasi: string;
   penerimaLokasi: string;
+  namaSekolah?: string;
+  kepalaSekolahNama?: string;
+  kepalaSekolahNip?: string;
+  kepalaSekolahTtdUrl?: string;
   volume: number;
   satuan: string;
   kondisi: string;
   keterangan: string;
+}
+
+export interface SntKepalaSekolahDefault {
+  namaSekolah: string;
+  kepalaSekolahNama: string;
+  kepalaSekolahNip: string;
+}
+
+export const SNT_WILAYAH_2_KEPALA_SEKOLAH_DEFAULTS: Record<string, SntKepalaSekolahDefault> = {
+  "buton-tengah": {
+    namaSekolah: "SNT 15 Buton Tengah",
+    kepalaSekolahNama: "Meijody Maxi Umboh, S.Pd.",
+    kepalaSekolahNip: "197105092000121002",
+  },
+  tidore: {
+    namaSekolah: "SNT 05 Tidore Kepulauan",
+    kepalaSekolahNama: "Farid A. M, S.Sos., M.M.",
+    kepalaSekolahNip: "",
+  },
+  kupang: {
+    namaSekolah: "SNT 10 Kupang",
+    kepalaSekolahNama: "Fransiskus Xaverius Ivan Rahas, S.Pd., M.Hum.",
+    kepalaSekolahNip: "198011012006041011",
+  },
+  tebo: {
+    namaSekolah: "SNT 16 Tebo",
+    kepalaSekolahNama: "Tundung Memolo, S.Pd.Si., M.Sc.",
+    kepalaSekolahNip: "198204082011011005",
+  },
+  tanjabtim: {
+    namaSekolah: "SNT 17 Tanjung Jabung Timur",
+    kepalaSekolahNama: "Catur Nurrochman Oktavian, M.Pd.",
+    kepalaSekolahNip: "197310022006041006",
+  },
+  "minahasa-utara": {
+    namaSekolah: "SNT 04 Minahasa Utara",
+    kepalaSekolahNama: "Dr. Maria Ribeka Walukow, S.Pd., M.Hum",
+    kepalaSekolahNip: "",
+  },
+};
+
+export function getDefaultKepalaSekolahByLocation(
+  lokasi?: string | null
+): SntKepalaSekolahDefault | null {
+  const locId = matchWilayah2LocationId(lokasi);
+  if (!locId) return null;
+  return SNT_WILAYAH_2_KEPALA_SEKOLAH_DEFAULTS[locId] || null;
 }
 
 export interface BastBarangDraft {
@@ -1933,8 +1986,13 @@ export function expandDraftIntoMonthlySlices(
     return [buildSingleMonthSlice(targetMonth, matched)];
   }
 
-  // Fallback jika item belum bertag tanggal bulanan: adaptasikan item untuk bulan terpilih
-  const adapted = draft.items.map((it) => ({
+  // Hanya adaptasikan baris yang belum bertag bulan spesifik; jangan memaksa baris bulan lain tercetak pada bulan terpilih.
+  const untagged = draft.items.filter((it) => detectItemMonthKey(it) === null);
+  if (untagged.length === 0) {
+    return [];
+  }
+
+  const adapted = untagged.map((it) => ({
     ...it,
     tanggal: targetMonth.defaultDate,
     uraian: it.uraian.toLowerCase().includes(targetMonth.label.toLowerCase())
@@ -1987,6 +2045,7 @@ export function getDefaultBastHddDraft(
       "Perangkat penyimpanan eksternal digunakan untuk arsip modul, data kegiatan, dokumentasi foto/video, dan laporan SNT Wilayah 2.",
     items: SNT_WILAYAH_2_LOCATIONS.map((loc, idx) => {
       const fasil = pickPrimaryWilayah2Facilitator(fasilitators, loc.id);
+      const kepsek = SNT_WILAYAH_2_KEPALA_SEKOLAH_DEFAULTS[loc.id];
       return {
         id: `bast-hdd-${loc.id}`,
         namaBarang: "Hardisk Eksternal 1 TB",
@@ -1994,6 +2053,10 @@ export function getDefaultBastHddDraft(
         nomorSeri: "",
         lokasi: loc.label,
         penerimaLokasi: fasil?.namaLengkap || "",
+        namaSekolah: kepsek?.namaSekolah || loc.sntLabel,
+        kepalaSekolahNama: kepsek?.kepalaSekolahNama || "",
+        kepalaSekolahNip: kepsek?.kepalaSekolahNip || "",
+        kepalaSekolahTtdUrl: "",
         volume: 1,
         satuan: "unit",
         kondisi: "Baik & Lengkap",
@@ -2413,6 +2476,7 @@ export function matchGenericSpjRecordedExpenses<
     lokasi?: string;
     totalDraftRows: number;
     rabBudget?: number;
+    excludeExpenseIds?: Iterable<string>;
   }
 ): { matches: T[]; coveredByFullPosSpj: boolean } {
   if (!pelaporanList || pelaporanList.length === 0) {
@@ -2425,19 +2489,30 @@ export function matchGenericSpjRecordedExpenses<
     if (byId.length > 0) return { matches: byId, coveredByFullPosSpj: false };
   }
 
-  const descNorm = (options.description || "").trim().toLowerCase().replace(/\s+/g, " ");
   const amount = Number(options.amount) || 0;
+  // Baris baru/manual yang belum diisi volume atau harga (nominal Rp 0) tidak boleh dianggap Masuk SPJ.
+  if (amount <= 0) {
+    return { matches: [], coveredByFullPosSpj: false };
+  }
 
-  if (descNorm.length > 0) {
+  const excludedSet = options.excludeExpenseIds ? new Set(options.excludeExpenseIds) : null;
+  const candidateList =
+    excludedSet && excludedSet.size > 0
+      ? pelaporanList.filter((e) => !excludedSet.has(e.id))
+      : pelaporanList;
+
+  const descNorm = (options.description || "").trim().toLowerCase().replace(/\s+/g, " ");
+
+  if (descNorm.length > 0 && candidateList.length > 0) {
     // 1. Cocok persis uraian + nominal
-    const exact = pelaporanList.filter((e) => {
+    const exact = candidateList.filter((e) => {
       const expDesc = (e.description || "").trim().toLowerCase().replace(/\s+/g, " ");
       return expDesc === descNorm && Math.abs((Number(e.amount) || 0) - amount) < 1;
     });
     if (exact.length > 0) return { matches: exact, coveredByFullPosSpj: false };
 
     // 2. Cocok prefix/substring uraian + nominal sama (mis. B.1a dengan suffix "(1 salinan · LPD)")
-    const sub = pelaporanList.filter((e) => {
+    const sub = candidateList.filter((e) => {
       const expDesc = (e.description || "").trim().toLowerCase().replace(/\s+/g, " ");
       if (Math.min(expDesc.length, descNorm.length) < 12) return false;
       const textMatch = expDesc.includes(descNorm) || descNorm.includes(expDesc);
@@ -2451,7 +2526,7 @@ export function matchGenericSpjRecordedExpenses<
     if (rowMonth) {
       const rowLocId =
         matchWilayah2LocationId(options.lokasi) || matchWilayah2LocationId(descNorm);
-      const monthMatches = pelaporanList.filter((e) => {
+      const monthMatches = candidateList.filter((e) => {
         const expDesc = (e.description || "").trim().toLowerCase().replace(/\s+/g, " ");
         if (!expDesc.includes(rowMonth)) return false;
         if (rowLocId) {
@@ -2468,16 +2543,16 @@ export function matchGenericSpjRecordedExpenses<
   // 4. Pos RAB 1 baris di editor dan total PELAPORAN di DB sama dengan nominal baris
   if (
     options.totalDraftRows === 1 &&
-    amount > 0 &&
+    candidateList.length > 0 &&
     Math.abs(totalPelaporanPos - amount) < 1
   ) {
-    return { matches: pelaporanList, coveredByFullPosSpj: false };
+    return { matches: candidateList, coveredByFullPosSpj: false };
   }
 
   // 5. Pos RAB sudah tercatat SPJ 100% (mis. dicatat 1 baris gabungan pada B.6b sedangkan editor 6 baris)
   const budget = Number(options.rabBudget) || 0;
-  if (amount > 0 && budget > 0 && totalPelaporanPos >= budget - 1) {
-    return { matches: pelaporanList, coveredByFullPosSpj: true };
+  if (budget > 0 && totalPelaporanPos >= budget - 1 && candidateList.length > 0) {
+    return { matches: candidateList, coveredByFullPosSpj: true };
   }
 
   return { matches: [], coveredByFullPosSpj: false };

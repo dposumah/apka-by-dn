@@ -3,6 +3,8 @@
 import { sanitizePdfFileName } from "./snt-rab-scope";
 import { appendBulkExpenseReceipts } from "@/app/actions/snt-reports";
 import type { DriveSyncMetadata } from "./google-drive-bridge";
+import { ensureVendoredPdfJs } from "./pdf-to-images-client";
+import { uploadFileClient } from "./upload-client";
 
 export interface GeneratedEvidencePdfResult {
   success: boolean;
@@ -73,66 +75,6 @@ function waitForImages(doc: Document, timeoutMs = 6000): Promise<void> {
   });
 }
 
-type PdfJsLibLike = {
-  GlobalWorkerOptions: { workerSrc: string };
-  getDocument: (src: {
-    url?: string;
-    data?: Uint8Array;
-    withCredentials?: boolean;
-    disableWorker?: boolean;
-  }) => {
-    promise: Promise<{
-      numPages: number;
-      getPage: (n: number) => Promise<{
-        getViewport: (opts: { scale: number }) => { width: number; height: number };
-        render: (opts: {
-          canvasContext: CanvasRenderingContext2D | null;
-          viewport: { width: number; height: number };
-        }) => { promise: Promise<void> };
-      }>;
-    }>;
-  };
-};
-
-let pdfJsLoadPromise: Promise<PdfJsLibLike | null> | null = null;
-
-function loadExternalScript(src: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const script = document.createElement("script");
-    script.src = src;
-    script.async = false;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.head.appendChild(script);
-  });
-}
-
-function ensurePdfJsLoaded(): Promise<PdfJsLibLike | null> {
-  if (typeof window === "undefined") return Promise.resolve(null);
-  const w = window as unknown as { pdfjsLib?: PdfJsLibLike; pdfjsWorker?: unknown };
-  const workerAbsUrl = `${window.location.origin}/vendor/pdfjs/pdf.worker.min.js`;
-  if (w.pdfjsLib && w.pdfjsWorker) {
-    w.pdfjsLib.GlobalWorkerOptions.workerSrc = workerAbsUrl;
-    return Promise.resolve(w.pdfjsLib);
-  }
-  if (!pdfJsLoadPromise) {
-    pdfJsLoadPromise = (async () => {
-      if (!w.pdfjsLib) {
-        await loadExternalScript(`${window.location.origin}/vendor/pdfjs/pdf.min.js`);
-      }
-      if (!w.pdfjsWorker) {
-        await loadExternalScript(workerAbsUrl);
-      }
-      const lib = (window as unknown as { pdfjsLib?: PdfJsLibLike }).pdfjsLib || null;
-      if (lib) {
-        lib.GlobalWorkerOptions.workerSrc = workerAbsUrl;
-      }
-      return lib;
-    })();
-  }
-  return pdfJsLoadPromise;
-}
-
 function base64ToUint8Array(base64: string): Uint8Array {
   const binary = window.atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -176,7 +118,7 @@ async function materializePdfReceiptHosts(iframeDoc: Document): Promise<void> {
   const hosts = Array.from(iframeDoc.querySelectorAll<HTMLElement>(".pdf-receipt-host[data-pdf-url]"));
   if (hosts.length === 0) return;
 
-  const pdfjsLib = await ensurePdfJsLoaded();
+  const pdfjsLib = await ensureVendoredPdfJs();
   if (!pdfjsLib) return;
 
   for (const host of hosts) {
@@ -203,14 +145,22 @@ async function materializePdfReceiptHosts(iframeDoc: Document): Promise<void> {
         const wrap = iframeDoc.createElement("div");
         wrap.className = pageNum > 1 ? "receipt-img-wrap page-break" : "receipt-img-wrap";
         const img = iframeDoc.createElement("img");
-        img.src = canvas.toDataURL("image/jpeg", 0.92);
+        img.src = canvas.toDataURL("image/jpeg", 0.90);
         img.className = isStandaloneInvoice ? "receipt-img receipt-img-invoice" : "receipt-img";
         img.alt = `Lampiran PDF Halaman ${pageNum}`;
         wrap.appendChild(img);
         host.appendChild(wrap);
+        canvas.width = 0;
+        canvas.height = 0;
       }
+      await pdf.destroy?.();
     } catch (err) {
       console.error("Gagal merender lampiran PDF untuk gabungan bukti:", url, err);
+      host.innerHTML = "";
+      const errBox = iframeDoc.createElement("div");
+      errBox.className = "pdf-receipt-error";
+      errBox.textContent = "Lampiran PDF tidak dapat dirender otomatis saat ekspor. Gunakan berkas PDF asli pada tautan bukti.";
+      host.appendChild(errBox);
     }
   }
 }
@@ -260,8 +210,12 @@ export async function renderHtmlToPdfBlob(
       throw new Error("Gagal menginisialisasi frame render PDF.");
     }
 
+    // Hapus seluruh tag <script> SEBELUM iframeDoc.write() agar skrip PDF.js internal
+    // tidak berjalan bersamaan (race condition) dengan materializePdfReceiptHosts()
+    const sanitizedHtml = fullHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+
     iframeDoc.open();
-    iframeDoc.write(fullHtml);
+    iframeDoc.write(sanitizedHtml);
     iframeDoc.close();
 
     // Hapus toolbar cetak & tombol interaktif agar tidak ikut masuk ke PDF
@@ -280,6 +234,12 @@ export async function renderHtmlToPdfBlob(
       iframeDoc.body.style.background = "#ffffff";
       iframeDoc.body.style.margin = "0";
       iframeDoc.body.style.padding = "0";
+      // Salin tag <style> dari <head> ke awal <body> agar aturan CSS tetap terbawa
+      // saat html2pdf.js mengkloning iframeDoc.body ke overlay parent document
+      const headStyles = Array.from(iframeDoc.head?.querySelectorAll("style") || []);
+      for (const styleEl of headStyles) {
+        iframeDoc.body.insertBefore(styleEl.cloneNode(true), iframeDoc.body.firstChild);
+      }
     }
     iframeDoc.querySelectorAll<HTMLElement>(".sheet, .doc-container").forEach((el) => {
       el.style.margin = "0 auto";
@@ -365,25 +325,18 @@ export async function generateAndAttachEvidencePdf(params: {
       type: "application/pdf",
       lastModified: Date.now(),
     });
-    const formData = new FormData();
-    formData.append("file", pdfFile);
-
-    const uploadRes = await fetch("/api/upload", {
-      method: "POST",
-      body: formData,
+    const uploadedPdfUrl = await uploadFileClient(pdfFile, "receipts", {
+      skipCompression: true,
+      preserveSlug: true,
     });
-    const uploadJson = (await uploadRes.json().catch(() => ({}))) as {
-      url?: string;
-      error?: string;
-    };
-    if (!uploadRes.ok || !uploadJson.url) {
+    if (!uploadedPdfUrl) {
       return {
         success: false,
-        error: uploadJson.error || "Gagal mengunggah berkas PDF bukti ke penyimpanan.",
+        error: "Gagal mengunggah berkas PDF bukti ke penyimpanan.",
       };
     }
 
-    const attachRes = await appendBulkExpenseReceipts(uniqueIds, [uploadJson.url]);
+    const attachRes = await appendBulkExpenseReceipts(uniqueIds, [uploadedPdfUrl]);
     if (!attachRes.success) {
       return {
         success: false,
@@ -397,7 +350,7 @@ export async function generateAndAttachEvidencePdf(params: {
       const driveForm = new FormData();
       driveForm.append("file", pdfFile);
       driveForm.append("fileName", pdfFileName);
-      driveForm.append("sourceFileUrl", uploadJson.url);
+      driveForm.append("sourceFileUrl", uploadedPdfUrl);
       driveForm.append("expenseIds", JSON.stringify(uniqueIds));
       driveForm.append("metadata", JSON.stringify(params.driveMetadata || {}));
 
@@ -440,7 +393,7 @@ export async function generateAndAttachEvidencePdf(params: {
 
     return {
       success: true,
-      url: uploadJson.url,
+      url: uploadedPdfUrl,
       fileName: pdfFileName,
       updatedCount: attachRes.updatedCount,
       ...driveExtras,

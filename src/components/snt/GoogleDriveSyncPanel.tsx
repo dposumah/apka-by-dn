@@ -27,10 +27,33 @@ interface GoogleDriveSyncPanelProps {
   onStatusChange?: (status: { enabled: boolean; configured: boolean; queueCount: number }) => void;
 }
 
+interface ExistingSyncCandidateItem {
+  expenseId: string;
+  rabCode: string;
+  tanggal: string;
+  uraian: string;
+  penerima: string;
+  nominal: number;
+  noKwitansi?: string;
+  fileUrl: string;
+  fileName: string;
+  docType: string;
+}
+
+function getCandidateKey(c: ExistingSyncCandidateItem): string {
+  return `${c.expenseId}::${c.fileUrl}`;
+}
+
 export function GoogleDriveSyncPanel({ onClose, onStatusChange }: GoogleDriveSyncPanelProps) {
   const [config, setConfig] = useState<GoogleDriveSyncConfig>(getDefaultGoogleDriveSyncConfig);
   const [queue, setQueue] = useState<PendingDriveSyncItem[]>([]);
   const [unsyncedExistingCount, setUnsyncedExistingCount] = useState<number>(0);
+  const [candidates, setCandidates] = useState<ExistingSyncCandidateItem[]>([]);
+  const [isLoadingCandidates, setIsLoadingCandidates] = useState(false);
+  const [showCandidatePicker, setShowCandidatePicker] = useState(false);
+  const [selectedCandidateKeys, setSelectedCandidateKeys] = useState<Record<string, true>>({});
+  const [candidateDateFilter, setCandidateDateFilter] = useState<string>("");
+  const [candidateRabFilter, setCandidateRabFilter] = useState<string>("ALL");
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
@@ -189,16 +212,8 @@ export function GoogleDriveSyncPanel({ onClose, onStatusChange }: GoogleDriveSyn
     }
   };
 
-  const handleBulkSyncAllExisting = async () => {
-    if (!config.webAppUrl.trim()) {
-      setStatusMsg({
-        type: "err",
-        text: "Isi dan simpan URL Web App Google Apps Script terlebih dahulu.",
-      });
-      return;
-    }
-    setStatusMsg(null);
-    cancelBulkRef.current = false;
+  const fetchCandidateList = async (): Promise<ExistingSyncCandidateItem[] | null> => {
+    setIsLoadingCandidates(true);
     try {
       const listRes = await fetch("/api/google-drive-sync", {
         method: "POST",
@@ -207,18 +222,7 @@ export function GoogleDriveSyncPanel({ onClose, onStatusChange }: GoogleDriveSyn
       });
       const listData = (await listRes.json()) as {
         ok?: boolean;
-        candidates?: Array<{
-          expenseId: string;
-          rabCode: string;
-          tanggal: string;
-          uraian: string;
-          penerima: string;
-          nominal: number;
-          noKwitansi?: string;
-          fileUrl: string;
-          fileName: string;
-          docType: string;
-        }>;
+        candidates?: ExistingSyncCandidateItem[];
         error?: string;
       };
       if (!listRes.ok || !listData.ok || !Array.isArray(listData.candidates)) {
@@ -226,37 +230,62 @@ export function GoogleDriveSyncPanel({ onClose, onStatusChange }: GoogleDriveSyn
           type: "err",
           text: listData.error || "Gagal mengambil daftar bukti tersimpan.",
         });
-        return;
+        return null;
       }
+      setCandidates(listData.candidates);
+      setUnsyncedExistingCount(listData.candidates.length);
+      return listData.candidates;
+    } finally {
+      setIsLoadingCandidates(false);
+    }
+  };
 
-      const candidates = listData.candidates;
-      if (candidates.length === 0) {
-        setUnsyncedExistingCount(0);
-        setStatusMsg({
-          type: "ok",
-          text: "Semua berkas bukti dan nota yang sudah tersimpan di database sudah terunggah ke Google Drive & BKU Sendiri.",
-        });
-        return;
-      }
+  const handleToggleCandidatePicker = async () => {
+    if (showCandidatePicker) {
+      setShowCandidatePicker(false);
+      return;
+    }
+    setShowCandidatePicker(true);
+    await fetchCandidateList();
+  };
 
-      let ok = 0;
-      let sheetMatched = 0;
-      let fail = 0;
-      setBulkSyncProgress({
-        done: 0,
-        total: candidates.length,
-        ok: 0,
-        sheetMatched: 0,
-        fail: 0,
-        currentFile: candidates[0].fileName,
+  const runSyncForCandidateList = async (targetList: ExistingSyncCandidateItem[]) => {
+    if (!config.webAppUrl.trim()) {
+      setStatusMsg({
+        type: "err",
+        text: "Isi dan simpan URL Web App Google Apps Script terlebih dahulu.",
       });
+      return;
+    }
+    if (targetList.length === 0) {
+      setStatusMsg({
+        type: "ok",
+        text: "Tidak ada berkas yang dipilih untuk dikirim ke Google Drive & Spreadsheet.",
+      });
+      return;
+    }
+    setStatusMsg(null);
+    cancelBulkRef.current = false;
+    let ok = 0;
+    let sheetMatched = 0;
+    let fail = 0;
+    const syncedKeys = new Set<string>();
+    setBulkSyncProgress({
+      done: 0,
+      total: targetList.length,
+      ok: 0,
+      sheetMatched: 0,
+      fail: 0,
+      currentFile: targetList[0].fileName,
+    });
 
-      for (let i = 0; i < candidates.length; i++) {
+    try {
+      for (let i = 0; i < targetList.length; i++) {
         if (cancelBulkRef.current) break;
-        const cand = candidates[i];
+        const cand = targetList[i];
         setBulkSyncProgress({
           done: i,
-          total: candidates.length,
+          total: targetList.length,
           ok,
           sheetMatched,
           fail,
@@ -274,6 +303,7 @@ export function GoogleDriveSyncPanel({ onClose, onStatusChange }: GoogleDriveSyn
           };
           if (res.ok && data.ok) {
             ok += 1;
+            syncedKeys.add(getCandidateKey(cand));
             if (data.sheetMatched) sheetMatched += 1;
           } else {
             fail += 1;
@@ -283,7 +313,7 @@ export function GoogleDriveSyncPanel({ onClose, onStatusChange }: GoogleDriveSyn
         }
         setBulkSyncProgress({
           done: i + 1,
-          total: candidates.length,
+          total: targetList.length,
           ok,
           sheetMatched,
           fail,
@@ -291,20 +321,50 @@ export function GoogleDriveSyncPanel({ onClose, onStatusChange }: GoogleDriveSyn
         });
       }
 
-      const remaining = Math.max(0, candidates.length - ok);
-      setUnsyncedExistingCount(remaining);
+      if (syncedKeys.size > 0) {
+        setCandidates((prev) => prev.filter((c) => !syncedKeys.has(getCandidateKey(c))));
+        setSelectedCandidateKeys((prev) => {
+          const next = { ...prev };
+          syncedKeys.forEach((k) => delete next[k]);
+          return next;
+        });
+      }
+      setUnsyncedExistingCount((prev) => Math.max(0, prev - ok));
       setStatusMsg({
         type: fail === 0 ? "ok" : "err",
         text: cancelBulkRef.current
-          ? `Dihentikan sementara: ${ok} berkas terkirim ke Google Drive (${sheetMatched} baris cocok di Spreadsheet), tersisa ${remaining} berkas.`
+          ? `Dihentikan sementara: ${ok} berkas terkirim ke Google Drive (${sheetMatched} cocok di tab utama & tercatat di Log_Upload_APKA).`
           : fail === 0
-            ? `Selesai! Semua ${ok} berkas bukti berhasil dikirim ke Google Drive (${sheetMatched} baris langsung terisi di Spreadsheet) & BKU Sendiri.`
-            : `Terkirim ${ok} berkas ke Google Drive (${sheetMatched} cocok di Spreadsheet), ${fail} gagal.`,
+            ? `Selesai! ${ok} berkas bukti berhasil dikirim ke Google Drive (${sheetMatched} cocok di tab utama & tercatat di Log_Upload_APKA) & BKU Sendiri.`
+            : `Terkirim ${ok} berkas ke Google Drive (${sheetMatched} cocok di tab utama), ${fail} gagal.`,
       });
     } finally {
       setBulkSyncProgress(null);
     }
   };
+
+  const handleBulkSyncAllExisting = async () => {
+    const list = await fetchCandidateList();
+    if (!list) return;
+    if (list.length === 0) {
+      setStatusMsg({
+        type: "ok",
+        text: "Semua berkas bukti dan nota yang sudah tersimpan di database sudah terunggah ke Google Drive & BKU Sendiri.",
+      });
+      return;
+    }
+    await runSyncForCandidateList(list);
+  };
+
+  const filteredCandidates = candidates.filter((c) => {
+    if (candidateRabFilter !== "ALL" && c.rabCode !== candidateRabFilter) return false;
+    if (candidateDateFilter && !(c.tanggal || "").startsWith(candidateDateFilter)) return false;
+    return true;
+  });
+  const selectedFilteredCandidates = filteredCandidates.filter((c) =>
+    Boolean(selectedCandidateKeys[getCandidateKey(c)])
+  );
+  const availableCandidateRabs = Array.from(new Set(candidates.map((c) => c.rabCode).filter(Boolean))).sort();
 
   const scriptCode = buildGoogleAppsScriptCode(config);
 
@@ -489,45 +549,206 @@ export function GoogleDriveSyncPanel({ onClose, onStatusChange }: GoogleDriveSyn
               </div>
             )}
 
-            <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="font-bold text-blue-950">
-                  Kirim Massal Semua Bukti &amp; Nota Tersimpan (Semua Pos RAB)
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-blue-950">
+                    Kirim Bukti &amp; Nota Tersimpan ke Drive &amp; Sheet (Semua atau Pilih Per Tanggal/Ceklis)
+                  </div>
+                  <div className="text-[11px] text-blue-800">
+                    {bulkSyncProgress
+                      ? `Mengirim ${bulkSyncProgress.done}/${bulkSyncProgress.total} · Berhasil: ${bulkSyncProgress.ok} · Sheet cocok: ${bulkSyncProgress.sheetMatched} · Sedang proses: ${bulkSyncProgress.currentFile}`
+                      : unsyncedExistingCount > 0
+                        ? `Terdapat ${unsyncedExistingCount} file bukti/nota yang sudah tersimpan di aplikasi dan belum dikirim ke Google Drive & Spreadsheet.`
+                        : "Seluruh file bukti/nota yang tersimpan di aplikasi sudah tersinkron ke Google Drive."}
+                  </div>
                 </div>
-                <div className="text-[11px] text-blue-800">
-                  {bulkSyncProgress
-                    ? `Mengirim ${bulkSyncProgress.done}/${bulkSyncProgress.total} · Berhasil: ${bulkSyncProgress.ok} · Sheet cocok: ${bulkSyncProgress.sheetMatched} · Sedang proses: ${bulkSyncProgress.currentFile}`
-                    : unsyncedExistingCount > 0
-                      ? `Terdapat ${unsyncedExistingCount} file bukti/nota yang sudah tersimpan di aplikasi dan belum dikirim ke Google Drive & Spreadsheet.`
-                      : "Seluruh file bukti/nota yang tersimpan di aplikasi sudah tersinkron ke Google Drive."}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {bulkSyncProgress ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        cancelBulkRef.current = true;
+                      }}
+                      className="bg-white border-red-300 text-red-700 hover:bg-red-50 text-xs"
+                    >
+                      Hentikan ({bulkSyncProgress.done}/{bulkSyncProgress.total})
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isLoadingCandidates || unsyncedExistingCount === 0}
+                        onClick={handleToggleCandidatePicker}
+                        className="bg-white border-blue-300 text-blue-900 hover:bg-blue-100 text-xs gap-1"
+                      >
+                        {isLoadingCandidates ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                        {showCandidatePicker ? "Tutup Daftar Ceklis" : "Pilih Per Tanggal / Ceklis"}
+                      </Button>
+                      {selectedFilteredCandidates.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!config.webAppUrl.trim()}
+                          onClick={() => runSyncForCandidateList(selectedFilteredCandidates)}
+                          className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs gap-1.5"
+                        >
+                          <CloudUpload className="w-3.5 h-3.5" />
+                          Kirim Terpilih ({selectedFilteredCandidates.length})
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!config.webAppUrl.trim() || unsyncedExistingCount === 0}
+                          onClick={handleBulkSyncAllExisting}
+                          className="bg-blue-700 hover:bg-blue-800 text-white text-xs gap-1.5"
+                        >
+                          <CloudUpload className="w-3.5 h-3.5" />
+                          Kirim Semua ke Drive &amp; Sheet ({unsyncedExistingCount})
+                        </Button>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                {bulkSyncProgress ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      cancelBulkRef.current = true;
-                    }}
-                    className="bg-white border-red-300 text-red-700 hover:bg-red-50 text-xs"
-                  >
-                    Hentikan ({bulkSyncProgress.done}/{bulkSyncProgress.total})
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={!config.webAppUrl.trim() || unsyncedExistingCount === 0}
-                    onClick={handleBulkSyncAllExisting}
-                    className="bg-blue-700 hover:bg-blue-800 text-white text-xs gap-1.5"
-                  >
-                    <CloudUpload className="w-3.5 h-3.5" />
-                    Kirim Semua ke Drive &amp; Sheet ({unsyncedExistingCount})
-                  </Button>
-                )}
-              </div>
+
+              {showCandidatePicker && !bulkSyncProgress && (
+                <div className="rounded border border-blue-200 bg-white p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <div className="flex items-center gap-1">
+                      <span className="font-semibold text-slate-700">Filter Tanggal:</span>
+                      <input
+                        type="date"
+                        value={candidateDateFilter}
+                        onChange={(e) => setCandidateDateFilter(e.target.value)}
+                        className="h-7 px-2 rounded border border-slate-300 text-[11px]"
+                      />
+                      {candidateDateFilter && (
+                        <button
+                          type="button"
+                          onClick={() => setCandidateDateFilter("")}
+                          className="text-slate-500 hover:text-slate-800 underline text-[10px]"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className="font-semibold text-slate-700">Pos RAB:</span>
+                      <select
+                        value={candidateRabFilter}
+                        onChange={(e) => setCandidateRabFilter(e.target.value)}
+                        className="h-7 px-2 rounded border border-slate-300 text-[11px] bg-white"
+                      >
+                        <option value="ALL">Semua Pos ({candidates.length})</option>
+                        {availableCandidateRabs.map((rc) => (
+                          <option key={rc} value={rc}>
+                            Pos {rc}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="ml-auto flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = { ...selectedCandidateKeys };
+                          filteredCandidates.forEach((c) => {
+                            next[getCandidateKey(c)] = true;
+                          });
+                          setSelectedCandidateKeys(next);
+                        }}
+                        className="text-blue-700 hover:underline font-semibold"
+                      >
+                        Ceklis Semua ({filteredCandidates.length})
+                      </button>
+                      {selectedFilteredCandidates.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCandidateKeys({})}
+                          className="text-slate-600 hover:underline"
+                        >
+                          Batal Pilih
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isLoadingCandidates ? (
+                    <div className="py-4 text-center text-xs text-slate-500">
+                      Memuat daftar berkas bukti...
+                    </div>
+                  ) : filteredCandidates.length === 0 ? (
+                    <div className="py-4 text-center text-xs text-slate-500">
+                      Tidak ada berkas yang cocok dengan filter tanggal/pos ini.
+                    </div>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto border rounded">
+                      <table className="w-full text-[11px] text-left border-collapse">
+                        <thead className="bg-slate-100 sticky top-0 text-slate-700">
+                          <tr>
+                            <th className="py-1.5 px-2 w-7 text-center">✓</th>
+                            <th className="py-1.5 px-2 w-24">Tanggal</th>
+                            <th className="py-1.5 px-2 w-16">Pos</th>
+                            <th className="py-1.5 px-2">File &amp; Uraian</th>
+                            <th className="py-1.5 px-2 text-right w-24">Nominal</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredCandidates.map((c) => {
+                            const k = getCandidateKey(c);
+                            const checked = Boolean(selectedCandidateKeys[k]);
+                            return (
+                              <tr
+                                key={k}
+                                className={checked ? "bg-emerald-50/70" : "hover:bg-slate-50"}
+                              >
+                                <td className="py-1 px-2 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setSelectedCandidateKeys((prev) => {
+                                        const next = { ...prev };
+                                        if (next[k]) delete next[k];
+                                        else next[k] = true;
+                                        return next;
+                                      })
+                                    }
+                                    className="w-3.5 h-3.5 accent-emerald-700 cursor-pointer"
+                                  />
+                                </td>
+                                <td className="py-1 px-2 font-mono whitespace-nowrap">
+                                  {c.tanggal || "-"}
+                                </td>
+                                <td className="py-1 px-2 font-bold text-indigo-800 whitespace-nowrap">
+                                  {c.rabCode || "-"}
+                                </td>
+                                <td className="py-1 px-2">
+                                  <div className="font-semibold text-slate-800 truncate max-w-[340px]" title={c.fileName}>
+                                    {c.fileName}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate max-w-[340px]" title={c.uraian}>
+                                    {c.uraian}
+                                  </div>
+                                </td>
+                                <td className="py-1 px-2 text-right font-mono whitespace-nowrap">
+                                  Rp {(Number(c.nominal) || 0).toLocaleString("id-ID")}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {queue.length > 0 && (

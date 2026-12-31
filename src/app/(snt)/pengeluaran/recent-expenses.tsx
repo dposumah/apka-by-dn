@@ -39,7 +39,7 @@ import {
   SNT_WILAYAH_2_LOCATION_OPTIONS,
 } from '@/lib/snt-rab-scope'
 import { generateAndAttachEvidencePdf } from '@/lib/snt-pdf-evidence-upload'
-import { uploadFileClient } from '@/lib/upload-client'
+import { uploadReceiptFileWithPdfPages } from '@/lib/upload-client'
 import {
   getEditableExpenseNotaUrls,
   getExpenseReceiptUrls,
@@ -362,8 +362,8 @@ export function RecentExpensesList({ expenses, items, fasilitators, categories }
       const uploadedUrls: string[] = []
 
       for (const f of newFiles) {
-        const url = await uploadFileClient(f, 'receipts')
-        if (url) uploadedUrls.push(url)
+        const urls = await uploadReceiptFileWithPdfPages(f, 'receipts')
+        if (urls.length > 0) uploadedUrls.push(...urls)
       }
 
       const finalReceiptUrls = [

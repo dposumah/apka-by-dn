@@ -55,9 +55,11 @@ import {
   detectItemMonthKey,
   detectPerjadinVisitPhase,
   EvidenceLineItem,
+  expandDraftIntoMonthlySlices,
   GenericEvidenceDraft,
   getDefaultA4MonthFraction,
   getDefaultBastHddDraft,
+  getDefaultKepalaSekolahByLocation,
   getDefaultSewaRumahDraft,
   getMonthLabelId,
   groupEvidenceItemsBySntLocation,
@@ -91,7 +93,7 @@ import {
   WILAYAH_2_EXCLUSIVE_RAB_CODES,
   RabPosCode,
 } from "@/lib/snt-rab-pos-catalog";
-import { normalizeReceiptUrlList } from "@/lib/expense-receipts";
+import { resolvePrintableReceiptUrls } from "@/lib/expense-receipts";
 import {
   DEFAULT_ROBOTIC_PREPARER_LABEL,
   DEFAULT_SLIP_ADMIN_NAME,
@@ -216,12 +218,42 @@ export function EvidenceDocsTab({
   const [customA4RowsByKey, setCustomA4RowsByKey] = useState<Record<string, MonthlyHonorReceiptRow[]>>({});
   const [savingRowPdfId, setSavingRowPdfId] = useState<string | null>(null);
   const [batchEvidenceProgress, setBatchEvidenceProgress] = useState<{ done: number; total: number } | null>(null);
+  const [selectedDriveKeysByScope, setSelectedDriveKeysByScope] = useState<
+    Record<string, Record<string, true>>
+  >({});
+
+  const toggleDriveSelection = (scopeKey: string, itemKey: string) => {
+    setSelectedDriveKeysByScope((prev) => {
+      const cur = { ...(prev[scopeKey] || {}) };
+      if (cur[itemKey]) delete cur[itemKey];
+      else cur[itemKey] = true;
+      return { ...prev, [scopeKey]: cur };
+    });
+  };
+
+  const setDriveSelectionBatch = (scopeKey: string, itemKeys: string[]) => {
+    setSelectedDriveKeysByScope((prev) => {
+      const next: Record<string, true> = {};
+      for (const k of itemKeys) next[k] = true;
+      return { ...prev, [scopeKey]: next };
+    });
+  };
+
+  const clearDriveSelection = (scopeKey: string) => {
+    setSelectedDriveKeysByScope((prev) => {
+      if (!prev[scopeKey] || Object.keys(prev[scopeKey]).length === 0) return prev;
+      const next = { ...prev };
+      delete next[scopeKey];
+      return next;
+    });
+  };
 
   // ==================== STATE KHUSUS PER LOKASI SNT: SEWA RUMAH (B.3b), PINDAH FASIL (B.3a) & PERJADIN KORWIL (B.2a/2b/2c) ====================
   const [sewaIncludeKontrak, setSewaIncludeKontrak] = useState<boolean>(true);
   const [sewaLocationFilter, setSewaLocationFilter] = useState<string>("SPLIT_ALL_LOCATIONS");
   const [travelLocationFilter, setTravelLocationFilter] = useState<string>("SPLIT_ALL_LOCATIONS");
   const [hddIncludeBast, setHddIncludeBast] = useState<boolean>(true);
+  const [uploadingKepsekTtdIdx, setUploadingKepsekTtdIdx] = useState<number | null>(null);
   const [hddBastDraft, setHddBastDraft] = useState<BastBarangDraft>(() => {
     const base = getDefaultBastHddDraft(fasilitators);
     const saved = evidenceDrafts["EVIDENCE_BAST_7C"] as Partial<BastBarangDraft> | undefined;
@@ -231,13 +263,54 @@ export function EvidenceDocsTab({
       ...saved,
       items:
         Array.isArray(saved.items) && saved.items.length > 0
-          ? saved.items.map((it, idx) => ({
-              ...(base.items[idx] || base.items[0]),
-              ...it,
-            }))
+          ? saved.items.map((it, idx) => {
+              const fallback = base.items[idx] || base.items[0];
+              const kepsekDefault = getDefaultKepalaSekolahByLocation(it.lokasi || fallback?.lokasi);
+              return {
+                ...fallback,
+                ...it,
+                namaSekolah: it.namaSekolah ?? kepsekDefault?.namaSekolah ?? fallback?.namaSekolah ?? "",
+                kepalaSekolahNama:
+                  it.kepalaSekolahNama ?? kepsekDefault?.kepalaSekolahNama ?? fallback?.kepalaSekolahNama ?? "",
+                kepalaSekolahNip:
+                  it.kepalaSekolahNip ?? kepsekDefault?.kepalaSekolahNip ?? fallback?.kepalaSekolahNip ?? "",
+                kepalaSekolahTtdUrl: it.kepalaSekolahTtdUrl ?? "",
+              };
+            })
           : base.items,
     };
   });
+
+  const handleUploadKepsekTtd = async (itemIdx: number, file: File) => {
+    setUploadingKepsekTtdIdx(itemIdx);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("folder", "signatures");
+      const res = await fetch("/api/upload", { method: "POST", body: formData });
+      const data = await res.json();
+      if (!res.ok || !data?.url) {
+        throw new Error(data?.error || "Gagal mengunggah gambar TTD Kepala Sekolah.");
+      }
+      setHddBastDraft((p) => ({
+        ...p,
+        items: p.items.map((x, xi) =>
+          xi === itemIdx ? { ...x, kepalaSekolahTtdUrl: String(data.url) } : x
+        ),
+      }));
+      setBanner({
+        type: "ok",
+        text: "TTD Kepala Sekolah terunggah. Klik Simpan Draft agar tersimpan permanen.",
+      });
+    } catch (err) {
+      setBanner({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal upload TTD Kepala Sekolah.",
+      });
+    } finally {
+      setUploadingKepsekTtdIdx(null);
+    }
+  };
   const [sewaDraftsByLoc, setSewaDraftsByLoc] = useState<Record<string, SewaRumahContractDraft>>(() => {
     const savedByLoc = evidenceDrafts["EVIDENCE_SEWA_RUMAH_BY_LOC"] as
       | Record<string, Partial<SewaRumahContractDraft>>
@@ -703,6 +776,16 @@ export function EvidenceDocsTab({
 
   const checkA4RowRecorded = (row: MonthlyHonorReceiptRow, monthKey: string) => {
     const localKey = `honor:PELAPORAN:${monthKey}:${row.id}`;
+    if ((Number(row.totalHonor) || 0) <= 0) {
+      return {
+        isRecorded: false,
+        count: 0,
+        expenseIds: [] as string[],
+        recordedDate: null as string | null,
+        noKwitansi: null as string | null,
+        localKey,
+      };
+    }
     const list = pelaporanExpensesByRabCode.get("4") || [];
     const monthLabelLower = getMonthLabelId(monthKey).toLowerCase();
     const lokasiLower = (row.lokasi || "").trim().toLowerCase();
@@ -738,6 +821,20 @@ export function EvidenceDocsTab({
     const codeKey = (rabCode || "").trim().toLowerCase();
     const localKey = `gen:PELAPORAN:${codeKey}:${rowId}`;
     const list = pelaporanExpensesByRabCode.get(codeKey) || [];
+    const claimedByOtherRows = new Set<string>();
+    if (codeKey === activeRabCode.trim().toLowerCase()) {
+      for (const other of currentDraft.items) {
+        if (!other || other.id === rowId) continue;
+        if (other.id.startsWith("db-")) {
+          claimedByOtherRows.add(other.id.slice(3));
+        }
+        const otherLocalKey = `gen:PELAPORAN:${codeKey}:${other.id}`;
+        const otherLocal = newlyRecordedMap[otherLocalKey];
+        if (otherLocal?.expenseId && !cancelledExpenseIds[otherLocal.expenseId]) {
+          claimedByOtherRows.add(otherLocal.expenseId);
+        }
+      }
+    }
     const { matches, coveredByFullPosSpj } = matchGenericSpjRecordedExpenses(list, {
       rowId,
       description,
@@ -745,6 +842,7 @@ export function EvidenceDocsTab({
       lokasi,
       totalDraftRows: currentDraft.items.length,
       rabBudget: activeMeta.rabBudget,
+      excludeExpenseIds: claimedByOtherRows,
     });
     const localRec = newlyRecordedMap[localKey];
     const expenseIds = Array.from(
@@ -1611,6 +1709,26 @@ export function EvidenceDocsTab({
           })
         : undefined;
 
+    const effectivePrintFilter = effectiveCombinedDraft.monthlyPrintFilter || "ALL";
+    if (effectivePrintFilter.startsWith("2026-")) {
+      const monthSlices = expandDraftIntoMonthlySlices(
+        effectiveCombinedDraft,
+        effectivePrintFilter
+      );
+      if (
+        monthSlices.length === 0 &&
+        !prependPagesHtml?.length &&
+        !appendPagesHtml?.length
+      ) {
+        const missingMonthLabel = getMonthLabelId(effectivePrintFilter);
+        setBanner({
+          type: "err",
+          text: `Belum ada baris transaksi bulan ${missingMonthLabel} pada daftar rincian Pos ${activeMeta.displayCode}. Klik "Muat Rincian RAB" atau tambahkan baris ${missingMonthLabel} di bawah sebelum mencetak.`,
+        });
+        return;
+      }
+    }
+
     const html = renderGenericEvidencePdfHtml({
       type: activeMeta.pdfDocType,
       draft: effectiveCombinedDraft,
@@ -1756,6 +1874,7 @@ export function EvidenceDocsTab({
       tanggalDokumen: singleItemWithDoc.tanggal || currentDraft.tanggalDokumen,
       items: [singleItemWithDoc],
     };
+
     const html = renderGenericEvidencePdfHtml({
       type: activeMeta.pdfDocType,
       draft: singleDraft,
@@ -1845,8 +1964,10 @@ export function EvidenceDocsTab({
           `${buildSntLocationGroupTitle(activeRabCode, group.locationLabel)}${group.visitLabel ? ` (${group.visitLabel})` : ""}`
       : buildSntLocationGroupTitle(activeRabCode, group.locationLabel);
     const effectiveBkuDate = isPerjadinByDate
-      ? locRec.recordedDate || group.executionDate || group.latestDate || currentDraft.tanggalDokumen
+      ? group.executionDate || group.latestDate || locRec.recordedDate || currentDraft.tanggalDokumen
       : group.latestDate || currentDraft.tanggalDokumen;
+    const dateTagForFile =
+      isPerjadinByDate && effectiveBkuDate ? ` (${effectiveBkuDate})` : "";
     const groupDraft: GenericEvidenceDraft = {
       ...currentDraft,
       monthlyPrintFilter: "ALL",
@@ -1854,6 +1975,7 @@ export function EvidenceDocsTab({
       tanggalDokumen: effectiveBkuDate,
       items: groupItemsWithDoc,
     };
+
     const html = renderGenericEvidencePdfHtml({
       type: activeMeta.pdfDocType,
       draft: groupDraft,
@@ -1863,7 +1985,7 @@ export function EvidenceDocsTab({
       slipRangeStart,
     });
     const fileNameBase = formatBkuPdfTitle({
-      uraian: groupTitle,
+      uraian: `${groupTitle}${dateTagForFile}`,
       penerima: groupRecipient,
       rabDisplayCode: activeMeta.displayCode,
     });
@@ -1925,9 +2047,13 @@ export function EvidenceDocsTab({
 
   const handleBatchSaveActivePosEvidence = async () => {
     if (activeRabCode === "4") {
-      const targetRows = activeA4Sheet.rows
-        .map((row, idx) => ({ row, idx, rec: checkA4RowRecorded(row, a4Month) }))
+      const a4ScopeKey = `4:${a4Month}`;
+      const selectedA4Map = selectedDriveKeysByScope[a4ScopeKey] || {};
+      const allRecordedRows = activeA4Rows
+        .map((row, idx) => ({ row, idx, rowKey: row.id || `a4-${idx}`, rec: checkA4RowRecorded(row, a4Month) }))
         .filter((x) => x.rec.expenseIds.length > 0);
+      const checkedRows = allRecordedRows.filter((x) => Boolean(selectedA4Map[x.rowKey]));
+      const targetRows = checkedRows.length > 0 ? checkedRows : allRecordedRows;
       if (targetRows.length === 0) {
         setBanner({
           type: "err",
@@ -1936,7 +2062,9 @@ export function EvidenceDocsTab({
         return;
       }
       const ok = await confirm(
-        `Generate PDF bertanda tangan untuk semua ${targetRows.length} baris Pos A.4 bulan ${getMonthLabelId(a4Month)}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
+        checkedRows.length > 0
+          ? `Generate PDF bertanda tangan untuk ${targetRows.length} lokasi TERPILIH Pos A.4 bulan ${getMonthLabelId(a4Month)}, simpan ke Bukti DB, lalu kirim ke Google Drive & Google Sheets?`
+          : `Generate PDF bertanda tangan untuk semua ${targetRows.length} baris Pos A.4 bulan ${getMonthLabelId(a4Month)}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
       );
       if (!ok) return;
 
@@ -1975,6 +2103,9 @@ export function EvidenceDocsTab({
             failCount += 1;
           }
           setBatchEvidenceProgress({ done: i + 1, total: targetRows.length });
+        }
+        if (checkedRows.length > 0 && failCount === 0) {
+          clearDriveSelection(a4ScopeKey);
         }
         const driveSummary =
           driveOkCount > 0
@@ -2015,16 +2146,20 @@ export function EvidenceDocsTab({
     // Khusus Pos B.3a (per Lokasi SNT) & Perjalanan Dinas Korwil B.2a/B.2b/B.2c (per Tanggal Pelaksanaan sesuai BKU):
     if (isSntLocationGroupedPos(activeRabCode)) {
       const isPerjadinByDate = isPerjadinKorwilPos(activeRabCode);
-      const locGroups = (
+      const selectedMap = selectedDriveKeysByScope[activeRabCode] || {};
+      const allLocGroups = (
         isPerjadinByDate
           ? groupPerjadinItemsByExecutionDate(candidateItems)
           : groupEvidenceItemsBySntLocation(candidateItems)
       )
         .map((group) => ({
           group,
+          grpKey: group.groupKey || group.locationId,
           locRec: checkLocationGroupRecorded(activeRabCode, group),
         }))
         .filter((x) => x.locRec.expenseIds.length > 0);
+      const checkedLocGroups = allLocGroups.filter((x) => Boolean(selectedMap[x.grpKey]));
+      const locGroups = checkedLocGroups.length > 0 ? checkedLocGroups : allLocGroups;
 
       if (locGroups.length === 0) {
         setBanner({
@@ -2036,9 +2171,13 @@ export function EvidenceDocsTab({
         return;
       }
       const ok = await confirm(
-        isPerjadinByDate
-          ? `Generate PDF bertanda tangan per Tanggal Pelaksanaan sesuai BKU untuk ${locGroups.length} pelaksanaan pada Pos ${activeMeta.displayCode}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
-          : `Generate PDF bertanda tangan per Lokasi SNT (nama file = deskripsi BKU) untuk ${locGroups.length} Lokasi SNT pada Pos ${activeMeta.displayCode}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
+        checkedLocGroups.length > 0
+          ? isPerjadinByDate
+            ? `Generate PDF bertanda tangan untuk ${locGroups.length} Tanggal Pelaksanaan TERPILIH pada Pos ${activeMeta.displayCode}, simpan ke Bukti DB, lalu kirim ke Google Drive & Google Sheets?`
+            : `Generate PDF bertanda tangan untuk ${locGroups.length} Lokasi SNT TERPILIH pada Pos ${activeMeta.displayCode}, simpan ke Bukti DB, lalu kirim ke Google Drive & Google Sheets?`
+          : isPerjadinByDate
+            ? `Generate PDF bertanda tangan per Tanggal Pelaksanaan sesuai BKU untuk semua ${locGroups.length} pelaksanaan pada Pos ${activeMeta.displayCode}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
+            : `Generate PDF bertanda tangan per Lokasi SNT (nama file = deskripsi BKU) untuk semua ${locGroups.length} Lokasi SNT pada Pos ${activeMeta.displayCode}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
       );
       if (!ok) return;
 
@@ -2082,6 +2221,9 @@ export function EvidenceDocsTab({
           }
           setBatchEvidenceProgress({ done: i + 1, total: locGroups.length });
         }
+        if (checkedLocGroups.length > 0 && failCount === 0) {
+          clearDriveSelection(activeRabCode);
+        }
         const driveSummary =
           driveOkCount > 0
             ? ` · ${driveOkCount} terunggah ke Google Drive (${sheetMatchCount} link terisi di Spreadsheet) & BKU Sendiri`
@@ -2104,7 +2246,8 @@ export function EvidenceDocsTab({
       return;
     }
 
-    const targets = candidateItems
+    const selectedGenericMap = selectedDriveKeysByScope[activeRabCode] || {};
+    const allTargets = candidateItems
       .map((it) => ({
         it,
         rec: checkGenericLineRecorded(
@@ -2116,6 +2259,8 @@ export function EvidenceDocsTab({
         ),
       }))
       .filter((x) => x.rec.expenseIds.length > 0);
+    const checkedTargets = allTargets.filter((x) => Boolean(selectedGenericMap[x.it.id]));
+    const targets = checkedTargets.length > 0 ? checkedTargets : allTargets;
 
     if (targets.length === 0) {
       setBanner({
@@ -2125,7 +2270,9 @@ export function EvidenceDocsTab({
       return;
     }
     const ok = await confirm(
-      `Generate PDF bertanda tangan (nama file = deskripsi BKU) untuk semua ${targets.length} baris Pos ${activeMeta.displayCode}${activeMonthKey ? ` bulan ${getMonthLabelId(activeMonthKey)}` : ""}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
+      checkedTargets.length > 0
+        ? `Generate PDF bertanda tangan untuk ${targets.length} baris TERPILIH Pos ${activeMeta.displayCode}${activeMonthKey ? ` bulan ${getMonthLabelId(activeMonthKey)}` : ""}, simpan ke Bukti DB, lalu kirim ke Google Drive & Google Sheets?`
+        : `Generate PDF bertanda tangan (nama file = deskripsi BKU) untuk semua ${targets.length} baris Pos ${activeMeta.displayCode}${activeMonthKey ? ` bulan ${getMonthLabelId(activeMonthKey)}` : ""}, simpan ke Bukti DB, lalu kirim otomatis ke Google Drive & Google Sheets?`
     );
     if (!ok) return;
 
@@ -2165,6 +2312,9 @@ export function EvidenceDocsTab({
         }
         setBatchEvidenceProgress({ done: i + 1, total: targets.length });
       }
+      if (checkedTargets.length > 0 && failCount === 0) {
+        clearDriveSelection(activeRabCode);
+      }
       const driveSummary =
         driveOkCount > 0
           ? ` · ${driveOkCount} terunggah ke Google Drive (${sheetMatchCount} link terisi di Spreadsheet) & BKU Sendiri`
@@ -2202,7 +2352,7 @@ export function EvidenceDocsTab({
       activeMeta.shortTitle,
       defaultRealPenerima
     );
-    const totalReceipts = normalizeReceiptUrlList(pulled.flatMap((it) => it.receiptUrls || [])).length;
+    const totalReceipts = resolvePrintableReceiptUrls(pulled.flatMap((it) => it.receiptUrls || [])).length;
     updateCurrentDraft((p) => ({
       ...p,
       items: pulled,
@@ -2269,7 +2419,7 @@ export function EvidenceDocsTab({
   const activeReceiptUrls =
     activeRabCode === "4"
       ? []
-      : normalizeReceiptUrlList(currentDraft.items.flatMap((it) => it.receiptUrls || []));
+      : resolvePrintableReceiptUrls(currentDraft.items.flatMap((it) => it.receiptUrls || []));
 
   const showReceiptCheckbox =
     activeRabCode !== "4" &&
@@ -2826,6 +2976,12 @@ export function EvidenceDocsTab({
                         activeRabCode === "4"
                           ? a4Month === m.key
                           : currentDraft.monthlyPrintFilter === m.key;
+                      const monthCount =
+                        activeRabCode === "4"
+                          ? null
+                          : currentDraft.items.filter(
+                              (it) => detectItemMonthKey(it) === m.key
+                            ).length;
                       return (
                         <button
                           key={m.key}
@@ -2845,11 +3001,36 @@ export function EvidenceDocsTab({
                           }`}
                         >
                           {m.label}
+                          {monthCount !== null && (
+                            <span
+                              className={`ml-1 text-[10px] ${
+                                isSel
+                                  ? "text-teal-100"
+                                  : monthCount === 0
+                                    ? "text-amber-700"
+                                    : "text-slate-500"
+                              }`}
+                            >
+                              ({monthCount})
+                            </span>
+                          )}
                         </button>
                       );
                     })}
                   </div>
                 )}
+
+                {activeRabCode !== "4" &&
+                  (currentDraft.monthlyPrintFilter || "ALL").startsWith("2026-") &&
+                  currentDraft.items.filter(
+                    (it) => detectItemMonthKey(it) === currentDraft.monthlyPrintFilter
+                  ).length === 0 &&
+                  currentDraft.items.some((it) => detectItemMonthKey(it) !== null) && (
+                    <div className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950">
+                      Belum ada baris {getMonthLabelId(currentDraft.monthlyPrintFilter || "")} pada daftar rincian saat ini. Klik{" "}
+                      <span className="font-semibold">Muat Rincian RAB</span> atau tambahkan baris bulan tersebut di tabel bawah agar siap dicetak.
+                    </div>
+                  )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-teal-900 bg-white/80 rounded-md px-2.5 py-1.5 border border-teal-200/70">
                   <span>
@@ -3282,11 +3463,17 @@ export function EvidenceDocsTab({
                 )}
 
                 {(() => {
-                  const a4WithStatus = activeA4Rows.map((row) => ({
+                  const a4ScopeKey = `4:${a4Month}`;
+                  const selectedA4Map = selectedDriveKeysByScope[a4ScopeKey] || {};
+                  const a4WithStatus = activeA4Rows.map((row, idx) => ({
                     row,
+                    rowKey: row.id || `a4-${idx}`,
                     rec: checkA4RowRecorded(row, a4Month),
                   }));
                   const a4RecordedRows = a4WithStatus.filter((x) => x.rec.isRecorded);
+                  const a4SelectedRecordedCount = a4RecordedRows.filter(
+                    (x) => Boolean(selectedA4Map[x.rowKey])
+                  ).length;
                   const a4PendingRows = a4WithStatus.filter(
                     (x) => !x.rec.isRecorded && (Number(x.row.totalHonor) || 0) > 0
                   );
@@ -3353,7 +3540,11 @@ export function EvidenceDocsTab({
                             disabled={Boolean(batchEvidenceProgress) || recordingId !== null || cancellingId !== null}
                             onClick={handleBatchSaveActivePosEvidence}
                             className="h-7 text-[11px] bg-emerald-700 hover:bg-emerald-800 text-white gap-1"
-                            title="Generate PDF bertanda tangan untuk semua lokasi bulan ini, simpan ke DB, lalu kirim ke Google Drive & Spreadsheet sekaligus"
+                            title={
+                              a4SelectedRecordedCount > 0
+                                ? `Generate & kirim hanya ${a4SelectedRecordedCount} lokasi yang diceklis ke Google Drive & Spreadsheet`
+                                : "Generate PDF bertanda tangan untuk semua lokasi bulan ini, simpan ke DB, lalu kirim ke Google Drive & Spreadsheet sekaligus"
+                            }
                           >
                             {batchEvidenceProgress ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
@@ -3362,7 +3553,20 @@ export function EvidenceDocsTab({
                             )}
                             {batchEvidenceProgress
                               ? `Mengirim ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
-                              : `Simpan & Kirim Semua ke Drive & Sheet (${a4RecordedRows.length})`}
+                              : a4SelectedRecordedCount > 0
+                                ? `Kirim Terpilih ke Drive & Sheet (${a4SelectedRecordedCount})`
+                                : `Simpan & Kirim Semua ke Drive & Sheet (${a4RecordedRows.length})`}
+                          </Button>
+                        )}
+                        {a4SelectedRecordedCount > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => clearDriveSelection(a4ScopeKey)}
+                            className="h-7 text-[11px] bg-white border-slate-300 text-slate-700 hover:bg-slate-100"
+                          >
+                            Batal Pilih
                           </Button>
                         )}
                         {a4RecordedRows.length > 0 && (
@@ -3416,6 +3620,9 @@ export function EvidenceDocsTab({
                         );
                         const isSelectedInDb = fasilitators.some((f) => f.namaLengkap === row.nama);
                         const recStatus = checkA4RowRecorded(row, a4Month);
+                        const a4RowKey = row.id || `a4-${idx}`;
+                        const a4ScopeKey = `4:${a4Month}`;
+                        const isA4Checked = Boolean(selectedDriveKeysByScope[a4ScopeKey]?.[a4RowKey]);
 
                         const rowBulanFraction =
                           typeof row.bulanFraction === "number" && row.bulanFraction > 0
@@ -3443,9 +3650,18 @@ export function EvidenceDocsTab({
                         };
 
                         return (
-                          <tr key={row.id || idx} className={recStatus.isRecorded ? "bg-emerald-50/30" : ""}>
+                          <tr key={row.id || idx} className={isA4Checked ? "bg-emerald-100/50" : recStatus.isRecorded ? "bg-emerald-50/30" : ""}>
                             <td className="py-2 px-2 space-y-1.5 min-w-[240px]">
-                              <div className="flex items-center justify-between gap-1">
+                              <div className="flex items-center justify-between gap-1.5">
+                                {recStatus.expenseIds.length > 0 && (
+                                  <input
+                                    type="checkbox"
+                                    checked={isA4Checked}
+                                    onChange={() => toggleDriveSelection(a4ScopeKey, a4RowKey)}
+                                    title="Ceklis untuk kirim lokasi ini ke Google Drive & Sheet"
+                                    className="w-3.5 h-3.5 accent-emerald-700 cursor-pointer shrink-0"
+                                  />
+                                )}
                                 <input
                                   type="text"
                                   value={row.lokasi}
@@ -4324,16 +4540,24 @@ export function EvidenceDocsTab({
                       </div>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                          Mengetahui (Ketua Tim Pelaksana)
+                          {hddBastDraft.bastMode === "PER_LOKASI_FASIL"
+                            ? "Mengetahui (Mode Gabungan)"
+                            : "Mengetahui (Ketua Tim Pelaksana)"}
                         </label>
-                        <Input
-                          value={hddBastDraft.mengetahuiNama}
-                          onChange={(e) =>
-                            setHddBastDraft((p) => ({ ...p, mengetahuiNama: e.target.value }))
-                          }
-                          placeholder="Kosongkan untuk garis titik-titik..."
-                          className="h-8 text-xs bg-white"
-                        />
+                        {hddBastDraft.bastMode === "PER_LOKASI_FASIL" ? (
+                          <div className="h-8 px-2.5 flex items-center rounded-md border border-indigo-200 bg-indigo-50/70 text-[11px] text-indigo-900">
+                            Otomatis per Kepala Sekolah di tabel bawah
+                          </div>
+                        ) : (
+                          <Input
+                            value={hddBastDraft.mengetahuiNama}
+                            onChange={(e) =>
+                              setHddBastDraft((p) => ({ ...p, mengetahuiNama: e.target.value }))
+                            }
+                            placeholder="Kosongkan untuk garis titik-titik..."
+                            className="h-8 text-xs bg-white"
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -4422,6 +4646,177 @@ export function EvidenceDocsTab({
                         </tbody>
                       </table>
                     </div>
+
+                    {/* Tabel Mengetahui: Kepala Sekolah per Lokasi SNT (khusus Mode Per Lokasi) */}
+                    {hddBastDraft.bastMode === "PER_LOKASI_FASIL" && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[11px] font-semibold text-indigo-950">
+                            Mengetahui · Kepala Sekolah per Lokasi SNT (Default TTD Basah, Upload TTD Opsional)
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHddBastDraft((p) => ({
+                                ...p,
+                                items: p.items.map((x) => {
+                                  const def = getDefaultKepalaSekolahByLocation(x.lokasi);
+                                  if (!def) return x;
+                                  return {
+                                    ...x,
+                                    namaSekolah: def.namaSekolah,
+                                    kepalaSekolahNama: def.kepalaSekolahNama,
+                                    kepalaSekolahNip: def.kepalaSekolahNip || x.kepalaSekolahNip || "",
+                                  };
+                                }),
+                              }))
+                            }
+                            className="text-[11px] font-medium text-indigo-700 hover:text-indigo-900 underline underline-offset-2"
+                          >
+                            Muat Default 6 Kepsek
+                          </button>
+                        </div>
+                        <div className="overflow-x-auto rounded border border-indigo-200 bg-white">
+                          <table className="w-full text-[11px] border-collapse">
+                            <thead>
+                              <tr className="bg-slate-50 text-slate-700 border-b border-indigo-100">
+                                <th className="py-1.5 px-2 text-center w-8">No</th>
+                                <th className="py-1.5 px-2 text-left w-44">Nama Sekolah</th>
+                                <th className="py-1.5 px-2 text-left">Nama Kepala Sekolah</th>
+                                <th className="py-1.5 px-2 text-left w-44">NIP</th>
+                                <th className="py-1.5 px-2 text-left w-44">TTD Kepsek (Opsional)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {hddBastDraft.items.map((bItem, bIdx) => (
+                                <tr key={`${bItem.id}-kepsek`}>
+                                  <td className="py-1 px-2 text-center font-semibold text-slate-500">
+                                    {bIdx + 1}
+                                  </td>
+                                  <td className="py-1 px-1.5">
+                                    <Input
+                                      value={bItem.namaSekolah || ""}
+                                      onChange={(e) =>
+                                        setHddBastDraft((p) => ({
+                                          ...p,
+                                          items: p.items.map((x, xi) =>
+                                            xi === bIdx ? { ...x, namaSekolah: e.target.value } : x
+                                          ),
+                                        }))
+                                      }
+                                      placeholder="Mis. SNT 15 Buton Tengah"
+                                      className="h-7 text-[11px] bg-white"
+                                    />
+                                  </td>
+                                  <td className="py-1 px-1.5">
+                                    <Input
+                                      value={bItem.kepalaSekolahNama || ""}
+                                      onChange={(e) =>
+                                        setHddBastDraft((p) => ({
+                                          ...p,
+                                          items: p.items.map((x, xi) =>
+                                            xi === bIdx ? { ...x, kepalaSekolahNama: e.target.value } : x
+                                          ),
+                                        }))
+                                      }
+                                      placeholder="Nama lengkap & gelar Kepsek..."
+                                      className="h-7 text-[11px] bg-white"
+                                    />
+                                  </td>
+                                  <td className="py-1 px-1.5">
+                                    <Input
+                                      value={bItem.kepalaSekolahNip || ""}
+                                      onChange={(e) =>
+                                        setHddBastDraft((p) => ({
+                                          ...p,
+                                          items: p.items.map((x, xi) =>
+                                            xi === bIdx ? { ...x, kepalaSekolahNip: e.target.value } : x
+                                          ),
+                                        }))
+                                      }
+                                      placeholder="Isi NIP jika ada"
+                                      className="h-7 text-[11px] bg-white font-mono"
+                                    />
+                                  </td>
+                                  <td className="py-1 px-1.5">
+                                    <div className="flex items-center gap-1.5">
+                                      {bItem.kepalaSekolahTtdUrl ? (
+                                        <>
+                                          <img
+                                            src={bItem.kepalaSekolahTtdUrl}
+                                            alt={`TTD ${bItem.kepalaSekolahNama || bItem.lokasi}`}
+                                            className="h-6 max-w-[54px] object-contain rounded border border-slate-200 bg-white px-0.5"
+                                          />
+                                          <label className="cursor-pointer inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[10px] font-medium text-indigo-800 transition-colors">
+                                            {uploadingKepsekTtdIdx === bIdx ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              "Ganti"
+                                            )}
+                                            <input
+                                              type="file"
+                                              accept="image/png,image/jpeg,image/webp"
+                                              className="hidden"
+                                              disabled={uploadingKepsekTtdIdx === bIdx}
+                                              onChange={(e) => {
+                                                const f = e.target.files?.[0];
+                                                if (f) void handleUploadKepsekTtd(bIdx, f);
+                                                e.target.value = "";
+                                              }}
+                                            />
+                                          </label>
+                                          <button
+                                            type="button"
+                                            title="Hapus TTD Kepsek (kembali ke TTD basah)"
+                                            onClick={() =>
+                                              setHddBastDraft((p) => ({
+                                                ...p,
+                                                items: p.items.map((x, xi) =>
+                                                  xi === bIdx ? { ...x, kepalaSekolahTtdUrl: "" } : x
+                                                ),
+                                              }))
+                                            }
+                                            className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <label className="cursor-pointer inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 text-[10px] font-medium text-slate-700 transition-colors">
+                                            {uploadingKepsekTtdIdx === bIdx ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <CloudUpload className="w-3 h-3 text-indigo-600" />
+                                            )}
+                                            Upload TTD
+                                            <input
+                                              type="file"
+                                              accept="image/png,image/jpeg,image/webp"
+                                              className="hidden"
+                                              disabled={uploadingKepsekTtdIdx === bIdx}
+                                              onChange={(e) => {
+                                                const f = e.target.files?.[0];
+                                                if (f) void handleUploadKepsekTtd(bIdx, f);
+                                                e.target.value = "";
+                                              }}
+                                            />
+                                          </label>
+                                          <span className="text-[10px] text-slate-400">TTD basah</span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <p className="text-[10px] text-slate-500">
+                          NIP Tidore Kepulauan belum tercantum di file absensi dan 2 digit tengah NIP Minahasa Utara tertutup stempel; silakan lengkapi manual bila sudah tersedia.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -5091,6 +5486,13 @@ export function EvidenceDocsTab({
                   const recordedTravelLocGroups = indexedTravelLocationGroups.filter(
                     (g) => g.locRec.expenseIds.length > 0
                   );
+                  const activeDriveSelMap = selectedDriveKeysByScope[activeRabCode] || {};
+                  const selectedTravelLocCount = recordedTravelLocGroups.filter((g) =>
+                    Boolean(activeDriveSelMap[g.groupKey || g.locationId])
+                  ).length;
+                  const selectedGenericRowCount = genericRecordedRows.filter(({ it }) =>
+                    Boolean(activeDriveSelMap[it.id])
+                  ).length;
                   const pendingTravelLocGroups = indexedTravelLocationGroups.filter(
                     (g) => !g.locRec.isRecorded && g.totalNominal > 0
                   );
@@ -5135,15 +5537,37 @@ export function EvidenceDocsTab({
                       it.lokasi
                     );
 
+                    const isGenericRowChecked = Boolean(activeDriveSelMap[it.id]);
+
                     return (
-                      <tr key={it.id || origIdx} className={lineRec.isRecorded ? "bg-emerald-50/30" : ""}>
+                      <tr
+                        key={it.id || origIdx}
+                        className={
+                          !isTravelLocGrouped && isGenericRowChecked
+                            ? "bg-emerald-100/50"
+                            : lineRec.isRecorded
+                              ? "bg-emerald-50/30"
+                              : ""
+                        }
+                      >
                         <td className="py-1.5 px-2 space-y-1">
-                          <input
-                            type="date"
-                            value={it.tanggal}
-                            onChange={(e) => patchItem({ tanggal: e.target.value })}
-                            className="w-32 border rounded px-1.5 py-1 text-[11px]"
-                          />
+                          <div className="flex items-center gap-1.5">
+                            {!isTravelLocGrouped && lineRec.expenseIds.length > 0 && (
+                              <input
+                                type="checkbox"
+                                checked={isGenericRowChecked}
+                                onChange={() => toggleDriveSelection(activeRabCode, it.id)}
+                                title="Ceklis untuk kirim baris ini ke Google Drive & Sheet"
+                                className="w-3.5 h-3.5 accent-emerald-700 cursor-pointer shrink-0"
+                              />
+                            )}
+                            <input
+                              type="date"
+                              value={it.tanggal}
+                              onChange={(e) => patchItem({ tanggal: e.target.value })}
+                              className="w-32 border rounded px-1.5 py-1 text-[11px]"
+                            />
+                          </div>
                           <input
                             type="text"
                             value={it.lokasi}
@@ -5265,7 +5689,7 @@ export function EvidenceDocsTab({
                           )}
                           {it.receiptUrls && it.receiptUrls.length > 0 && (
                             <div className="flex flex-wrap gap-1 pt-0.5">
-                              {normalizeReceiptUrlList(it.receiptUrls).map((url, rIdx) => {
+                              {resolvePrintableReceiptUrls(it.receiptUrls).map((url, rIdx) => {
                                 const isPdf = url.toLowerCase().split("?")[0].endsWith(".pdf");
                                 return (
                                   <a
@@ -5487,9 +5911,11 @@ export function EvidenceDocsTab({
                               onClick={handleBatchSaveActivePosEvidence}
                               className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs h-7 gap-1"
                               title={
-                                isPerjadinByDate
-                                  ? "Generate 1 PDF bertanda tangan per Tanggal Pelaksanaan sesuai BKU, simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
-                                  : "Generate 1 PDF gabungan bertanda tangan per Lokasi SNT (Tanda Terima, Kwitansi & Lampiran Receipt), simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
+                                selectedTravelLocCount > 0
+                                  ? `Kirim hanya ${selectedTravelLocCount} ${isPerjadinByDate ? "Tanggal BKU" : "Lokasi"} yang diceklis ke Google Drive & Spreadsheet`
+                                  : isPerjadinByDate
+                                    ? "Generate 1 PDF bertanda tangan per Tanggal Pelaksanaan sesuai BKU, simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
+                                    : "Generate 1 PDF gabungan bertanda tangan per Lokasi SNT (Tanda Terima, Kwitansi & Lampiran Receipt), simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
                               }
                             >
                               {batchEvidenceProgress ? (
@@ -5499,9 +5925,24 @@ export function EvidenceDocsTab({
                               )}
                               {batchEvidenceProgress
                                 ? `Mengirim ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
-                                : isPerjadinByDate
-                                  ? `Simpan & Kirim Semua ke Drive & Sheet (${recordedTravelLocGroups.length} Tgl BKU)`
-                                  : `Simpan & Kirim Semua ke Drive & Sheet (${recordedTravelLocGroups.length} Lokasi)`}
+                                : selectedTravelLocCount > 0
+                                  ? isPerjadinByDate
+                                    ? `Kirim Terpilih ke Drive & Sheet (${selectedTravelLocCount} Tgl BKU)`
+                                    : `Kirim Terpilih ke Drive & Sheet (${selectedTravelLocCount} Lokasi)`
+                                  : isPerjadinByDate
+                                    ? `Simpan & Kirim Semua ke Drive & Sheet (${recordedTravelLocGroups.length} Tgl BKU)`
+                                    : `Simpan & Kirim Semua ke Drive & Sheet (${recordedTravelLocGroups.length} Lokasi)`}
+                            </Button>
+                          )}
+                          {selectedTravelLocCount > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => clearDriveSelection(activeRabCode)}
+                              className="bg-white border-slate-300 text-slate-700 hover:bg-slate-100 text-xs h-7"
+                            >
+                              Batal Pilih
                             </Button>
                           )}
                           {allTravelRecordedIds.length > 0 && (
@@ -5566,7 +6007,11 @@ export function EvidenceDocsTab({
                               disabled={Boolean(batchEvidenceProgress) || recordingId !== null || cancellingId !== null}
                               onClick={handleBatchSaveActivePosEvidence}
                               className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs h-7 gap-1"
-                              title="Generate PDF bertanda tangan untuk semua baris SPJ di pos ini, simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
+                              title={
+                                selectedGenericRowCount > 0
+                                  ? `Kirim hanya ${selectedGenericRowCount} baris yang diceklis ke Google Drive & Spreadsheet`
+                                  : "Generate PDF bertanda tangan untuk semua baris SPJ di pos ini, simpan ke DB, lalu unggah ke Google Drive & isi link Spreadsheet sekaligus"
+                              }
                             >
                               {batchEvidenceProgress ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -5575,7 +6020,20 @@ export function EvidenceDocsTab({
                               )}
                               {batchEvidenceProgress
                                 ? `Mengirim ${batchEvidenceProgress.done}/${batchEvidenceProgress.total}...`
-                                : `Simpan & Kirim Semua ke Drive & Sheet (${genericRecordedRows.length})`}
+                                : selectedGenericRowCount > 0
+                                  ? `Kirim Terpilih ke Drive & Sheet (${selectedGenericRowCount})`
+                                  : `Simpan & Kirim Semua ke Drive & Sheet (${genericRecordedRows.length})`}
+                            </Button>
+                          )}
+                          {selectedGenericRowCount > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => clearDriveSelection(activeRabCode)}
+                              className="bg-white border-slate-300 text-slate-700 hover:bg-slate-100 text-xs h-7"
+                            >
+                              Batal Pilih
                             </Button>
                           )}
                           {genericRecordedRows.length > 0 && (
@@ -5620,18 +6078,28 @@ export function EvidenceDocsTab({
                               ? pickPrimaryWilayah2Facilitator(fasilitators, travelLocationFilter)
                                   ?.namaLengkap || ""
                               : currentDraft.slipNamaPenerima || "";
+                          const selectedMonthOpt =
+                            (currentDraft.monthlyPrintFilter || "ALL").startsWith("2026-")
+                              ? SNT_HONOR_MONTH_OPTIONS.find(
+                                  (m) => m.key === currentDraft.monthlyPrintFilter
+                                )
+                              : undefined;
+                          const defaultSatuan = isTravelLocGrouped
+                            ? "transaksi"
+                            : currentDraft.items[0]?.satuan?.trim() ||
+                              (activeRabCode === "3" ? "jam" : "bulan");
                           updateCurrentDraft((p) => ({
                             ...p,
                             items: [
                               ...p.items,
                               {
                                 id: `line-${Date.now()}`,
-                                tanggal: p.tanggalDokumen,
+                                tanggal: selectedMonthOpt?.defaultDate || p.tanggalDokumen,
                                 lokasi: defaultLoc,
                                 uraian: "",
                                 penerima: defaultPenerima,
                                 volume: 1,
-                                satuan: isTravelLocGrouped ? "transaksi" : "bulan",
+                                satuan: defaultSatuan,
                                 hargaSatuan: activeRabCode === "3b" ? 2000000 : 0,
                                 nominal: activeRabCode === "3b" ? 2000000 : 0,
                               },
@@ -5649,7 +6117,45 @@ export function EvidenceDocsTab({
                     <table className="w-full text-xs text-left">
                       <thead className="bg-slate-100 border-b text-slate-700">
                         <tr>
-                          <th className="py-2 px-2">Tanggal &amp; Lokasi</th>
+                          <th className="py-2 px-2">
+                            <div className="flex items-center gap-1.5">
+                              {((isTravelLocGrouped && recordedTravelLocGroups.length > 0) ||
+                                (!isTravelLocGrouped && genericRecordedRows.length > 0)) && (
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    isTravelLocGrouped
+                                      ? selectedTravelLocCount > 0 &&
+                                        selectedTravelLocCount === recordedTravelLocGroups.length
+                                      : selectedGenericRowCount > 0 &&
+                                        selectedGenericRowCount === genericRecordedRows.length
+                                  }
+                                  onChange={(e) => {
+                                    if (!e.target.checked) {
+                                      clearDriveSelection(activeRabCode);
+                                    } else if (isTravelLocGrouped) {
+                                      setDriveSelectionBatch(
+                                        activeRabCode,
+                                        recordedTravelLocGroups.map((g) => g.groupKey || g.locationId)
+                                      );
+                                    } else {
+                                      setDriveSelectionBatch(
+                                        activeRabCode,
+                                        genericRecordedRows.map(({ it }) => it.id)
+                                      );
+                                    }
+                                  }}
+                                  title={
+                                    isTravelLocGrouped
+                                      ? "Pilih / batal pilih semua Tanggal BKU untuk dikirim ke Drive & Sheet"
+                                      : "Pilih / batal pilih semua baris SPJ untuk dikirim ke Drive & Sheet"
+                                  }
+                                  className="w-3.5 h-3.5 accent-emerald-700 cursor-pointer"
+                                />
+                              )}
+                              <span>Tanggal &amp; Lokasi</span>
+                            </div>
+                          </th>
                           <th className="py-2 px-2">Uraian &amp; Penerima</th>
                           <th className="py-2 px-2 text-center">Vol × Harga</th>
                           <th className="py-2 px-2 text-right">Jumlah</th>
@@ -5661,14 +6167,30 @@ export function EvidenceDocsTab({
                           ? indexedTravelLocationGroups.map((grp) => {
                               const grpUniqueKey = grp.groupKey || grp.locationId;
                               const locSaveKey = `loc-${activeRabCode}-${grpUniqueKey}`;
+                              const isGrpChecked = Boolean(activeDriveSelMap[grpUniqueKey]);
                               return (
                                 <React.Fragment key={grpUniqueKey}>
-                                  <tr className="bg-indigo-50/80 border-t-2 border-indigo-200">
+                                  <tr
+                                    className={`border-t-2 border-indigo-200 ${
+                                      isGrpChecked ? "bg-emerald-50/90" : "bg-indigo-50/80"
+                                    }`}
+                                  >
                                     <td colSpan={3} className="py-2 px-2.5">
                                       <div className="flex flex-wrap items-center gap-1.5">
+                                        {grp.locRec.expenseIds.length > 0 && (
+                                          <input
+                                            type="checkbox"
+                                            checked={isGrpChecked}
+                                            onChange={() =>
+                                              toggleDriveSelection(activeRabCode, grpUniqueKey)
+                                            }
+                                            title={`Ceklis untuk kirim ${isPerjadinByDate ? "Tanggal BKU" : "Lokasi"} ini ke Google Drive & Sheet`}
+                                            className="w-3.5 h-3.5 accent-emerald-700 cursor-pointer shrink-0"
+                                          />
+                                        )}
                                         {isPerjadinByDate && (grp.executionDate || grp.locRec.recordedDate) && (
                                           <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-700 text-white text-[10px] font-bold">
-                                            Tgl BKU: {formatShortDateId(grp.locRec.recordedDate || grp.executionDate || "")}
+                                            Tgl: {formatShortDateId(grp.executionDate || grp.locRec.recordedDate || "")}
                                           </span>
                                         )}
                                         <span className="inline-flex items-center gap-1 font-bold text-indigo-950 text-xs">

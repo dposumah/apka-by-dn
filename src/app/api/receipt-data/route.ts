@@ -6,6 +6,7 @@ import {
   extractLocalFileSegmentsFromUrl,
   getMimeTypeForFilename,
   isLocalFileUrl,
+  isOfflineModeEnabled,
   resolveSafeOfflineFilePath,
 } from "@/lib/offline-storage";
 
@@ -76,7 +77,7 @@ export async function POST(req: Request) {
       }
     }
 
-    let fileBuffer: Buffer;
+    let fileBuffer: Buffer | null = null;
     let mimeType = "application/pdf";
 
     if (isLocalFileUrl(normalizedUrl)) {
@@ -98,16 +99,37 @@ export async function POST(req: Request) {
       }
       mimeType = getMimeTypeForFilename(targetPath);
     } else if (isAllowedRemoteReceiptUrl(normalizedUrl)) {
-      const remoteRes = await fetch(normalizedUrl, { cache: "no-store" });
-      if (!remoteRes.ok) {
-        return NextResponse.json(
-          { ok: false, error: `Gagal mengunduh berkas sumber (HTTP ${remoteRes.status})` },
-          { status: 502 }
-        );
+      let loadedLocally = false;
+      if (isOfflineModeEnabled()) {
+        try {
+          const parsedRemote = new URL(normalizedUrl);
+          const baseName = decodeURIComponent(
+            parsedRemote.pathname.slice(parsedRemote.pathname.lastIndexOf("/") + 1)
+          );
+          const fallbackPath = baseName
+            ? resolveSafeOfflineFilePath(["receipts", baseName])
+            : null;
+          if (fallbackPath) {
+            fileBuffer = await fs.readFile(fallbackPath);
+            mimeType = getMimeTypeForFilename(fallbackPath);
+            loadedLocally = true;
+          }
+        } catch {
+          // Lanjut coba fetch remote jika ada internet
+        }
       }
-      const arrBuf = await remoteRes.arrayBuffer();
-      fileBuffer = Buffer.from(arrBuf);
-      mimeType = remoteRes.headers.get("content-type") || "application/pdf";
+      if (!loadedLocally) {
+        const remoteRes = await fetch(normalizedUrl, { cache: "no-store" });
+        if (!remoteRes.ok) {
+          return NextResponse.json(
+            { ok: false, error: `Gagal mengunduh berkas sumber (HTTP ${remoteRes.status})` },
+            { status: 502 }
+          );
+        }
+        const arrBuf = await remoteRes.arrayBuffer();
+        fileBuffer = Buffer.from(arrBuf);
+        mimeType = remoteRes.headers.get("content-type") || "application/pdf";
+      }
     } else {
       return NextResponse.json(
         { ok: false, error: "Sumber URL lampiran tidak diizinkan" },
@@ -115,11 +137,22 @@ export async function POST(req: Request) {
       );
     }
 
-    if (fileBuffer.length === 0) {
+    if (!fileBuffer || fileBuffer.length === 0) {
       return NextResponse.json(
         { ok: false, error: "Ukuran berkas lampiran kosong (0 byte)" },
         { status: 422 }
       );
+    }
+
+    const expectsPdf = normalizedUrl.toLowerCase().split("?")[0].endsWith(".pdf");
+    if (expectsPdf) {
+      const pdfHeader = fileBuffer.subarray(0, 5).toString("ascii");
+      if (pdfHeader !== "%PDF-") {
+        return NextResponse.json(
+          { ok: false, error: "Konten berkas bukan PDF yang valid (kemungkinan redirect/HTML)" },
+          { status: 422 }
+        );
+      }
     }
 
     if (fileBuffer.length > MAX_BYTES) {

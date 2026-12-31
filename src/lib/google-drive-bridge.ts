@@ -242,6 +242,7 @@ function doPost(e) {
         sheetName: sheetResult.sheetName,
         sheetRow: sheetResult.rowNumber,
         sheetColumn: sheetResult.columnLabel,
+        logRow: sheetResult.logRow || 0,
       });
     }
 
@@ -599,6 +600,43 @@ function attachLinkToSpreadsheet(spreadsheetId, item) {
     }
   }
 
+  function appendLogUploadRow(statusLabel, targetRef) {
+    var logSheet = ss.getSheetByName("Log_Upload_APKA");
+    if (!logSheet) {
+      logSheet = ss.insertSheet("Log_Upload_APKA");
+      logSheet.appendRow([
+        "Waktu Upload",
+        "Tanggal Transaksi",
+        "Kode RAB",
+        "Uraian",
+        "Penerima",
+        "Nominal",
+        "Nama File",
+        "Link Google Drive",
+        "Status Sheet",
+        "Lokasi Tab & Sel",
+      ]);
+    } else if (logSheet.getLastColumn() < 10) {
+      logSheet.getRange(1, 9, 1, 2).setValues([["Status Sheet", "Lokasi Tab & Sel"]]);
+    }
+    var nextRow = logSheet.getLastRow() + 1;
+    logSheet.getRange(nextRow, 1, 1, 7).setValues([[
+      new Date(),
+      item.tanggal || "",
+      item.rabCode || "",
+      item.uraian || "",
+      item.penerima || "",
+      item.nominal || 0,
+      item.fileName || "",
+    ]]);
+    appendRichLinkToCell(logSheet.getRange(nextRow, 8), item.fileName, item.driveUrl);
+    logSheet.getRange(nextRow, 9, 1, 2).setValues([[
+      statusLabel,
+      targetRef || ("Log_Upload_APKA!H" + nextRow),
+    ]]);
+    return nextRow;
+  }
+
   if (bestMatch) {
     var linkCols = bestMatch.cols.linkCols;
     var chosenColIdx = linkCols[linkCols.length - 1];
@@ -626,37 +664,29 @@ function attachLinkToSpreadsheet(spreadsheetId, item) {
     var targetCell = bestMatch.sheet.getRange(bestMatch.row1Based, chosenColIdx + 1);
     appendRichLinkToCell(targetCell, item.fileName, item.driveUrl);
 
+    var matchedColLetter = colIndexToLetter(chosenColIdx + 1);
+    var matchedRef = bestMatch.sheet.getName() + "!" + matchedColLetter + bestMatch.row1Based;
+    // Selalu catat juga ke Log_Upload_APKA agar setiap file berhasil masuk Drive & Sheet terekam di satu log
+    var matchedLogRow = appendLogUploadRow("Tersimpan di Tab Utama", matchedRef);
+
     return {
       matched: true,
       sheetName: bestMatch.sheet.getName(),
       rowNumber: bestMatch.row1Based,
-      columnLabel: colIndexToLetter(chosenColIdx + 1),
+      columnLabel: matchedColLetter,
+      logRow: matchedLogRow,
     };
   }
 
-  // Fallback: catat di tab Log_Upload_APKA jika baris belum cocok di tab utama
-  var logSheet = ss.getSheetByName("Log_Upload_APKA");
-  if (!logSheet) {
-    logSheet = ss.insertSheet("Log_Upload_APKA");
-    logSheet.appendRow(["Waktu Upload", "Tanggal Transaksi", "Kode RAB", "Uraian", "Penerima", "Nominal", "Nama File", "Link Google Drive"]);
-  }
-  var nextRow = logSheet.getLastRow() + 1;
-  logSheet.getRange(nextRow, 1, 1, 7).setValues([[
-    new Date(),
-    item.tanggal || "",
-    item.rabCode || "",
-    item.uraian || "",
-    item.penerima || "",
-    item.nominal || 0,
-    item.fileName || "",
-  ]]);
-  appendRichLinkToCell(logSheet.getRange(nextRow, 8), item.fileName, item.driveUrl);
+  // Tetap catat di tab Log_Upload_APKA jika baris belum cocok di tab utama
+  var fallbackLogRow = appendLogUploadRow("Hanya di Log_Upload_APKA", "");
 
   return {
     matched: false,
     sheetName: "Log_Upload_APKA",
-    rowNumber: nextRow,
+    rowNumber: fallbackLogRow,
     columnLabel: "H",
+    logRow: fallbackLogRow,
   };
 }
 

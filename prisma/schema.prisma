@@ -1047,3 +1047,86 @@ model SntReportDraft {
   @@index([templateCode])
   @@map("snt_report_drafts")
 }
+
+// ==================== ROBOTIC EXPLORER PROJECTION MODULE ====================
+
+model ReMonthlyRecord {
+  id                   String   @id @default(cuid())
+  year                 Int
+  month                Int      // 1..12
+  ekskulYhb            Float    @default(0)
+  ekskulReguler        Float    @default(0)
+  markas               Float    @default(0)
+  holiday              Float    @default(0)
+  lainnya              Float    @default(0)
+  activeEkskulStudents Int      @default(0)
+  activeMarkasStudents Int      @default(0)
+
+  // Pemisahan Struktur Beban
+  salaryCoreTeaching   Float    @default(0) // Staff tetap & training pengajar
+  salaryFreelance      Float    @default(0) // Freelance harian
+  salaryPkl            Float    @default(0) // Magang / PKL
+  salaryNonTeaching    Float    @default(0) // CEO, Driver, ART, Blessha
+  nonSalaryOpex        Float    @default(0) // Sewa, utilitas, transport, kit, marketing
+  thrAmount            Float    @default(0)
+
+  // Detail & Audit
+  schoolDetailsJson    Json?    // [{ name, day, students, feePerSession, amount, isYhb }]
+  staffDetailsJson     Json?    // [{ name, category, amount, note }]
+  opexDetailsJson      Json?    // [{ name, amount }]
+  isEstimated          Boolean  @default(false)
+  auditNotes           String?  @db.Text
+
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([year, month])
+  @@index([year])
+  @@map("re_monthly_records")
+}
+
+model ReProjectionScenario {
+  id                        String    @id @default(cuid())
+  name                      String
+  targetYear                Int       @default(2027)
+  baseYear                  Int       @default(2026)
+  isDefault                 Boolean   @default(false)
+
+  // Driver Murid & Pendapatan
+  baseEkskulStudents        Int       @default(590)
+  addEkskulStudents         Int       @default(120)
+  revPerEkskulStudentYr     Float     @default(1250000)
+  baseMarkasStudents        Int       @default(10)
+  addMarkasStudents         Int       @default(10)
+  revPerMarkasStudentYr     Float     @default(5750000)
+  holidayRevenueYr          Float     @default(9000000)
+  otherRevenueYr            Float     @default(11900000)
+
+  // Driver Beban & Toggle
+  includeNonTeachingPayroll Boolean   @default(true)
+  useHolidayPayrollDiscount Boolean   @default(false)
+  monthlyFixedCorePayroll   Float     @default(31100000)
+  monthlyPklPayroll         Float     @default(1600000)
+  monthlyNonTeachingPayroll Float     @default(21000000)
+  monthlyFreelanceBase      Float     @default(10000000)
+  activeSchoolMonths        Int       @default(9)
+  marginalEkskulCostRate    Float     @default(0.15)
+  marginalMarkasCostRate    Float     @default(0.10)
+
+  // Estimasi OpEx Non-Gaji & THR (Rp 1 jt / orang)
+  monthlyNonSalaryOpex      Float     @default(10000000)
+  opexItemsJson             Json?     // [{ key, label, monthlyAmount }]
+  thrPerPerson              Float     @default(1000000)
+  thrRecipientCount         Int       @default(14)
+
+  // Sinkronisasi ke Anggaran APKA
+  syncedBudgetId            String?
+  syncedAt                  DateTime?
+  notes                     String?   @db.Text
+
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
+
+  @@unique([targetYear, name])
+  @@map("re_projection_scenarios")
+}

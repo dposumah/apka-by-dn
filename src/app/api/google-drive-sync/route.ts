@@ -4,7 +4,7 @@ import { getServerSession } from "next-auth";
 import { NextResponse } from "next/server";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getExpenseReceiptUrls } from "@/lib/expense-receipts";
+import { getExpenseReceiptUrls, parsePdfPagePreviewInfo } from "@/lib/expense-receipts";
 import { getMimeTypeForFilename } from "@/lib/offline-storage";
 import {
   DriveSyncMetadata,
@@ -246,10 +246,29 @@ async function listUnsyncedExistingCandidates(): Promise<ExistingSyncCandidate[]
   const candidates: ExistingSyncCandidate[] = [];
 
   for (const exp of expenses) {
-    const urls = getExpenseReceiptUrls({
+    const rawUrls = getExpenseReceiptUrls({
       receiptUrl: exp.receiptUrl,
       receiptUrls: exp.receiptUrls,
       paymentReceiptUrl: exp.paymentReceiptUrl,
+    });
+    // Hindari mengirim gambar preview __page-NN.jpg ganda ke Google Drive bila PDF aslinya ada
+    const pdfStems = new Set(
+      rawUrls
+        .filter((u) => u.toLowerCase().split("?")[0].endsWith(".pdf"))
+        .map((u) => {
+          const clean = u.split("?")[0].split("#")[0];
+          return clean.slice(clean.lastIndexOf("/") + 1).replace(/\.pdf$/i, "").toLowerCase();
+        })
+    );
+    const urls = rawUrls.filter((u) => {
+      const info = parsePdfPagePreviewInfo(u);
+      if (!info) return true;
+      for (const stem of pdfStems) {
+        if (stem === info.pdfStem || (info.pdfStem.length >= 10 && stem.startsWith(info.pdfStem))) {
+          return false;
+        }
+      }
+      return true;
     });
     if (urls.length === 0) continue;
 

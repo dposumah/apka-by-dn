@@ -307,6 +307,48 @@ export function PelaporanSwakelolaClientPage({
     [extracted.expenses, config, taxPeriodFilter]
   );
 
+  const decemberAuditSummary = useMemo(() => {
+    const decExpenses = scopedExtractedExpenses.filter((e) => e.monthKey === "2026-12");
+    const decTotal = decExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const decWithReceipt = decExpenses.filter((e) => e.receiptUrls.length > 0).length;
+    const decMissingReceipt = decExpenses.length - decWithReceipt;
+    const decMissingKwt = decExpenses.filter(
+      (e) => !e.noBukti || e.noBukti === "-"
+    ).length;
+
+    const totalByCode = new Map<string, number>();
+    const decByCode = new Map<string, number>();
+    for (const e of scopedExtractedExpenses) {
+      totalByCode.set(e.rabCode, (totalByCode.get(e.rabCode) || 0) + (Number(e.amount) || 0));
+      if (e.monthKey === "2026-12") {
+        decByCode.set(e.rabCode, (decByCode.get(e.rabCode) || 0) + (Number(e.amount) || 0));
+      }
+    }
+
+    const closingChecks = [
+      { code: "A.3", label: "Korwil Des 0,5 bln", done: (decByCode.get("3") || 0) >= 5400000 },
+      { code: "A.5", label: "Admin Des 0,5 bln", done: (decByCode.get("5") || 0) >= 2864000 },
+      { code: "A.4", label: "Fasil Des 0,5 bln", done: (decByCode.get("4") || 0) >= 17000000 },
+      { code: "B.3b", label: "Sewa Rumah Des (6)", done: (decByCode.get("3b") || 0) >= 12000000 },
+      { code: "B.6a", label: "Kompetisi 30/30 pert", done: (totalByCode.get("6a") || 0) >= 126000000 },
+      { code: "B.7c", label: "Hardisk 1 TB (6)", done: (decByCode.get("7c") || 0) >= 18000000 },
+      { code: "B.1c", label: "Laporan Akhir", done: (totalByCode.get("1c") || 0) >= 200000 },
+    ];
+    const doneCount = closingChecks.filter((c) => c.done).length;
+
+    return {
+      decCount: decExpenses.length,
+      decTotal,
+      decWithReceipt,
+      decMissingReceipt,
+      decMissingKwt,
+      closingChecks,
+      doneCount,
+      totalChecks: closingChecks.length,
+      unpaidTaxTotal: rekapPajak.totalBelumDisetor,
+    };
+  }, [scopedExtractedExpenses, rekapPajak.totalBelumDisetor]);
+
   const taxEditorExpenses = useMemo(() => {
     const q = taxSearch.trim().toLowerCase();
     return scopedExtractedExpenses.filter((e) => {
@@ -850,6 +892,115 @@ export function PelaporanSwakelolaClientPage({
           )}
         </div>
       </div>
+
+      {/* Checklist Penyelesaian BKU Desember (Opsi B — Penuh s.d. 31 Des) */}
+      {basis !== "REAL" && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white shrink-0">
+                <BookOpen className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="font-bold text-slate-900 text-sm">
+                  Progres Penutupan BKU Desember 2026 (Penuh s.d. 31 Des)
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Mode Pelaporan SPJ terpisah dari Real Kas · {decemberAuditSummary.doneCount}/{decemberAuditSummary.totalChecks} pos penutupan terpenuhi
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("bku");
+                  setSelectedBkuMonth("2026-12");
+                }}
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 active:scale-[0.98] transition-[background-color,transform] duration-150"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Buka BKU Des</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("pajak")}
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 active:scale-[0.98] transition-[background-color,transform] duration-150"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>Cek Pajak</span>
+              </button>
+              <Link
+                href="/laporan-paket"
+                className="cursor-pointer inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 active:scale-[0.98] transition-[background-color,transform] duration-150"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Lengkapi Bukti SPJ</span>
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+              <div className="text-[11px] font-medium text-slate-600">Belanja BKU Des</div>
+              <div className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
+                {formatCurrency(decemberAuditSummary.decTotal)}
+              </div>
+              <div className="text-[11px] text-slate-500 tabular-nums">
+                {decemberAuditSummary.decCount} transaksi tercatat
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+              <div className="text-[11px] font-medium text-slate-600">Lampiran Bukti Des</div>
+              <div className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
+                {decemberAuditSummary.decWithReceipt}/{decemberAuditSummary.decCount} berbukti
+              </div>
+              <div className={`text-[11px] tabular-nums ${decemberAuditSummary.decMissingReceipt > 0 ? "text-amber-700 font-semibold" : "text-emerald-700 font-medium"}`}>
+                {decemberAuditSummary.decMissingReceipt > 0
+                  ? `${decemberAuditSummary.decMissingReceipt} baris belum ada PDF`
+                  : "Semua baris sudah ada bukti"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+              <div className="text-[11px] font-medium text-slate-600">Nomor Kwitansi Des</div>
+              <div className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
+                {decemberAuditSummary.decCount - decemberAuditSummary.decMissingKwt}/{decemberAuditSummary.decCount} bernomor
+              </div>
+              <div className={`text-[11px] tabular-nums ${decemberAuditSummary.decMissingKwt > 0 ? "text-amber-700 font-semibold" : "text-emerald-700 font-medium"}`}>
+                {decemberAuditSummary.decMissingKwt > 0
+                  ? `${decemberAuditSummary.decMissingKwt} baris belum ada no. KWT`
+                  : "Semua baris bernomor resmi"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+              <div className="text-[11px] font-medium text-slate-600">Pajak Belum Disetor</div>
+              <div className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
+                {formatCurrency(decemberAuditSummary.unpaidTaxTotal)}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Akumulasi PPh 21 &amp; PPh 23 aktif
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
+            <span className="text-[11px] font-semibold text-slate-600 mr-1">Pos Penutupan:</span>
+            {decemberAuditSummary.closingChecks.map((chk) => (
+              <span
+                key={chk.code}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                  chk.done
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-amber-200 bg-amber-50 text-amber-900"
+                }`}
+              >
+                <CheckCircle2 className={`w-3 h-3 ${chk.done ? "text-emerald-600" : "text-amber-500"}`} />
+                <span>{chk.code} · {chk.label}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {banner && (
         <div

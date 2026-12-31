@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { convertPdfFileToJpgPages } from '@/lib/pdf-to-images-client'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
@@ -125,7 +126,18 @@ export async function compressImageIfNeeded(file: File, maxDimension = 1920, qua
  * 2. Mengompres foto secara otomatis sebelum dikirim.
  * 3. Memiliki fallback ke /api/upload dengan error handling yang ramah pengguna.
  */
-export async function uploadFileClient(file: File, folder = 'receipts'): Promise<string> {
+export interface UploadFileClientOptions {
+  /** Lewati kompresi gambar otomatis (berguna untuk halaman JPG hasil render PDF yang sudah teroptimasi) */
+  skipCompression?: boolean
+  /** Pertahankan nama dasar file (sanitized) sebagai prefix nama file di penyimpanan */
+  preserveSlug?: boolean
+}
+
+export async function uploadFileClient(
+  file: File,
+  folder = 'receipts',
+  options?: UploadFileClientOptions
+): Promise<string> {
   if (!file) {
     throw new Error('Tidak ada file yang dipilih untuk diunggah')
   }
@@ -137,15 +149,23 @@ export async function uploadFileClient(file: File, folder = 'receipts'): Promise
     throw new Error(`Ukuran file "${file.name}" terlalu besar (${sizeMB} MB). Maksimal ukuran file adalah 25 MB.`)
   }
 
-  // 1. Kompres gambar jika berupa foto/gambar (kecuali PNG tanda tangan agar transparansi tetap utuh)
+  // 1. Kompres gambar jika berupa foto/gambar (kecuali PNG tanda tangan atau jika skipCompression aktif)
   const processedFile =
-    folder === 'signatures' && file.type === 'image/png'
+    options?.skipCompression || (folder === 'signatures' && file.type === 'image/png')
       ? file
       : await compressImageIfNeeded(file)
 
   // Buat nama file unik yang bersih
   const fileExt = processedFile.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '') || 'file'
-  const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.${fileExt}`
+  const rawBase = processedFile.name.replace(/\.[^/.]+$/, '')
+  const safeSlug = options?.preserveSlug
+    ? rawBase
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 75)
+    : ''
+  const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}`
+  const fileName = safeSlug ? `${safeSlug}-${uniqueSuffix}.${fileExt}` : `${uniqueSuffix}.${fileExt}`
   const filePath = `${folder}/${fileName}`
 
   // 2. Cek mode offline lokal: jika offline, unggah langsung ke penyimpanan lokal melalui /api/upload
@@ -214,5 +234,63 @@ export async function uploadFileClient(file: File, folder = 'receipts'): Promise
     return data.url
   } catch {
     throw new Error('Server mengembalikan respon yang tidak valid saat mengunggah file.')
+  }
+}
+
+function extractUploadedPdfStem(uploadedUrl: string, fallbackFileName: string): string {
+  const cleanPath = uploadedUrl.split('?')[0].split('#')[0]
+  const rawName = cleanPath.slice(cleanPath.lastIndexOf('/') + 1)
+  let decoded = rawName
+  try {
+    decoded = decodeURIComponent(rawName)
+  } catch {
+    // pakai rawName
+  }
+  const stem = (decoded || fallbackFileName).replace(/\.pdf$/i, '')
+  return stem.slice(0, 55) || `pdf_${Date.now()}`
+}
+
+/**
+ * Mengunggah berkas bukti nota ke penyimpanan.
+ * Khusus untuk berkas `.pdf`, file PDF asli tetap diunggah utuh untuk kebutuhan audit,
+ * lalu setiap halamannya otomatis dikonversi ke gambar `.jpg` (`<stem>__page-01.jpg`, dst.)
+ * di sisi browser agar selalu tampil penuh saat cetak maupun ekspor PDF di semua menu laporan.
+ */
+export async function uploadReceiptFileWithPdfPages(
+  file: File,
+  folder = 'receipts'
+): Promise<string[]> {
+  const originalUrl = await uploadFileClient(file, folder)
+  if (!originalUrl) return []
+
+  const isPdf =
+    file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')
+  if (!isPdf || typeof window === 'undefined') {
+    return [originalUrl]
+  }
+
+  try {
+    const baseStem = extractUploadedPdfStem(originalUrl, file.name)
+    const pageFiles = await convertPdfFileToJpgPages(file, {
+      baseStem,
+      scale: 2.0,
+      quality: 0.88,
+      maxPages: 10,
+    })
+    if (pageFiles.length === 0) {
+      return [originalUrl]
+    }
+    const uploadedPageUrls: string[] = []
+    for (const pageFile of pageFiles) {
+      const pageUrl = await uploadFileClient(pageFile, folder, {
+        skipCompression: true,
+        preserveSlug: true,
+      })
+      if (pageUrl) uploadedPageUrls.push(pageUrl)
+    }
+    return [originalUrl, ...uploadedPageUrls]
+  } catch (err) {
+    console.warn('Konversi otomatis PDF ke JPG gagal, menggunakan PDF asli saja:', err)
+    return [originalUrl]
   }
 }

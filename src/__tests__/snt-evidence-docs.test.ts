@@ -467,6 +467,29 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     expect(a5Lpd.items).toHaveLength(3);
     expect(a5Lpd.items.reduce((s, it) => s + it.nominal, 0)).toBe(9987397);
 
+    // Filter khusus Desember saat draft hanya berisi Sep–Nov tidak boleh membocorkan baris Sep–Nov
+    expect(expandDraftIntoMonthlySlices(a5Lpd, "2026-12")).toEqual([]);
+    // Sedangkan draft tanpa tag bulan tetap bisa diadaptasikan ke Desember
+    const untaggedDraft = {
+      ...a5Lpd,
+      items: [
+        {
+          id: "u1",
+          tanggal: "",
+          lokasi: "Wilayah 2",
+          uraian: "Honorarium Tenaga Administrasi",
+          volume: 0.5,
+          satuan: "bulan",
+          hargaSatuan: 5729876,
+          nominal: 2864938,
+          penerima: "Galvin Amaris Limbrawan",
+        },
+      ],
+    };
+    const adaptedDec = expandDraftIntoMonthlySlices(untaggedDraft, "2026-12");
+    expect(adaptedDec).toHaveLength(1);
+    expect(adaptedDec[0].periodeLabel).toBe("Desember 2026");
+
     // A.4 bulanan dengan Invoice + Daftar Tanda Terima + Slip Honorarium
     const a4Sheet = buildMonthlyRabUnitHonorReceipt("2026-10", [], []);
     const a4Html = renderMonthlyFacilitatorHonorPdfHtml({
@@ -1083,16 +1106,18 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
       includeKwitansiSlips: true,
     });
 
-    // 2 lembar TANDA TERIMA terpisah (1 Buton Tengah, 1 Kupang)
+    // 3 lembar TANDA TERIMA & KWITANSI terpisah per tanggal (28 Sep & 29 Sep Buton Tengah, 15 Okt Kupang)
     const ttMatches = html.match(/>\s*TANDA TERIMA\s*</g) || [];
-    expect(ttMatches).toHaveLength(2);
-    // 2 lembar KWITANSI gabungan per SNT (Buton Tengah disatukan jadi 1 kwitansi Rp 7.751.501, Kupang 1 kwitansi Rp 3.540.660)
+    expect(ttMatches).toHaveLength(3);
     const kwtMatches = html.match(/>\s*KWITANSI\s*</g) || [];
-    expect(kwtMatches).toHaveLength(2);
+    expect(kwtMatches).toHaveLength(3);
     expect(html).toContain("Lokasi SNT: Kab. Buton Tengah");
     expect(html).toContain("Lokasi SNT: Kab. Kupang");
-    expect(html).toContain("Biaya Transportasi Perjalanan Dinas Korwil (Tiket &amp; Transport) — Kab. Buton Tengah");
-    expect(html).toMatch(/Rp\s+7\.751\.501/);
+    expect(html).toContain("28 September 2026");
+    expect(html).toContain("29 September 2026");
+    expect(html).toContain("15 Oktober 2026");
+    expect(html).toMatch(/Rp\s+3\.316\.331/);
+    expect(html).toMatch(/Rp\s+4\.435\.170/);
     expect(html).toMatch(/Rp\s+3\.540\.660/);
     expect(html).not.toMatch(/Rp\s+11\.292\.161/);
     // Lampiran bukti dukung tetap sendiri-sendiri untuk ke-3 tiket
@@ -1273,6 +1298,47 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     );
     expect(b6bRes.matches).toHaveLength(1);
     expect(b6bRes.coveredByFullPosSpj).toBe(true);
+
+    // Baris baru (nominal Rp 0) tidak boleh dianggap Masuk SPJ meski uraian menyebut bulan yang sudah ada di DB
+    const zeroNewRowRes = matchGenericSpjRecordedExpenses(
+      [
+        {
+          id: "exp-a3-nov",
+          description: "Honorarium Koordinator Wilayah 2 bulan November 2026 (12 jam x Rp900.000) — a.n. Jully Tjindrawan, MBA",
+          amount: 10800000,
+        },
+      ],
+      {
+        rowId: "line-1798551700000",
+        description: "Honorarium Koordinator Wilayah 2 bulan November 2026 — a.n. Jully Tjindrawan, MBA",
+        amount: 0,
+        totalDraftRows: 4,
+        rabBudget: 37800000,
+      }
+    );
+    expect(zeroNewRowRes.matches).toHaveLength(0);
+    expect(zeroNewRowRes.coveredByFullPosSpj).toBe(false);
+
+    // Baris baru tidak boleh mencuri transaksi DB yang sudah diklaim baris db-... lain pada tabel yang sama
+    const claimedRowRes = matchGenericSpjRecordedExpenses(
+      [
+        {
+          id: "exp-a3-nov",
+          description: "Honorarium Koordinator Wilayah 2 bulan November 2026 (12 jam x Rp900.000) — a.n. Jully Tjindrawan, MBA",
+          amount: 10800000,
+        },
+      ],
+      {
+        rowId: "line-1798551700001",
+        description: "Honorarium Koordinator Wilayah 2 bulan November 2026 — a.n. Jully Tjindrawan, MBA",
+        amount: 5400000,
+        totalDraftRows: 4,
+        rabBudget: 37800000,
+        excludeExpenseIds: ["exp-a3-nov"],
+      }
+    );
+    expect(claimedRowRes.matches).toHaveLength(0);
+    expect(claimedRowRes.coveredByFullPosSpj).toBe(false);
   });
 
   it("integrates digital signatures into Pos A.4 (Kwitansi & Tanda Terima only), Pos B.3b, and profile signers while keeping Slip Honorarium unsigned", () => {
@@ -2429,5 +2495,196 @@ describe("snt-evidence-docs & target > 80% strategy", () => {
     for (const scriptBody of inlineScripts) {
       expect(() => new Function(scriptBody)).not.toThrow();
     }
+  });
+
+  it("matches facilitator signatures across abbreviated and 1-char variant names in BAST HDD", () => {
+    const profile = getDefaultSntReportProfile();
+    const fasilitators = [
+      {
+        id: "f-hanif",
+        namaLengkap: "M Hanifudin Hammam, S.Pd",
+        lokasiSNT: "Maluku Utara - Kota Tidore Kepulauan",
+        ttdUrl: "/api/local-files/signatures/ttd_02b_muh_hanifudin.png",
+      },
+      {
+        id: "f-almindo",
+        namaLengkap: "Dr. Almindo H. Ginting, S.T., M.Eng",
+        lokasiSNT: "Nusa Tenggara Timur - Kab. Kupang",
+        ttdUrl: "/api/local-files/signatures/ttd_03_almido_ginting.png",
+      },
+    ];
+    const sigOpt = { fasilitators, profile, includeSignatures: true };
+
+    expect(resolveDigitalSignatureUrl("Muh. Hanifudin H, S.Pd", sigOpt)).toBe(
+      "/api/local-files/signatures/ttd_02b_muh_hanifudin.png"
+    );
+    expect(resolveDigitalSignatureUrl("Dr. Ir. Almido H. Ginting, S.T., M.Eng.", sigOpt)).toBe(
+      "/api/local-files/signatures/ttd_03_almido_ginting.png"
+    );
+
+    const bastDraft = getDefaultBastHddDraft(fasilitators);
+    bastDraft.bastMode = "PER_LOKASI_FASIL";
+    bastDraft.items = [
+      {
+        id: "h1",
+        namaBarang: "Hardisk Eksternal 1 TB",
+        spesifikasi: "USB 3.0",
+        lokasi: "Kota Tidore Kepulauan",
+        penerimaLokasi: "Muh. Hanifudin H, S.Pd",
+        nomorSeri: "-",
+        volume: 1,
+        satuan: "unit",
+        kondisi: "Baik & Lengkap",
+        keterangan: "Alokasi 2/6",
+      },
+      {
+        id: "h2",
+        namaBarang: "Hardisk Eksternal 1 TB",
+        spesifikasi: "USB 3.0",
+        lokasi: "Kab. Kupang",
+        penerimaLokasi: "Dr. Ir. Almido H. Ginting, S.T., M.Eng.",
+        nomorSeri: "-",
+        volume: 1,
+        satuan: "unit",
+        kondisi: "Baik & Lengkap",
+        keterangan: "Alokasi 3/6",
+      },
+    ];
+    const pages = buildBastHddPagesHtml(bastDraft, profile, {
+      fasilitators,
+      includeSignatures: true,
+    });
+    expect(pages).toHaveLength(2);
+    expect(pages[0]).toContain("ttd_02b_muh_hanifudin.png");
+    expect(pages[1]).toContain("ttd_03_almido_ginting.png");
+  });
+
+  it("populates 6 Wilayah 2 Kepala Sekolah defaults in BAST HDD without auto-attaching TTD, and supports optional uploaded Kepsek TTD", () => {
+    const profile = getDefaultSntReportProfile();
+    const bastDraft = getDefaultBastHddDraft([]);
+    bastDraft.bastMode = "PER_LOKASI_FASIL";
+
+    expect(bastDraft.items).toHaveLength(6);
+    expect(bastDraft.items[0].namaSekolah).toBe("SNT 15 Buton Tengah");
+    expect(bastDraft.items[0].kepalaSekolahNama).toBe("Meijody Maxi Umboh, S.Pd.");
+    expect(bastDraft.items[0].kepalaSekolahNip).toBe("197105092000121002");
+    expect(bastDraft.items[0].kepalaSekolahTtdUrl).toBe("");
+    expect(bastDraft.items[1].kepalaSekolahNama).toBe("Farid A. M, S.Sos., M.M.");
+    expect(bastDraft.items[1].kepalaSekolahNip).toBe("");
+    expect(bastDraft.items[2].kepalaSekolahNama).toBe("Fransiskus Xaverius Ivan Rahas, S.Pd., M.Hum.");
+    expect(bastDraft.items[2].kepalaSekolahNip).toBe("198011012006041011");
+    expect(bastDraft.items[3].kepalaSekolahNama).toBe("Tundung Memolo, S.Pd.Si., M.Sc.");
+    expect(bastDraft.items[3].kepalaSekolahNip).toBe("198204082011011005");
+    expect(bastDraft.items[4].kepalaSekolahNama).toBe("Catur Nurrochman Oktavian, M.Pd.");
+    expect(bastDraft.items[4].kepalaSekolahNip).toBe("197310022006041006");
+    expect(bastDraft.items[5].kepalaSekolahNama).toBe("Dr. Maria Ribeka Walukow, S.Pd., M.Hum");
+    expect(bastDraft.items[5].kepalaSekolahNip).toBe("");
+
+    // Default: nama & NIP muncul, tapi ruang TTD Kepsek kosong (TTD basah)
+    const pagesDefault = buildBastHddPagesHtml(bastDraft, profile, {
+      includeSignatures: true,
+    });
+    expect(pagesDefault).toHaveLength(6);
+    expect(pagesDefault[0]).toContain("Kepala SNT 15 Buton Tengah");
+    expect(pagesDefault[0]).toContain("Meijody Maxi Umboh, S.Pd.");
+    expect(pagesDefault[0]).toContain("NIP. 197105092000121002");
+    expect(pagesDefault[0]).toContain('<div class="sign-space"></div>');
+    expect(pagesDefault[1]).toContain("Kepala SNT 05 Tidore Kepulauan");
+    expect(pagesDefault[1]).toContain("Farid A. M, S.Sos., M.M.");
+    expect(pagesDefault[1]).not.toContain("NIP.");
+
+    // Opsional: jika user mengunggah TTD Kepsek resmi, tampil saat includeSignatures=true dan sembunyi saat false
+    bastDraft.items[0].kepalaSekolahTtdUrl = "/api/local-files/signatures/ttd_kepsek_buton.png";
+    const pagesWithUpload = buildBastHddPagesHtml(bastDraft, profile, {
+      includeSignatures: true,
+    });
+    expect(pagesWithUpload[0]).toContain("/api/local-files/signatures/ttd_kepsek_buton.png");
+
+    const pagesNoSig = buildBastHddPagesHtml(bastDraft, profile, {
+      includeSignatures: false,
+    });
+    expect(pagesNoSig[0]).not.toContain("/api/local-files/signatures/ttd_kepsek_buton.png");
+  });
+
+  it("splits Perjadin Korwil Tanda Terima per exact transaction date when same location has multiple dates", () => {
+    const profile = getDefaultSntReportProfile();
+    const tidoreItems = [
+      {
+        id: "t1",
+        tanggal: "2026-12-03",
+        lokasi: "Kota Tidore Kepulauan",
+        uraian: "Perjalanan Dinas Korwil Transportasi Tiket",
+        penerima: "Robotic Explorer",
+        volume: 1,
+        satuan: "transaksi",
+        hargaSatuan: 621100,
+        nominal: 621100,
+      },
+      {
+        id: "t2",
+        tanggal: "2026-12-03",
+        lokasi: "Kota Tidore Kepulauan",
+        uraian: "Perjalanan Dinas Korwil Transportasi Tiket Ternate Jakarta",
+        penerima: "Robotic Explorer",
+        volume: 1,
+        satuan: "transaksi",
+        hargaSatuan: 3874987,
+        nominal: 3874987,
+      },
+      {
+        id: "t3",
+        tanggal: "2026-12-05",
+        lokasi: "Kota Tidore Kepulauan",
+        uraian: "Perjalanan Dinas Korwil Transportasi",
+        penerima: "Robotic Explorer",
+        volume: 1,
+        satuan: "transaksi",
+        hargaSatuan: 4993600,
+        nominal: 4993600,
+      },
+      {
+        id: "t4",
+        tanggal: "2026-12-08",
+        lokasi: "Kota Tidore Kepulauan",
+        uraian: "Transportasi Darat Monev Korwil",
+        penerima: "Jully Tjindrawan",
+        volume: 1,
+        satuan: "transaksi",
+        hargaSatuan: 3250000,
+        nominal: 3250000,
+      },
+    ];
+
+    const grouped = groupPerjadinItemsByExecutionDate(tidoreItems);
+    expect(grouped).toHaveLength(3);
+    expect(grouped.map((g) => g.executionDate)).toEqual([
+      "2026-12-03",
+      "2026-12-05",
+      "2026-12-08",
+    ]);
+    expect(grouped[0].items).toHaveLength(2);
+    expect(grouped[0].totalNominal).toBe(4496087);
+    expect(grouped[1].items).toHaveLength(1);
+    expect(grouped[1].totalNominal).toBe(4993600);
+    expect(grouped[2].items).toHaveLength(1);
+    expect(grouped[2].totalNominal).toBe(3250000);
+
+    const html = renderGenericEvidencePdfHtml({
+      type: "KORWIL_TRANSPORT",
+      draft: {
+        ...buildDefaultRabPosDraft("2a", profile),
+        kopSurat: "maleo",
+        includeInvoice: false,
+        includeDaftarTandaTerima: true,
+        includeKwitansi: false,
+        items: tidoreItems,
+      },
+      profile,
+      includeKwitansiSlips: false,
+    });
+    expect(html.match(/>\s*TANDA TERIMA\s*</g)).toHaveLength(3);
+    expect(html).toContain("03 Desember 2026");
+    expect(html).toContain("05 Desember 2026");
+    expect(html).toContain("08 Desember 2026");
   });
 });
